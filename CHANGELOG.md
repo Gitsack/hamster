@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.44.0](https://github.com/Gitsack/hamster/compare/hamster-v1.43.0...hamster-v1.44.0) (2026-11-29)
+
+
+### Features
+
+* **search:** size range slider in Manual Search ([119c905](https://github.com/Gitsack/hamster/commit/119c905189db88e03c43ba24be6b523b081dfd85))
+
+
+### Bug Fixes
+
+* **downloads:** stop queue refresh tracking a grabbed job twice ([05bdc74](https://github.com/Gitsack/hamster/commit/05bdc74b13b69f737e20832c0a3f4741ed852357))
+* **matching:** stop TV episodes matching a movie title they contain ([92abb4c](https://github.com/Gitsack/hamster/commit/92abb4cb8ce53c23f5631a24efd5afcf8ba31972))
+* **search:** order resolution chips by height in Manual Search ([66de704](https://github.com/Gitsack/hamster/commit/66de704ce4f388f75bebb819f7faaa9d6b691675))
+
 ## [1.43.0](https://github.com/Gitsack/hamster/compare/hamster-v1.42.1...hamster-v1.43.0) (2026-10-10)
 
 
