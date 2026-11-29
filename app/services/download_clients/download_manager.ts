@@ -134,6 +134,14 @@ function isAmbiguousTransportError(error: unknown): boolean {
  * characters that are illegal in a filename or would let a title escape the
  * multipart form field.
  */
+/**
+ * Postgres unique_violation. Raised when a second row tries to take an external
+ * id that another download row of the same client already holds.
+ */
+export function isUniqueViolation(error: unknown): boolean {
+  return (error as { code?: string } | null)?.code === '23505'
+}
+
 function sanitizeNzbFilename(title: string): string {
   const cleaned = title.replace(/[/\\?%*:|"<>]/g, '_').trim()
   return (cleaned || 'download').slice(0, 200).replace(/\.+$/, '')
@@ -154,6 +162,11 @@ export class DownloadManager {
   private pathMissSince = new Map<string, number>()
 
   private static MAX_IMPORT_ATTEMPTS = 3
+
+  // The refresh in progress, shared by every caller that asks for one meanwhile.
+  // The UI poll, the manual refresh button and the download monitor each used to
+  // guard only against themselves, so two refreshes could interleave.
+  private refreshInFlight: Promise<void> | null = null
 
   /**
    * Check if a media item already has a file in the library
@@ -721,9 +734,7 @@ export class DownloadManager {
     try {
       // Send to download client
       const externalId = await this.sendToClient(client, request)
-      download.externalId = externalId
-      download.status = 'downloading'
-      await download.save()
+      await this.confirmGrab(download, client.id, externalId)
 
       await historyService.recordForDownload(download, 'grabbed', {
         data: { downloadClient: client.name, externalId },
@@ -1032,6 +1043,60 @@ export class DownloadManager {
   }
 
   /**
+   * The row already holding this external id, read fresh from the database.
+   *
+   * The refresh works from a snapshot taken before it talks to the client. A grab
+   * that is confirmed while the refresh runs is missing from that snapshot, and
+   * it no longer counts as unconfirmed either, so without this lookup the job
+   * looked untracked and got a second row. Only one of the two was ever updated;
+   * the other sat in "downloading" for good.
+   */
+  private async findTrackedDownload(
+    clientId: DownloadClient['id'],
+    externalId: string
+  ): Promise<Download | null> {
+    return Download.query()
+      .where('downloadClientId', clientId)
+      .where('externalId', externalId)
+      .first()
+  }
+
+  /**
+   * Record the client's id for a grab we just sent.
+   *
+   * If a refresh got to the job first and could not tie it to this grab, it made
+   * an untracked row for it. That row has nothing a grab row lacks, so it goes
+   * and the grab row takes the id.
+   */
+  private async confirmGrab(
+    download: Download,
+    clientId: DownloadClient['id'],
+    externalId: string
+  ): Promise<void> {
+    download.externalId = externalId
+    download.status = 'downloading'
+    try {
+      await download.save()
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error
+
+      const untracked = await Download.query()
+        .where('downloadClientId', clientId)
+        .where('externalId', externalId)
+        .whereNot('id', download.id)
+        .whereRaw("coalesce(nzb_info->>'guid', '') = ''")
+      if (untracked.length === 0) throw error
+
+      logger.info(
+        { title: download.title, externalId },
+        'DownloadManager: Replacing the untracked row a refresh made for this grab'
+      )
+      for (const row of untracked) await row.delete()
+      await download.save()
+    }
+  }
+
+  /**
    * A download row whose grab we sent but never had confirmed, waiting for the
    * job of that name to appear in the client.
    */
@@ -1107,6 +1172,15 @@ export class DownloadManager {
    * Refresh queue status from download clients
    */
   async refreshQueue(): Promise<void> {
+    if (!this.refreshInFlight) {
+      this.refreshInFlight = this.refreshAllClients().finally(() => {
+        this.refreshInFlight = null
+      })
+    }
+    return this.refreshInFlight
+  }
+
+  private async refreshAllClients(): Promise<void> {
     const clients = await DownloadClient.query().where('enabled', true)
 
     for (const client of clients) {
@@ -1152,9 +1226,12 @@ export class DownloadManager {
         for (const slot of queue.slots) {
           foundExternalIds.add(slot.nzo_id)
 
-          let download = downloadsByExternalId.get(slot.nzo_id)
+          let download =
+            downloadsByExternalId.get(slot.nzo_id) ??
+            (await this.findTrackedDownload(client.id, slot.nzo_id))
 
           if (download) {
+            downloadsByExternalId.set(slot.nzo_id, download)
             download.progress = Number.parseFloat(slot.percentage)
             download.status = this.mapSabnzbdStatus(slot.status)
             download.remainingBytes = Math.floor(Number.parseFloat(slot.mbleft) * 1024 * 1024)
@@ -1195,18 +1272,29 @@ export class DownloadManager {
               albumId: match?.type === 'album' ? match.id : null,
               bookId: match?.type === 'book' ? match.id : null,
             }
-            download = await Download.create({
-              downloadClientId: client.id,
-              externalId: slot.nzo_id,
-              title: slot.filename,
-              status: this.mapSabnzbdStatus(slot.status),
-              progress: Number.parseFloat(slot.percentage),
-              sizeBytes: Math.floor(Number.parseFloat(slot.mb) * 1024 * 1024),
-              remainingBytes: Math.floor(Number.parseFloat(slot.mbleft) * 1024 * 1024),
-              etaSeconds: this.parseTimeLeft(slot.timeleft),
-              mediaType: deriveMediaType(links),
-              ...links,
-            })
+            try {
+              download = await Download.create({
+                downloadClientId: client.id,
+                externalId: slot.nzo_id,
+                title: slot.filename,
+                status: this.mapSabnzbdStatus(slot.status),
+                progress: Number.parseFloat(slot.percentage),
+                sizeBytes: Math.floor(Number.parseFloat(slot.mb) * 1024 * 1024),
+                remainingBytes: Math.floor(Number.parseFloat(slot.mbleft) * 1024 * 1024),
+                etaSeconds: this.parseTimeLeft(slot.timeleft),
+                mediaType: deriveMediaType(links),
+                ...links,
+              })
+            } catch (error) {
+              // A grab confirmed this job between our lookup and the insert. It is
+              // tracked after all; the next refresh picks it up from its own row.
+              if (!isUniqueViolation(error)) throw error
+              logger.info(
+                { nzoId: slot.nzo_id },
+                'DownloadManager: Queue item was claimed by a grab meanwhile, not tracking it twice'
+              )
+              continue
+            }
             downloadsByExternalId.set(slot.nzo_id, download)
           }
         }
@@ -1219,7 +1307,9 @@ export class DownloadManager {
           foundExternalIds.add(slot.nzo_id)
 
           try {
-            let download = downloadsByExternalId.get(slot.nzo_id)
+            let download =
+              downloadsByExternalId.get(slot.nzo_id) ??
+              (await this.findTrackedDownload(client.id, slot.nzo_id))
 
             if (!download) {
               // Same rescue as in the queue loop: a grab we never had confirmed
