@@ -3,6 +3,7 @@ import TvShow from '#models/tv_show'
 import Episode from '#models/episode'
 import Album from '#models/album'
 import Book from '#models/book'
+import { showTitleVariants } from '#utils/show_title_variants'
 
 export interface ParsedFolderName {
   title?: string
@@ -38,7 +39,10 @@ export function parseFolderName(folderName: string): ParsedFolderName {
     result.year = Number.parseInt(yearMatch[1])
   }
 
-  const tvMatch = cleaned.match(/(.+?)\s*(?:S(\d{1,2})E(\d{1,2})|(\d{1,2})x(\d{1,2}))/i)
+  // Bounded so a resolution like 1920x1080 does not read as episode 20x10.
+  const tvMatch = cleaned.match(
+    /(.+?)\s*(?:(?<![a-z0-9])S(\d{1,2})E(\d{1,2})|(?<!\d)(\d{1,2})x(\d{1,2})(?!\d))/i
+  )
   if (tvMatch) {
     result.title = tvMatch[1].trim()
     result.season = Number.parseInt(tvMatch[2] || tvMatch[4])
@@ -127,7 +131,10 @@ export async function matchTitleToLibrary(folderName: string): Promise<LibraryMa
     if (ep) return ep
   }
 
-  if (parsed.title) {
+  // Not for a name with an episode marker: an unmatched episode is not a movie
+  // just because its show title contains a movie title ("Star Trek TNG S01E24"
+  // vs the movie "Star Trek").
+  if (parsed.title && parsed.season === undefined && parsed.episode === undefined) {
     const movie = await matchMovie(parsed.title, parsed.year)
     if (movie) return movie
   }
@@ -176,7 +183,7 @@ async function matchEpisode(
   const wanted = normalize(title)
   const shows = await TvShow.query()
   for (const show of shows) {
-    if (!isSimilar(wanted, normalize(show.title))) continue
+    if (!showTitleVariants(show.title).some((variant) => isSimilar(wanted, variant))) continue
     const ep = await Episode.query()
       .where('tvShowId', show.id)
       .where('seasonNumber', season)

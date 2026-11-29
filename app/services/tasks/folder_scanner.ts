@@ -30,6 +30,13 @@ import type { QualityItem } from '#models/quality_profile'
 import { mapPath } from '#utils/host_mapping'
 import { deriveMediaType } from '#utils/media_type'
 import { hasPendingArchives } from '#utils/archive_detection'
+import { showTitleVariants } from '#utils/show_title_variants'
+
+/**
+ * S01E01 or 1x01. Groups: season and episode of whichever form matched. The
+ * lookarounds keep a resolution like 1920x1080 from reading as episode 20x10.
+ */
+export const EPISODE_MARKER = /(?<![a-z0-9])S(\d{1,2})E(\d{1,2})|(?<!\d)(\d{1,2})x(\d{1,2})(?!\d)/i
 
 type MediaType = 'music' | 'movies' | 'tv' | 'books'
 
@@ -1872,6 +1879,11 @@ class FolderScanner {
     original: string,
     normalized: string
   ): Promise<{ id: string; title: string; confidence: number } | null> {
+    // An episode marker means this is TV, whatever movie title it happens to
+    // contain. "Star Trek TNG S01E24" used to land on the movie "Star Trek" as
+    // a "quality upgrade" whenever the episode matcher missed the show.
+    if (EPISODE_MARKER.test(original)) return null
+
     // Extract year from folder name
     const yearMatch = original.match(/\b(19\d{2}|20\d{2})\b/)
     const folderYear = yearMatch ? Number.parseInt(yearMatch[1]) : null
@@ -1935,9 +1947,7 @@ class FolderScanner {
     original: string,
     normalized: string
   ): Promise<{ id: string; title: string; tvShowId: string; confidence: number } | null> {
-    // TV pattern (S01E01 or 1x01)
-    const tvPattern = /S(\d{1,2})E(\d{1,2})|(\d{1,2})x(\d{1,2})/i
-    const tvMatch = original.match(tvPattern)
+    const tvMatch = original.match(EPISODE_MARKER)
 
     if (!tvMatch) {
       return null // Must have episode pattern for TV
@@ -1952,11 +1962,14 @@ class FolderScanner {
 
     const shows = await TvShow.query()
 
-    for (const show of shows) {
-      const showNorm = show.title.toLowerCase().replace(/[^a-z0-9]/g, '')
-      const folderNorm = normalized.replace(/[^a-z0-9]/g, '')
+    const folderNorm = normalized.replace(/[^a-z0-9]/g, '')
 
-      if (this.isSimilar(folderNorm, showNorm) || folderNorm.includes(showNorm)) {
+    for (const show of shows) {
+      const titleFound = showTitleVariants(show.title).some(
+        (showNorm) => this.isSimilar(folderNorm, showNorm) || folderNorm.includes(showNorm)
+      )
+
+      if (titleFound) {
         // Skip shows with a different year to avoid matching reboots to originals
         if (folderYear && show.year && Math.abs(folderYear - show.year) > 1) continue
 

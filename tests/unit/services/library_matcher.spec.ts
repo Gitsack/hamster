@@ -199,3 +199,48 @@ test.group('library_matcher | matchTitleToLibrary', (group) => {
     assert.isNull(match)
   })
 })
+
+test.group('library_matcher | episode never lands on a movie', (group) => {
+  let movie: Movie
+  let show: TvShow
+  let episode: Episode
+
+  group.setup(async () => {
+    movie = await MovieFactory.create({ title: `${TEST_PREFIX}Star Trek`, year: 2009 })
+    show = await TvShowFactory.create({
+      title: `${TEST_PREFIX}Star Trek: The Next Generation`,
+      year: 1987,
+    })
+    const season = await SeasonFactory.create({ tvShowId: show.id, seasonNumber: 5 })
+    episode = await EpisodeFactory.create({
+      tvShowId: show.id,
+      seasonId: season.id,
+      seasonNumber: 5,
+      episodeNumber: 23,
+    })
+  })
+
+  group.teardown(async () => {
+    await Episode.query().where('tvShowId', show.id).delete()
+    await Season.query().where('tvShowId', show.id).delete()
+    await TvShow.query().where('id', show.id).delete()
+    await Movie.query().where('id', movie.id).delete()
+  })
+
+  test('an abbreviated show title matches the episode', async ({ assert }) => {
+    const match = await matchTitleToLibrary(
+      `${TEST_PREFIX}Star Trek TNG S05E23 I Borg 1080p BluRay REMUX AVC DTS-HD MA 7 1-EPSiLON`
+    )
+    assert.equal(match?.type, 'episode')
+    assert.equal(match?.id, episode.id)
+  })
+
+  test('an unmatched episode is not offered the movie', async ({ assert }) => {
+    const match = await matchTitleToLibrary(`${TEST_PREFIX}Star.Trek.Picard.S01E01.1080p.WEB`)
+    assert.isNull(match)
+  })
+
+  test('a resolution in a movie name does not make it an episode', async ({ assert }) => {
+    assert.isUndefined(parseFolderName('Star.Trek.2009.1920x1080.x264').season)
+  })
+})

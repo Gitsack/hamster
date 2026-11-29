@@ -192,3 +192,52 @@ test.group('FolderScanner | retries failed downloads', (group) => {
     assert.isTrue(updatedAt > recentThreshold)
   })
 })
+
+test.group('FolderScanner.matchToLibrary | episode never lands on a movie', (group) => {
+  // The movie title is contained in the show title, as "Star Trek" is in
+  // "Star Trek: The Next Generation".
+  let movie: Movie
+  let show: TvShow
+  let episode: Episode
+
+  group.setup(async () => {
+    movie = await MovieFactory.create({ title: `${TEST_PREFIX}Star Trek`, year: 2009 })
+    show = await TvShowFactory.create({
+      title: `${TEST_PREFIX}Star Trek: The Next Generation`,
+      year: 1987,
+    })
+    const season = await SeasonFactory.create({ tvShowId: show.id, seasonNumber: 1 })
+    episode = await EpisodeFactory.create({
+      tvShowId: show.id,
+      seasonId: season.id,
+      seasonNumber: 1,
+      episodeNumber: 24,
+    })
+  })
+
+  group.teardown(async () => {
+    await Episode.query().where('tvShowId', show.id).delete()
+    await Season.query().where('tvShowId', show.id).delete()
+    await TvShow.query().where('id', show.id).delete()
+    await Movie.query().where('id', movie.id).delete()
+  })
+
+  test('an abbreviated show title matches the episode', async ({ assert }) => {
+    const match = await matchPrivate(
+      `${TEST_PREFIX}Star Trek TNG S01E24 We Will Always Have Paris 1080p BluRay 10Bit DDP5 1 H265-d3g`
+    )
+    assert.equal(match?.type, 'episode')
+    assert.equal(match?.id, episode.id)
+  })
+
+  test('an episode of a show not in the library matches nothing', async ({ assert }) => {
+    const match = await matchPrivate(`${TEST_PREFIX}Star.Trek.Picard.S01E01.1080p.WEB.x264-GRP`)
+    assert.isNull(match)
+  })
+
+  test('a resolution in a movie folder is not an episode marker', async ({ assert }) => {
+    const match = await matchPrivate(`${TEST_PREFIX}Star.Trek.2009.1920x1080.BluRay.x264-GRP`)
+    assert.equal(match?.type, 'movie')
+    assert.equal(match?.id, movie.id)
+  })
+})
