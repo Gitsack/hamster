@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.44.1](https://github.com/Gitsack/hamster/compare/hamster-v1.44.0...hamster-v1.44.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **downloads:** cancel a movie's download when it is removed ([532d586](https://github.com/Gitsack/hamster/commit/532d586f87f3a63ace623dc2ca41b5297cd59d23))
+* **import:** reject movie files that contradict their release name ([8ec0e9d](https://github.com/Gitsack/hamster/commit/8ec0e9de17282bf9b41e4c2efc3c0f263fade507))
+* **scanner:** stop re-adding removed items from failed grabs ([f0b54ea](https://github.com/Gitsack/hamster/commit/f0b54ead7933ed277d0e34b1c9e5d88026b39cfa))
+
 ## [1.44.0](https://github.com/Gitsack/hamster/compare/hamster-v1.43.0...hamster-v1.44.0) (2026-11-29)
 
 
