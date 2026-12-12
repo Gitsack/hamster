@@ -494,6 +494,8 @@ export default class MoviesController {
       await MovieFile.query().where('id', movie.movieFile.id).delete()
     }
 
+    const { downloadManager } = await import('#services/download_clients/download_manager')
+    await downloadManager.cancelActiveForMovie(movie.id)
     await movie.delete()
     return response.json({ id: movie.id, deleted: true, fileDeleted })
   }
@@ -520,6 +522,8 @@ export default class MoviesController {
 
       // Movie has no file - delete it from library
       console.log(`[MoviesController] Unrequesting movie without file, deleting: ${movie.title}`)
+      const { downloadManager } = await import('#services/download_clients/download_manager')
+      await downloadManager.cancelActiveForMovie(movie.id)
       await movie.delete()
       return response.json({
         id: movie.id,

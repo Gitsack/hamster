@@ -2612,6 +2612,29 @@ export class DownloadManager {
   }
 
   /**
+   * Cancel every in-flight download for a movie and delete what it fetched.
+   * Called before the movie is removed: once the row is gone the download's
+   * movie_id is nulled, so the finished job can't be imported ("Unknown media
+   * type") and its folder is left for the folder scanner to adopt.
+   */
+  async cancelActiveForMovie(movieId: string): Promise<number> {
+    const active = await Download.query()
+      .where('movieId', movieId)
+      .whereIn('status', ['queued', 'downloading', 'paused'])
+    for (const download of active) {
+      try {
+        await this.cancel(download.id, true)
+      } catch (error) {
+        logger.warn(
+          { downloadId: download.id, movieId, err: error },
+          'DownloadManager: Failed to cancel download for removed movie'
+        )
+      }
+    }
+    return active.length
+  }
+
+  /**
    * Cancel a download
    */
   async cancel(downloadId: string, deleteFiles = false): Promise<void> {
