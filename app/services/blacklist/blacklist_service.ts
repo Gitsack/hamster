@@ -135,6 +135,21 @@ class BlacklistService {
   }
 
   /**
+   * Check if a release is blacklisted by its title. Download folders carry only
+   * the release name, and the download client may have rewritten separators
+   * (dots to spaces), so titles are compared on letters and digits alone.
+   */
+  async isTitleBlacklisted(title: string): Promise<boolean> {
+    const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+    const wanted = normalize(title)
+    if (!wanted) return false
+    const entries = await BlacklistedRelease.query()
+      .where('expiresAt', '>', DateTime.now().toSQL()!)
+      .select('title')
+    return entries.some((e) => normalize(e.title) === wanted)
+  }
+
+  /**
    * Filter out blacklisted releases from search results
    */
   async filterBlacklisted(results: UnifiedSearchResult[]): Promise<UnifiedSearchResult[]> {

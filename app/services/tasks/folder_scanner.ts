@@ -31,6 +31,7 @@ import { mapPath } from '#utils/host_mapping'
 import { deriveMediaType } from '#utils/media_type'
 import { hasPendingArchives } from '#utils/archive_detection'
 import { showTitleVariants } from '#utils/show_title_variants'
+import { blacklistService } from '#services/blacklist/blacklist_service'
 
 /**
  * S01E01 or 1x01. Groups: season and episode of whichever form matched. The
@@ -503,6 +504,10 @@ class FolderScanner {
         // status. We include 'failed' so that previously-failed orphans can be
         // retried once the library state changes (e.g. the show was added,
         // the matcher logic improved, or the user fixed a configuration issue).
+        // Set when the folder is left over from a Hamster grab that failed:
+        // its library item may have been removed on purpose, so it is only
+        // imported into an item that still exists, never used to create one.
+        let orphanedJob = false
         let existingDownload = await Download.query()
           .whereIn('outputPath', possiblePaths)
           .whereIn('status', ['completed', 'importing', 'failed'])
@@ -538,6 +543,17 @@ class FolderScanner {
             console.log(
               `[FolderScanner] "${folder.name}" failed as a download-client job; handling the folder without retrying that job`
             )
+            // A release Hamster blacklisted must not slip in through the back
+            // door: park it in unmatched/ for a manual decision instead.
+            if (await blacklistService.isTitleBlacklisted(folder.name)) {
+              console.log(
+                `[FolderScanner] "${folder.name}" is a blacklisted release; moving to unmatched instead of importing`
+              )
+              await this.createUnmatchedFileRecord(folderPath, folder.name, localPath)
+              onProgress?.('moved', `Moved "${folder.name}" to unmatched (blacklisted release)`)
+              continue
+            }
+            orphanedJob = true
           } else if (existingDownload.status === 'failed') {
             // Cooldown: don't retry rows updated in the last 5 minutes — avoids
             // tight loops when the failure is genuinely terminal (e.g. wrong
@@ -574,6 +590,15 @@ class FolderScanner {
           if (noMediaError) {
             await this.cleanupFolder(folderPath, 'no library match and no valid media files')
             onProgress?.('cleaned', `Cleaned up "${folder.name}" (no media files)`)
+            continue
+          }
+
+          if (orphanedJob) {
+            console.log(
+              `[FolderScanner] "${folder.name}" is left over from a failed grab and its library item is gone; moving to unmatched instead of re-adding it`
+            )
+            await this.createUnmatchedFileRecord(folderPath, folder.name, localPath)
+            onProgress?.('moved', `Moved "${folder.name}" to unmatched`)
             continue
           }
 
