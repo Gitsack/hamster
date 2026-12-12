@@ -10,6 +10,7 @@ import { mediaVersionService } from './media_version_service.js'
 import { eventEmitter } from '#services/events/event_emitter'
 import { probeFile, checkFfmpegAvailable, type MediaAnalysis } from '#utils/ffmpeg_utils'
 import { findZeroFilledRegion, describeZeroFill } from '#utils/zero_fill'
+import { findContentMismatch } from '#utils/release_content_check'
 import { analysisToMediaInfo } from '#services/quality/file_quality_service'
 import type { VideoMediaInfo } from '#models/movie_file'
 import Download from '#models/download'
@@ -142,7 +143,8 @@ export class MovieImportService {
           rootFolder,
           mainFile.quality,
           download.nzbInfo?.replaceExisting === true,
-          outputPath
+          outputPath,
+          download.title
         )
 
         if (importResult.success) {
@@ -250,7 +252,8 @@ export class MovieImportService {
     rootFolder: RootFolder,
     quality?: string,
     forceReplace: boolean = false,
-    downloadPath: string = sourcePath
+    downloadPath: string = sourcePath,
+    releaseTitle?: string
   ): Promise<{ success: boolean; error?: string; destinationPath?: string }> {
     // --- Integrity check 1: minimum file size ---
     const sourceStats = await fs.stat(sourcePath)
@@ -285,6 +288,20 @@ export class MovieImportService {
             success: false,
             error: `Source file has no valid duration — likely corrupt or incomplete`,
           }
+        }
+        // --- Integrity check 2a: is it the film the release claims? ---
+        const mismatch = findContentMismatch(
+          releaseTitle ?? path.basename(downloadPath),
+          {
+            width: sourceAnalysis.videoWidth,
+            height: sourceAnalysis.videoHeight,
+            videoCodec: sourceAnalysis.videoCodec,
+            durationSec: sourceAnalysis.duration,
+          },
+          movie.runtime
+        )
+        if (mismatch) {
+          return { success: false, error: mismatch }
         }
       } catch {
         return {

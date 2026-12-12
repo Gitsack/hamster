@@ -173,3 +173,12 @@ test.group('BlacklistService | determineFailureType', () => {
     assert.equal(blacklistService.determineFailureType('EXTRACTION ERROR'), 'extraction_failed')
   })
 })
+
+test.group('BlacklistService | content mismatch', () => {
+  test('a mislabeled release is blacklisted as an import failure', ({ assert }) => {
+    const error =
+      'Import rejected: file does not match the release — release says 1080p but the video is 3840x2160 (2160p). Likely a mislabeled or fake release.'
+    assert.isTrue(blacklistService.shouldBlacklist(error))
+    assert.equal(blacklistService.determineFailureType(error), 'import_failed')
+  })
+})
