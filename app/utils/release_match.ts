@@ -303,10 +303,10 @@ export function isSameAlbumTitle(tagAlbum: string, albumTitle: string): boolean 
 }
 
 /**
- * Spellings a movie title can have in a release name. Most groups fold accents
+ * Spellings a movie or show title can have in a release name. Most groups fold accents
  * ("Leon"), but some names have had the accented letters dropped ("Lon").
  */
-function movieTitleForms(title: string): string[] {
+export function titleForms(title: string): string[] {
   const clean = (text: string) =>
     text
       .toLowerCase()
@@ -330,18 +330,34 @@ function movieTitleForms(title: string): string[] {
 const AFTER_MOVIE_TITLE =
   /^(?:\d{4}|\d{3,4}p|bluray|webrip|web dl|web(?= |$)|hdtv|dvdrip|brrip|remux|uhd)/
 
+export interface MovieYear {
+  /** The movie's release year, when known */
+  year?: number | null
+  /** Refuse a release that names no year, where only its title identifies it */
+  requireYear?: boolean
+}
+
 /**
  * Whether an indexer release is the requested movie, under any of its titles.
  * The title must open the release name and be followed by a year or quality, so
- * "The Matrix" does not take "The Matrix Reloaded".
+ * "The Matrix" does not take "The Matrix Reloaded". A year there must be the
+ * movie's own, give or take one: festival and cinema dates often straddle a
+ * new year, remakes do not.
  */
-export function isMovieRelease(releaseTitle: string, movieTitles: string[]): boolean {
-  const releases = movieTitleForms(releaseTitle)
-  return movieTitles.flatMap(movieTitleForms).some((title) =>
+export function isMovieRelease(
+  releaseTitle: string,
+  movieTitles: string[],
+  { year, requireYear = false }: MovieYear = {}
+): boolean {
+  const releases = titleForms(releaseTitle)
+  return movieTitles.flatMap(titleForms).some((title) =>
     releases.some((release) => {
-      if (release === title) return true
-      if (!release.startsWith(`${title} `)) return false
-      return AFTER_MOVIE_TITLE.test(release.slice(title.length + 1))
+      if (release !== title && !release.startsWith(`${title} `)) return false
+      const after = release.slice(title.length + 1)
+      if (after && !AFTER_MOVIE_TITLE.test(after)) return false
+      if (!year) return true
+      const named = after.match(/^((?:19|20)\d{2})(?= |$)/)
+      return named ? Math.abs(Number(named[1]) - year) <= 1 : !requireYear
     })
   )
 }

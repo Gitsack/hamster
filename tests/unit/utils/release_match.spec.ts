@@ -179,6 +179,24 @@ test.group('release_match | isMovieRelease', () => {
     for (const [release, title] of cases) assert.isTrue(isMovieRelease(release, [title]), title)
   })
 
+  test('a year in the release must be the movie year, give or take one', ({ assert }) => {
+    const is = (release: string, title: string, year: number) =>
+      isMovieRelease(release, [title], { year })
+    assert.isFalse(is('Leon.2022.1080p.WEB-DL', 'Léon', 1994))
+    assert.isTrue(is('Leon.1995.1080p.BluRay', 'Léon', 1994))
+    assert.isFalse(is('Blade.Runner.2049.2017.1080p', 'Blade Runner', 1982))
+    assert.isFalse(is('Wonder.Woman.1984.2160p.UHD', 'Wonder Woman', 2017))
+    assert.isTrue(is('Wonder.Woman.1984.2020.2160p', 'Wonder Woman 1984', 2020))
+    assert.isTrue(is('1917.2019.1080p.BluRay', '1917', 2019))
+    assert.isTrue(is('Miss Congeniality [2000] 1080p', 'Miss Congeniality', 2000))
+  })
+
+  test('a release without a year passes unless one is required', ({ assert }) => {
+    const release = 'Leon.1080p.BluRay'
+    assert.isTrue(isMovieRelease(release, ['Léon'], { year: 1994 }))
+    assert.isFalse(isMovieRelease(release, ['Léon'], { year: 1994, requireYear: true }))
+  })
+
   test('a title in another script matches nothing', ({ assert }) => {
     assert.isFalse(isMovieRelease('1917.2019.1080p.BluRay', ['千と千尋の神隠し']))
   })

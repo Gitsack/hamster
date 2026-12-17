@@ -7,48 +7,6 @@ import {
   requestedSearchTask,
 } from '#services/tasks/requested_search_task'
 
-/**
- * Tests for the pure helper functions in requested_search_task.ts.
- *
- * doesTvReleaseTitleMatch is exported and tested directly. normalizeTitle is
- * not exported, so its logic is replicated here.
- */
-
-// Replicate normalizeTitle for testing
-function normalizeTitle(title: string): string {
-  return title.toLowerCase().replace(/[._-]/g, ' ').replace(/\s+/g, ' ').trim()
-}
-
-test.group('normalizeTitle', () => {
-  test('converts to lowercase', ({ assert }) => {
-    assert.equal(normalizeTitle('Breaking Bad'), 'breaking bad')
-  })
-
-  test('replaces dots with spaces', ({ assert }) => {
-    assert.equal(normalizeTitle('Breaking.Bad'), 'breaking bad')
-  })
-
-  test('replaces underscores with spaces', ({ assert }) => {
-    assert.equal(normalizeTitle('Breaking_Bad'), 'breaking bad')
-  })
-
-  test('replaces hyphens with spaces', ({ assert }) => {
-    assert.equal(normalizeTitle('Breaking-Bad'), 'breaking bad')
-  })
-
-  test('collapses multiple spaces', ({ assert }) => {
-    assert.equal(normalizeTitle('Breaking   Bad'), 'breaking bad')
-  })
-
-  test('trims whitespace', ({ assert }) => {
-    assert.equal(normalizeTitle('  Breaking Bad  '), 'breaking bad')
-  })
-
-  test('handles combination of separators', ({ assert }) => {
-    assert.equal(normalizeTitle('Breaking.Bad_S01-E01'), 'breaking bad s01 e01')
-  })
-})
-
 test.group('doesTvReleaseTitleMatch', () => {
   test('matches exact title with S01E01', ({ assert }) => {
     assert.isTrue(doesTvReleaseTitleMatch('Breaking.Bad.S01E01.720p', 'Breaking Bad'))
@@ -98,6 +56,11 @@ test.group('doesTvReleaseTitleMatch', () => {
 
   test('handles case-insensitive matching', ({ assert }) => {
     assert.isTrue(doesTvReleaseTitleMatch('BREAKING.BAD.S01E01', 'Breaking Bad'))
+  })
+
+  test('matches accented show titles', ({ assert }) => {
+    assert.isTrue(doesTvReleaseTitleMatch('Elite.S01E01.1080p', 'Élite'))
+    assert.isTrue(doesTvReleaseTitleMatch('L.Agence.S01E01.1080p', "L'Agence"))
   })
 
   test('rejects shorter release than expected title', ({ assert }) => {

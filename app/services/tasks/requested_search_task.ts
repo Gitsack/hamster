@@ -15,7 +15,7 @@ import {
 } from '#services/quality/quality_scorer'
 import type { MediaType } from '#services/quality/quality_parser'
 import { DateTime } from 'luxon'
-import { isAlbumRelease, isBookRelease, isMovieRelease } from '#utils/release_match'
+import { isAlbumRelease, isBookRelease, isMovieRelease, titleForms } from '#utils/release_match'
 
 /**
  * Guard conditions grab() raises to decline a release.
@@ -39,22 +39,6 @@ export function isExpectedSkip(error: unknown): boolean {
 }
 
 /**
- * Normalize a title for comparison by:
- * - Converting to lowercase
- * - Replacing dots, underscores, hyphens with spaces
- * - Removing remaining non-alphanumeric characters (e.g. *, ', &)
- * - Removing extra whitespace
- */
-function normalizeTitle(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/[._-]/g, ' ')
-    .replace(/[^a-z0-9\s]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-/**
  * Check if a release title matches the expected TV show title.
  * For TV shows, after the show name should come the season/episode pattern (S01E01).
  *
@@ -71,8 +55,18 @@ export function doesTvReleaseTitleMatch(
   expectedTitle: string,
   seriesType: 'standard' | 'daily' | 'anime' = 'standard'
 ): boolean {
-  const normalizedRelease = normalizeTitle(releaseTitle)
-  const normalizedExpected = normalizeTitle(expectedTitle)
+  const releases = titleForms(releaseTitle)
+  return titleForms(expectedTitle).some((expected) =>
+    releases.some((release) => isShowRelease(release, expected, seriesType))
+  )
+}
+
+/** The check itself, on one normalized spelling of each title. */
+function isShowRelease(
+  normalizedRelease: string,
+  normalizedExpected: string,
+  seriesType: 'standard' | 'daily' | 'anime'
+): boolean {
   const expectedWords = normalizedExpected.split(' ')
 
   // Extract the portion of release title that corresponds to expected title length
@@ -135,10 +129,12 @@ function filterTvResultsByTitle(
     // This handles cases where indexers use a different name (e.g., "Jimmy Fallon"
     // instead of "The Tonight Show Starring Jimmy Fallon")
     if (seriesType === 'daily' && airDate) {
-      const normalizedRelease = normalizeTitle(result.title)
       const dateSpaced = airDate.replace(/-/g, ' ')
       const dateDotted = airDate.replace(/-/g, '.')
-      return normalizedRelease.includes(dateSpaced) || result.title.includes(dateDotted)
+      return (
+        titleForms(result.title).some((t) => t.includes(dateSpaced)) ||
+        result.title.includes(dateDotted)
+      )
     }
 
     return false
@@ -146,13 +142,13 @@ function filterTvResultsByTitle(
 }
 
 /** Titles a movie's releases may be named after. */
-function movieTitles(movie: Movie): string[] {
+export function movieTitles(movie: Movie): string[] {
   return movie.originalTitle ? [movie.title, movie.originalTitle] : [movie.title]
 }
 
 /** Keep only releases that are this movie */
 function filterMovieResults(results: UnifiedSearchResult[], movie: Movie): UnifiedSearchResult[] {
-  return results.filter((r) => isMovieRelease(r.title, movieTitles(movie)))
+  return results.filter((r) => isMovieRelease(r.title, movieTitles(movie), { year: movie.year }))
 }
 
 /**
@@ -243,7 +239,7 @@ export interface ReleaseSelection {
  * results, all of them cinema rips" are very different problems and only one of
  * them is worth acting on.
  */
-async function selectRelease(
+export async function selectRelease(
   results: UnifiedSearchResult[],
   mediaType: MediaType,
   profile: QualityProfile | null,
@@ -301,7 +297,7 @@ function summarizeRejections(
 /**
  * Load a quality profile by ID. Returns null if not found.
  */
-async function loadQualityProfile(profileId: string | null): Promise<QualityProfile | null> {
+export async function loadQualityProfile(profileId: string | null): Promise<QualityProfile | null> {
   if (!profileId) return null
   return QualityProfile.find(profileId)
 }

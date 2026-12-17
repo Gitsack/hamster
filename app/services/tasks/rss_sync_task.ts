@@ -1,5 +1,5 @@
 import Indexer from '#models/indexer'
-import { isAlbumRelease, isBookRelease } from '#utils/release_match'
+import { isAlbumRelease, isBookRelease, isMovieRelease } from '#utils/release_match'
 import Album from '#models/album'
 import Movie from '#models/movie'
 import Book from '#models/book'
@@ -12,6 +12,15 @@ import {
 } from '#services/indexers/newznab_service'
 import { downloadManager } from '#services/download_clients/download_manager'
 import { blacklistService } from '#services/blacklist/blacklist_service'
+import type { UnifiedSearchResult } from '#services/indexers/indexer_manager'
+import type { MediaType } from '#services/quality/quality_parser'
+import {
+  doesTvReleaseTitleMatch,
+  isExpectedSkip,
+  loadQualityProfile,
+  movieTitles,
+  selectRelease,
+} from '#services/tasks/requested_search_task'
 
 export interface RssSyncResult {
   indexersChecked: number
@@ -26,11 +35,43 @@ const MOVIE_CATEGORIES = [2000, 2010, 2020, 2030, 2040, 2045, 2050, 2060]
 const TV_CATEGORIES = [5000, 5010, 5020, 5030, 5040, 5045, 5050, 5060, 5070, 5080]
 const BOOK_CATEGORIES = [7000, 7010, 7020, 7030, 7040, 7050, 8010]
 
+/** Something requested but missing, and how to recognize a release of it. */
+export interface WantedItem {
+  label: string
+  mediaType: MediaType
+  qualityProfileId: string | null
+  originalLanguage?: string | null
+  matches: (releaseTitle: string) => boolean
+  /** The columns tying the download to its library item */
+  target: {
+    albumId?: string
+    movieId?: string
+    tvShowId?: string
+    episodeId?: string
+    bookId?: string
+  }
+}
+
 /**
- * Normalize a title for comparison
+ * The feed is everything newly posted, not an answer to a query, so a title
+ * alone identifies nothing: the release has to name the year as well.
  */
-function normalizeTitle(title: string): string {
-  return title.toLowerCase().replace(/[._-]/g, ' ').replace(/\s+/g, ' ').trim()
+export function isWantedMovieRelease(releaseTitle: string, movie: Movie): boolean {
+  return isMovieRelease(releaseTitle, movieTitles(movie), { year: movie.year, requireYear: true })
+}
+
+/** `episode.tvShow` must be preloaded. */
+export function isWantedEpisodeRelease(releaseTitle: string, episode: Episode): boolean {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const number = new RegExp(
+    `s${pad(episode.seasonNumber)}e${pad(episode.episodeNumber)}(?!\\d)`,
+    'i'
+  )
+  if (!number.test(releaseTitle)) return false
+
+  const show = episode.tvShow
+  const titles = [show.title, show.originalTitle, ...(show.alternateTitles || [])]
+  return titles.some((title) => title && doesTvReleaseTitleMatch(releaseTitle, title))
 }
 
 class RssSyncTask {
@@ -79,69 +120,53 @@ class RssSyncTask {
       }
 
       // Load wanted items once
-      const wantedAlbums = await this.getWantedAlbums()
-      const wantedMovies = await this.getWantedMovies()
-      const wantedEpisodes = await this.getWantedEpisodes()
-      const wantedBooks = await this.getWantedBooks()
+      const wanted = [
+        ...(await this.getWantedMovies()),
+        ...(await this.getWantedEpisodes()),
+        ...(await this.getWantedAlbums()),
+        ...(await this.getWantedBooks()),
+      ]
 
-      const totalWanted =
-        wantedAlbums.length + wantedMovies.length + wantedEpisodes.length + wantedBooks.length
-
-      if (totalWanted === 0) {
+      if (wanted.length === 0) {
         console.log('[RssSync] No wanted items, skipping RSS sync')
         return result
       }
 
-      console.log(`[RssSync] Checking ${indexers.length} indexers for ${totalWanted} wanted items`)
+      console.log(
+        `[RssSync] Checking ${indexers.length} indexers for ${wanted.length} wanted items`
+      )
 
-      // Fetch RSS from each indexer
+      // Read every feed before grabbing, so the best copy wins rather than the
+      // one on whichever indexer happened to be asked first
+      const releases: UnifiedSearchResult[] = []
       for (const indexer of indexers) {
         result.indexersChecked++
 
         try {
-          const releases = await this.fetchRssFromIndexer(indexer)
-          result.releasesFound += releases.length
-
-          if (releases.length === 0) continue
-
-          // Filter out blacklisted releases
-          const unifiedReleases = releases.map((r) => ({
-            id: r.guid,
-            title: r.title,
-            indexer: indexer.name,
-            indexerId: indexer.id,
-            size: r.size,
-            publishDate: r.pubDate,
-            downloadUrl: r.downloadUrl,
-            protocol: 'usenet' as const,
-            source: 'direct' as const,
-          }))
-          const available = await blacklistService.filterBlacklisted(unifiedReleases)
-
-          // Match against wanted items
-          for (const release of available) {
-            // Yield to event loop periodically
-            await new Promise((resolve) => setImmediate(resolve))
-
-            const grabbed = await this.tryMatchAndGrab(
-              release,
-              wantedAlbums,
-              wantedMovies,
-              wantedEpisodes,
-              wantedBooks
-            )
-            if (grabbed) {
-              result.grabbed++
-              // Rate limit between grabs
-              await new Promise((resolve) => setTimeout(resolve, 2000))
-            }
-          }
+          const feed = await this.fetchRssFromIndexer(indexer)
+          result.releasesFound += feed.length
+          releases.push(
+            ...feed.map((r) => ({
+              id: r.guid,
+              title: r.title,
+              indexer: indexer.name,
+              indexerId: indexer.id,
+              size: r.size,
+              publishDate: r.pubDate,
+              downloadUrl: r.downloadUrl,
+              protocol: 'usenet' as const,
+              source: 'direct' as const,
+            }))
+          )
         } catch (error) {
           const msg = `Failed to fetch RSS from ${indexer.name}: ${error instanceof Error ? error.message : 'Unknown error'}`
           console.error(`[RssSync] ${msg}`)
           result.errors.push(msg)
         }
       }
+
+      const available = await blacklistService.filterBlacklisted(releases)
+      result.grabbed = await this.grabWanted(wanted, available, result.errors)
 
       console.log(
         `[RssSync] Complete: checked ${result.indexersChecked} indexers, found ${result.releasesFound} releases, grabbed ${result.grabbed}`
@@ -183,161 +208,68 @@ class RssSyncTask {
   }
 
   /**
-   * Try to match a release against wanted items and grab if matched
+   * Grab the best acceptable release for each wanted item. Same title and
+   * quality checks as a search: being new in the feed does not make a cinema rip
+   * worth having.
    */
-  private async tryMatchAndGrab(
-    release: {
-      id: string
-      title: string
-      indexer: string
-      indexerId: string
-      size: number
-      downloadUrl: string
-    },
-    wantedAlbums: WantedAlbum[],
-    wantedMovies: WantedMovie[],
-    wantedEpisodes: WantedEpisode[],
-    wantedBooks: WantedBook[]
-  ): Promise<boolean> {
-    const normalizedTitle = normalizeTitle(release.title)
+  async grabWanted(
+    wanted: WantedItem[],
+    releases: UnifiedSearchResult[],
+    errors: string[] = []
+  ): Promise<number> {
+    let grabbed = 0
+    const taken = new Set<string>()
 
-    // Try matching movies
-    for (const movie of wantedMovies) {
-      if (this.matchesMovie(normalizedTitle, movie)) {
-        try {
-          console.log(`[RssSync] Matched movie: ${release.title} -> ${movie.title}`)
-          await downloadManager.grab({
-            title: release.title,
-            downloadUrl: release.downloadUrl,
-            size: release.size,
-            movieId: movie.id,
-            indexerId: release.indexerId,
-            indexerName: release.indexer,
-            guid: release.id,
-          })
-          return true
-        } catch (error) {
-          // Likely already downloading or has file
-          return false
+    for (const item of wanted) {
+      // Yield to event loop periodically
+      await new Promise((resolve) => setImmediate(resolve))
+
+      const matching = releases.filter((r) => !taken.has(r.downloadUrl) && item.matches(r.title))
+      if (matching.length === 0) continue
+
+      try {
+        const profile = await loadQualityProfile(item.qualityProfileId)
+        const { release, reason } = await selectRelease(
+          matching,
+          item.mediaType,
+          profile,
+          item.originalLanguage
+        )
+        if (!release) {
+          console.log(`[RssSync] Nothing acceptable for ${item.label}: ${reason}`)
+          continue
         }
+
+        console.log(`[RssSync] Matched: ${release.title} -> ${item.label}`)
+        await downloadManager.grab({
+          title: release.title,
+          downloadUrl: release.downloadUrl,
+          size: release.size,
+          ...item.target,
+          indexerId: release.indexerId,
+          indexerName: release.indexer,
+          guid: release.id,
+        })
+        taken.add(release.downloadUrl)
+        grabbed++
+        // Rate limit between grabs
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+      } catch (error) {
+        // Likely already downloading or has file
+        if (isExpectedSkip(error)) continue
+        const msg = `Failed to grab ${item.label}: ${error instanceof Error ? error.message : 'Unknown error'}`
+        console.error(`[RssSync] ${msg}`)
+        errors.push(msg)
       }
     }
 
-    // Try matching TV episodes
-    for (const episode of wantedEpisodes) {
-      if (this.matchesEpisode(normalizedTitle, episode)) {
-        try {
-          console.log(
-            `[RssSync] Matched episode: ${release.title} -> ${episode.showTitle} S${episode.season}E${episode.episode}`
-          )
-          await downloadManager.grab({
-            title: release.title,
-            downloadUrl: release.downloadUrl,
-            size: release.size,
-            tvShowId: episode.tvShowId,
-            episodeId: episode.id,
-            indexerId: release.indexerId,
-            indexerName: release.indexer,
-            guid: release.id,
-          })
-          return true
-        } catch (error) {
-          return false
-        }
-      }
-    }
-
-    // Try matching albums
-    for (const album of wantedAlbums) {
-      if (isAlbumRelease(release.title, album.artistName, album.title)) {
-        try {
-          console.log(
-            `[RssSync] Matched album: ${release.title} -> ${album.artistName} - ${album.title}`
-          )
-          await downloadManager.grab({
-            title: release.title,
-            downloadUrl: release.downloadUrl,
-            size: release.size,
-            albumId: album.id,
-            indexerId: release.indexerId,
-            indexerName: release.indexer,
-            guid: release.id,
-          })
-          return true
-        } catch (error) {
-          return false
-        }
-      }
-    }
-
-    // Try matching books
-    for (const book of wantedBooks) {
-      if (isBookRelease(release.title, book.authorName, book.title)) {
-        try {
-          console.log(
-            `[RssSync] Matched book: ${release.title} -> ${book.authorName} - ${book.title}`
-          )
-          await downloadManager.grab({
-            title: release.title,
-            downloadUrl: release.downloadUrl,
-            size: release.size,
-            bookId: book.id,
-            indexerId: release.indexerId,
-            indexerName: release.indexer,
-            guid: release.id,
-          })
-          return true
-        } catch (error) {
-          return false
-        }
-      }
-    }
-
-    return false
-  }
-
-  private matchesMovie(normalizedTitle: string, movie: WantedMovie): boolean {
-    const movieNorm = normalizeTitle(movie.title)
-    if (!normalizedTitle.includes(movieNorm)) return false
-
-    // Check for year match if available
-    if (movie.year) {
-      if (!normalizedTitle.includes(String(movie.year))) return false
-    }
-
-    // Verify next part after title is not another word (prevent partial matches)
-    const afterTitle = normalizedTitle
-      .slice(normalizedTitle.indexOf(movieNorm) + movieNorm.length)
-      .trim()
-
-    if (
-      afterTitle &&
-      !/^\d{4}|^\d{3,4}p|^bluray|^webrip|^web dl|^hdtv|^dvdrip|^remux|^uhd/i.test(afterTitle)
-    ) {
-      // Could be a false positive (e.g., "The Matrix Resurrections" matching "The Matrix")
-      // But allow empty (exact match) or year/quality patterns
-      const words = afterTitle.split(' ')
-      if (words[0] && !/^\d{4}$/.test(words[0])) return false
-    }
-
-    return true
-  }
-
-  private matchesEpisode(normalizedTitle: string, episode: WantedEpisode): boolean {
-    const showNorm = normalizeTitle(episode.showTitle)
-    if (!normalizedTitle.includes(showNorm)) return false
-
-    // Check for season/episode pattern
-    const seasonStr = String(episode.season).padStart(2, '0')
-    const episodeStr = String(episode.episode).padStart(2, '0')
-    const pattern = `s${seasonStr}e${episodeStr}`
-    return normalizedTitle.includes(pattern)
+    return grabbed
   }
 
   /**
    * Get wanted albums (requested but missing files)
    */
-  private async getWantedAlbums(): Promise<WantedAlbum[]> {
+  private async getWantedAlbums(): Promise<WantedItem[]> {
     const albums = await Album.query().where('requested', true).preload('artist').preload('tracks')
 
     // Get albums with active downloads
@@ -360,16 +292,18 @@ class RssSyncTask {
         return fileCount < trackCount
       })
       .map((album) => ({
-        id: album.id,
-        title: album.title,
-        artistName: album.artist?.name || '',
+        label: `${album.artist?.name ?? ''} - ${album.title}`,
+        mediaType: 'music',
+        qualityProfileId: album.artist?.qualityProfileId ?? null,
+        matches: (title) => isAlbumRelease(title, album.artist?.name, album.title),
+        target: { albumId: album.id },
       }))
   }
 
   /**
    * Get wanted movies (requested but no file)
    */
-  private async getWantedMovies(): Promise<WantedMovie[]> {
+  private async getWantedMovies(): Promise<WantedItem[]> {
     const movies = await Movie.query().where('requested', true).where('hasFile', false)
 
     const activeDownloads = await Download.query()
@@ -381,16 +315,19 @@ class RssSyncTask {
     return movies
       .filter((m) => !withActiveDownloads.has(m.id))
       .map((m) => ({
-        id: m.id,
-        title: m.title,
-        year: m.year,
+        label: m.title,
+        mediaType: 'movies',
+        qualityProfileId: m.qualityProfileId,
+        originalLanguage: m.originalLanguage,
+        matches: (title) => isWantedMovieRelease(title, m),
+        target: { movieId: m.id },
       }))
   }
 
   /**
    * Get wanted episodes (requested but no file)
    */
-  private async getWantedEpisodes(): Promise<WantedEpisode[]> {
+  private async getWantedEpisodes(): Promise<WantedItem[]> {
     const episodes = await Episode.query()
       .where('requested', true)
       .where('hasFile', false)
@@ -406,18 +343,19 @@ class RssSyncTask {
     return episodes
       .filter((e) => !withActiveDownloads.has(e.id) && e.tvShow)
       .map((e) => ({
-        id: e.id,
-        tvShowId: e.tvShowId,
-        showTitle: e.tvShow!.title,
-        season: e.seasonNumber,
-        episode: e.episodeNumber,
+        label: `${e.tvShow.title} S${e.seasonNumber}E${e.episodeNumber}`,
+        mediaType: 'tv',
+        qualityProfileId: e.tvShow.qualityProfileId,
+        originalLanguage: e.tvShow.originalLanguage,
+        matches: (title) => isWantedEpisodeRelease(title, e),
+        target: { tvShowId: e.tvShowId, episodeId: e.id },
       }))
   }
 
   /**
    * Get wanted books (requested but no file)
    */
-  private async getWantedBooks(): Promise<WantedBook[]> {
+  private async getWantedBooks(): Promise<WantedItem[]> {
     const books = await Book.query()
       .where('requested', true)
       .where('hasFile', false)
@@ -432,41 +370,17 @@ class RssSyncTask {
     return books
       .filter((b) => !withActiveDownloads.has(b.id))
       .map((b) => ({
-        id: b.id,
-        title: b.title,
-        authorName: b.author?.name || '',
+        label: `${b.author?.name ?? ''} - ${b.title}`,
+        mediaType: 'books',
+        qualityProfileId: b.author?.qualityProfileId ?? null,
+        matches: (title) => isBookRelease(title, b.author?.name, b.title),
+        target: { bookId: b.id },
       }))
   }
 
   get running() {
     return this.isRunning
   }
-}
-
-interface WantedAlbum {
-  id: string
-  title: string
-  artistName: string
-}
-
-interface WantedMovie {
-  id: string
-  title: string
-  year: number | null
-}
-
-interface WantedEpisode {
-  id: string
-  tvShowId: string
-  showTitle: string
-  season: number
-  episode: number
-}
-
-interface WantedBook {
-  id: string
-  title: string
-  authorName: string
 }
 
 export const rssSyncTask = new RssSyncTask()
