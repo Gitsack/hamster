@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MediaSettings } from './media-settings'
-import { SETTINGS_FIXTURE, libraryFetchStub } from './library_fixtures'
+import { SETTINGS_FIXTURE, SUBTITLE_FIXTURE, libraryFetchStub } from './library_fixtures'
 
 vi.mock('@inertiajs/react', () => ({
   Link: ({ href, children, ...props }: any) => (
@@ -141,6 +141,7 @@ describe('MediaSettings', () => {
     render(<MediaSettings />)
 
     const input = await screen.findByLabelText('Leave files alone up to')
+    expect(input).toHaveValue(SUBTITLE_FIXTURE.options.maxTracks)
     fireEvent.change(input, { target: { value: '400' } })
     expect(await screen.findByText('Enter a whole number from 1 to 100.')).toBeInTheDocument()
 

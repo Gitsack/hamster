@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { saveErrorMessage } from './setting-row'
@@ -28,7 +28,8 @@ export function useFormDraft<T extends Record<string, unknown>>(saved: T) {
   const dirtyRef = useRef(dirty)
   dirtyRef.current = dirty
 
-  useEffect(() => {
+  // Populate newly loaded fields before the first edit can race the draft reset.
+  useLayoutEffect(() => {
     setBaseline(saved)
     if (!dirtyRef.current) setDraft(saved)
     // Compare by content: callers often rebuild `saved` on every render.
