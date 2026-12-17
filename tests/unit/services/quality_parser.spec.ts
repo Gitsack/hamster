@@ -5,6 +5,7 @@ import {
   parseBookQuality,
   parseQuality,
   qualityNameToId,
+  parseResolution,
 } from '../../../app/services/quality/quality_parser.js'
 
 test.group('quality_parser | parseVideoQuality - resolution', () => {
@@ -515,5 +516,32 @@ test.group('quality_parser | qualityNameToId', () => {
 
   test('maps OGG Vorbis for music', ({ assert }) => {
     assert.equal(qualityNameToId('OGG Vorbis', 'music'), 9)
+  })
+})
+
+test.group('quality_parser | parseResolution anchoring', () => {
+  test('does not read "sd" inside a word as SD', ({ assert }) => {
+    assert.isNull(parseResolution('Wednesday.S01E01.WEB.h264-GRP'))
+    assert.isNull(parseResolution('Tuesdays.With.Morrie.1999.DVDRip'))
+  })
+
+  test('does not read "uhd" or "4k" inside a word', ({ assert }) => {
+    assert.isNull(parseResolution('Duhdeh.2020.WEB'))
+    assert.isNull(parseResolution('Movie.2024.WEB.h264-4KINGS'))
+  })
+
+  test('an explicit line count wins over a 4K label', ({ assert }) => {
+    assert.equal(parseResolution('Movie.1990.4K.Remastered.1080p.BluRay.x264'), '1080p')
+    assert.equal(parseResolution('Movie.2024.UHD.BluRay.1080p.DTS'), '1080p')
+  })
+
+  test('underscores separate tokens', ({ assert }) => {
+    assert.equal(parseResolution('Movie_2024_720p_WEB'), '720p')
+    assert.equal(parseResolution('Movie_2024_SD_DVDRip'), '480p')
+  })
+
+  test('reads 1080i and 576p', ({ assert }) => {
+    assert.equal(parseResolution('Event.2024.1080i.HDTV.MPA2.0'), '1080p')
+    assert.equal(parseResolution('Movie.1985.576p.DVD'), '480p')
   })
 })

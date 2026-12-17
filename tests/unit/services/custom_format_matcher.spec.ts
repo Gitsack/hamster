@@ -356,3 +356,53 @@ test.group('CustomFormatMatcher | scoreReleaseWithFormats', () => {
     assert.equal(result.totalScore, -50)
   })
 })
+
+test.group('CustomFormatMatcher | whole-token matching', () => {
+  const spec = (implementation: string, value: string): CustomFormatSpecification =>
+    ({
+      name: value,
+      implementation,
+      negate: false,
+      required: false,
+      value,
+    }) as CustomFormatSpecification
+
+  test('a word containing "ts" or "tc" is not a cam rip', ({ assert }) => {
+    assert.isFalse(
+      matcher.testSpecification(spec('source', 'cam'), 'Nights.Of.Cabiria.1957.1080p.BluRay')
+    )
+    assert.isFalse(matcher.testSpecification(spec('source', 'cam'), 'The.Watcher.2022.1080p.WEB'))
+    assert.isFalse(matcher.testSpecification(spec('source', 'cam'), 'Cameraperson.2016.1080p.WEB'))
+  })
+
+  test('real cam markers still match', ({ assert }) => {
+    assert.isTrue(matcher.testSpecification(spec('source', 'cam'), 'Movie.2026.HDTS.x264-GRP'))
+    assert.isTrue(matcher.testSpecification(spec('source', 'cam'), 'Movie.2026.CAM.x264-GRP'))
+    assert.isTrue(matcher.testSpecification(spec('source', 'cam'), 'Movie.2026.TELECINE.x264'))
+  })
+
+  test('"nf" inside a word is not Netflix', ({ assert }) => {
+    assert.isFalse(
+      matcher.testSpecification(spec('source', 'web'), 'Infinity.Pool.2023.1080p.BluRay')
+    )
+    assert.isTrue(matcher.testSpecification(spec('source', 'web'), 'Movie.2023.1080p.NF.WEB-DL'))
+  })
+
+  test('"avc" inside a word is not h264', ({ assert }) => {
+    assert.isFalse(matcher.testSpecification(spec('codec', 'x264'), 'Havoc.2025.1080p.HEVC'))
+    assert.isTrue(matcher.testSpecification(spec('codec', 'x264'), 'Movie.2025.1080p.BluRay.AVC'))
+    assert.isTrue(matcher.testSpecification(spec('codec', 'x264'), 'Movie.2025.1080p.H.264'))
+  })
+
+  test('resolution follows the quality parser', ({ assert }) => {
+    assert.isFalse(
+      matcher.testSpecification(spec('resolution', '480p'), 'Wednesday.S01E01.1080p.WEB')
+    )
+    assert.isTrue(
+      matcher.testSpecification(spec('resolution', '1080p'), 'Movie.4K.Remastered.1080p.BluRay')
+    )
+    assert.isFalse(
+      matcher.testSpecification(spec('resolution', '2160p'), 'Movie.4K.Remastered.1080p.BluRay')
+    )
+  })
+})

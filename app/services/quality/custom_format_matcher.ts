@@ -1,6 +1,7 @@
 import CustomFormat from '#models/custom_format'
 import type { CustomFormatSpecification } from '#models/custom_format'
 import { parseLanguages } from './language_parser.js'
+import { detectJunkSource, parseResolution } from './quality_parser.js'
 import db from '@adonisjs/lucid/services/db'
 
 export interface CustomFormatMatch {
@@ -19,6 +20,35 @@ export interface CustomFormatScoreResult {
  * Matches release titles against custom format specifications
  * and calculates scores based on quality profile assignments.
  */
+
+/**
+ * Whole tokens only. Unanchored, "nf" matched "Infinity", "ts" matched
+ * "Nights" and "tc" matched "Watcher", so ordinary titles counted as Netflix
+ * releases or cam rips. Underscores count as separators.
+ */
+function hasToken(title: string, pattern: string): boolean {
+  return new RegExp(`(?:^|[^a-z0-9])(?:${pattern})(?=$|[^a-z0-9])`, 'i').test(title)
+}
+
+const SOURCE_TOKENS: Record<string, string> = {
+  bluray: 'blu[ ._-]?ray|bd[ ._-]?remux|bd[ ._-]?rip|br[ ._-]?rip',
+  web: 'web|web[ ._-]?dl|web[ ._-]?rip|web[ ._-]?cap|amzn|nf|dsnp|hmax|atvp',
+  hdtv: 'hdtv',
+  dvd: 'dvd|dvd[ ._-]?rip|dvd[ ._-]?scr|r5',
+  remux: 'remux',
+}
+
+const CAM_LABELS = new Set(['CAM', 'TELESYNC', 'TELECINE', 'DUBBED CAM'])
+
+const CODEC_TOKENS: Record<string, string> = {
+  x264: '[xh][ ._]?264|avc',
+  x265: '[xh][ ._]?265|hevc',
+  av1: 'av1',
+  vp9: 'vp9',
+  xvid: 'xvid',
+  divx: 'divx',
+}
+
 export class CustomFormatMatcher {
   /**
    * Test a single specification against a release title
@@ -50,42 +80,28 @@ export class CustomFormatMatcher {
       }
 
       case 'resolution': {
-        const resolutionPatterns: Record<string, RegExp> = {
-          '2160p': /(?:2160p|4k|uhd)/i,
-          '1080p': /1080[pi]/i,
-          '720p': /720p/i,
-          '480p': /(?:480p|sd)/i,
-        }
-        const pattern = resolutionPatterns[value] || resolutionPatterns[spec.value]
-        result = pattern ? pattern.test(releaseTitle) : false
+        // The same reading the quality parser gives, so a format and the
+        // quality bucket never disagree about what a release is.
+        result = parseResolution(releaseTitle) === value
         break
       }
 
       case 'source': {
-        const sourcePatterns: Record<string, RegExp> = {
-          bluray: /(?:blu[\s.-]?ray|bdremux|bdrip|brrip)/i,
-          web: /(?:web[\s.-]?dl|webrip|web[\s.-]?cap|amzn|nf|dsnp|hmax|atvp)/i,
-          hdtv: /hdtv/i,
-          dvd: /(?:dvd(?:rip|scr)?|r5)/i,
-          cam: /(?:cam(?:rip)?|ts|telesync|tc|telecine)/i,
-          remux: /remux/i,
+        if (value === 'cam') {
+          // Reuses the junk detector, which knows to ignore a release group
+          // called TS and does not see "ts" in "Nights".
+          const junk = detectJunkSource(releaseTitle)
+          result = junk !== null && CAM_LABELS.has(junk)
+          break
         }
-        const pattern = sourcePatterns[value]
-        result = pattern ? pattern.test(releaseTitle) : false
+        const pattern = SOURCE_TOKENS[value]
+        result = pattern ? hasToken(releaseTitle, pattern) : false
         break
       }
 
       case 'codec': {
-        const codecPatterns: Record<string, RegExp> = {
-          x264: /(?:x\.?264|h\.?264|avc)/i,
-          x265: /(?:x\.?265|h\.?265|hevc)/i,
-          av1: /\bav1\b/i,
-          vp9: /\bvp9\b/i,
-          xvid: /\bxvid\b/i,
-          divx: /\bdivx\b/i,
-        }
-        const pattern = codecPatterns[value]
-        result = pattern ? pattern.test(releaseTitle) : false
+        const pattern = CODEC_TOKENS[value]
+        result = pattern ? hasToken(releaseTitle, pattern) : false
         break
       }
 

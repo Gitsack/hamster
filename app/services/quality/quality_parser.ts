@@ -210,6 +210,33 @@ export function detectJunkSource(rawTitle: string): string | null {
 }
 
 /**
+ * A whole token in a release name. Separators are anything that is not a letter
+ * or digit, underscore included: \b treats "_" as part of a word, and an
+ * unanchored pattern matches inside words ("sd" in "Tuesday" made it 480p).
+ */
+function hasToken(lowerTitle: string, token: string): boolean {
+  return new RegExp(`(?:^|[^a-z0-9])(?:${token})(?=$|[^a-z0-9])`).test(lowerTitle)
+}
+
+export type Resolution = '2160p' | '1080p' | '720p' | '480p'
+
+/**
+ * The resolution a release name states. An explicit line count wins over a
+ * 4K/UHD label: "4K.Remastered.1080p" and "UHD.BluRay.1080p" are 1080p encodes
+ * of 4K sources.
+ */
+export function parseResolution(rawTitle: string): Resolution | null {
+  const t = rawTitle.toLowerCase()
+  if (hasToken(t, '2160p')) return '2160p'
+  if (hasToken(t, '1080[pi]')) return '1080p'
+  if (hasToken(t, '720p')) return '720p'
+  if (hasToken(t, '480p|576p')) return '480p'
+  if (hasToken(t, '4k|uhd')) return '2160p'
+  if (hasToken(t, 'sd')) return '480p'
+  return null
+}
+
+/**
  * Parse a video release title (movie or TV) for quality attributes
  */
 export function parseVideoQuality(rawTitle: string): ParsedVideoQuality {
@@ -221,17 +248,7 @@ export function parseVideoQuality(rawTitle: string): ParsedVideoQuality {
   const title = rawTitle.replace(/_/g, '.')
   const lower = title.toLowerCase()
 
-  // Parse resolution
-  let resolution: string | null = null
-  if (/2160p|4k|uhd/i.test(title)) {
-    resolution = '2160p'
-  } else if (/1080p/i.test(title)) {
-    resolution = '1080p'
-  } else if (/720p/i.test(title)) {
-    resolution = '720p'
-  } else if (/480p|sd/i.test(title)) {
-    resolution = '480p'
-  }
+  const resolution = parseResolution(title)
 
   // Parse source
   let source: string | null = null
