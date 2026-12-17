@@ -1643,7 +1643,7 @@ class RequestedSearchTask {
       }
     }
     const profile = await loadQualityProfile(movie.qualityProfileId)
-    return selectRelease(matching, 'movies', profile)
+    return selectRelease(matching, 'movies', profile, movie.originalLanguage)
   }
 
   /**

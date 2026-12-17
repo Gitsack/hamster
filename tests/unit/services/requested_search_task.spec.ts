@@ -1,5 +1,6 @@
 import { test } from '@japa/runner'
 import Movie from '#models/movie'
+import QualityProfile from '#models/quality_profile'
 import type { UnifiedSearchResult } from '#services/indexers/indexer_manager'
 import {
   doesTvReleaseTitleMatch,
@@ -97,19 +98,20 @@ test.group('requested_search_task | isExpectedSkip', () => {
   })
 })
 
+const release = (title: string, size: number): UnifiedSearchResult => ({
+  id: title,
+  title,
+  indexer: 'Test',
+  indexerId: '1',
+  size,
+  publishDate: '2026-01-01',
+  downloadUrl: `http://example.test/${title}`,
+  protocol: 'usenet',
+  source: 'direct',
+})
+
 test.group('requested_search_task | selectBestReleaseForMovie', () => {
   test('never picks a different film, however good its quality', async ({ assert }) => {
-    const release = (title: string, size: number): UnifiedSearchResult => ({
-      id: title,
-      title,
-      indexer: 'Test',
-      indexerId: '1',
-      size,
-      publishDate: '2026-01-01',
-      downloadUrl: `http://example.test/${title}`,
-      protocol: 'usenet',
-      source: 'direct',
-    })
     const movie = new Movie()
     movie.title = 'Léon: The Professional'
     movie.originalTitle = 'Léon'
@@ -124,5 +126,38 @@ test.group('requested_search_task | selectBestReleaseForMovie', () => {
     const onlyWrong = await requestedSearchTask.selectBestReleaseForMovie(movie, [wrong])
     assert.isNull(onlyWrong.release)
     assert.isNotNull(onlyWrong.reason)
+  })
+
+  test("applies a profile's original-language rule", async ({ assert }) => {
+    const profile = new QualityProfile()
+    profile.id = '00000000-0000-0000-0000-000000000000'
+    profile.name = 'Original audio'
+    profile.items = [{ id: 2, name: 'Bluray 1080p', allowed: true }]
+    profile.cutoff = 2
+    profile.upgradeAllowed = false
+    profile.minSizeMb = null
+    profile.maxSizeMb = null
+    profile.requirements = { requiredAudioLanguages: ['original'] }
+
+    const movie = new Movie()
+    movie.title = 'Run Lola Run'
+    movie.originalTitle = 'Lola rennt'
+    movie.originalLanguage = 'de'
+    movie.year = 1998
+    movie.qualityProfileId = profile.id
+
+    const french = release('Run.Lola.Run.1998.FRENCH.1080p.BluRay.x264-GRP', 12_000_000_000)
+    const german = release('Lola.rennt.1998.GERMAN.1080p.BluRay.x264-GRP', 8_000_000_000)
+
+    const originalFind = QualityProfile.find
+    QualityProfile.find = (async () => profile) as unknown as typeof QualityProfile.find
+    try {
+      const both = await requestedSearchTask.selectBestReleaseForMovie(movie, [french, german])
+      assert.equal(both.release?.title, german.title)
+      const onlyFrench = await requestedSearchTask.selectBestReleaseForMovie(movie, [french])
+      assert.isNull(onlyFrench.release)
+    } finally {
+      QualityProfile.find = originalFind
+    }
   })
 })
