@@ -361,3 +361,57 @@ export function isMovieRelease(
     })
   )
 }
+
+/** Require both credits and the full song title. Never strip a remix or live qualifier. */
+export function isTrackRelease(release: string, artist: string, title: string): boolean {
+  if (isPackRelease(release, title, 'music')) return false
+  const name = normalizeSongText(release)
+  const song = normalizeSongText(title)
+  if (!song) return false
+  return songCredits(artist).some((credit) => {
+    const expected = credit + ' ' + song
+    if (name === expected) return true
+    if (!name.startsWith(expected + ' ')) return false
+    const suffix = name.slice(expected.length + 1)
+    // Reject explicit albums, EPs and alternate versions even after a year or format.
+    if (/\b(album|ep|lp|albums|discography|remix|live|instrumental|karaoke|cover)\b/.test(suffix))
+      return false
+    return (
+      isAllowedAfterAlbum(suffix.split(' ')[0]) || /^(cds|websingle|digital single)\b/.test(suffix)
+    )
+  })
+}
+
+/** Keep non-Latin titles distinct when matching recordings and audio tags. */
+export function normalizeSongText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/['’`]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+
+function songCredits(artist: string) {
+  const name = normalizeSongText(artist)
+  return [name, name.replace(/^the /, '')].filter(Boolean)
+}
+
+/** A single usually has its own album tag and track number. Neither identifies the song. */
+export function matchesSongFile(
+  title: string,
+  tag: string | undefined,
+  filename: string,
+  artist: string
+): boolean {
+  const song = normalizeSongText(title)
+  if (!song) return false
+  if (tag?.trim()) return normalizeSongText(tag) === song
+  const base = normalizeSongText(filename)
+  const unnumbered = base.replace(/^\d+ /, '')
+  return [base, unnumbered].some(
+    (value) => value === song || songCredits(artist).some((credit) => value === credit + ' ' + song)
+  )
+}

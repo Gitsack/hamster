@@ -48,6 +48,15 @@ export default class BooksController {
         authorName: book.author?.name,
         releaseDate: book.releaseDate?.toISODate(),
         coverUrl: book.coverUrl,
+        file: book.bookFile
+          ? {
+              id: book.bookFile.id,
+              path: book.bookFile.relativePath,
+              size: Number(book.bookFile.sizeBytes),
+              format: book.bookFile.format,
+              addedAt: book.bookFile.dateAdded?.toISO() ?? book.bookFile.createdAt.toISO(),
+            }
+          : null,
         requested: book.requested,
         hasFile: book.hasFile,
         seriesName: book.seriesName,
@@ -69,7 +78,9 @@ export default class BooksController {
 
       // Check which books are already in library
       const keys = results.map((r) => r.key)
-      const existing = await Book.query().whereIn('openlibraryId', keys)
+      const existing = await Book.query()
+        .whereIn('openlibraryId', keys)
+        .where((q) => q.where('requested', true).orWhere('hasFile', true))
       const existingKeys = new Set(existing.map((b) => b.openlibraryId))
 
       return response.json(

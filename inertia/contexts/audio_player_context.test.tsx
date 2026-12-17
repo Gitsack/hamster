@@ -635,6 +635,16 @@ describe('audio events', () => {
 })
 
 describe('playAlbum', () => {
+  it('starts on the requested song even for a partial album', async () => {
+    const tracks = [createTrack({ trackId: 1 }), createTrack({ trackId: 7, id: 2 })]
+    mockFetch.mockResolvedValueOnce({ ok: true, json: async () => tracks })
+    const { result } = renderHook(() => useAudioPlayer(), { wrapper })
+    await act(async () => {
+      await result.current.playAlbum(42, 7)
+    })
+    expect(result.current.currentIndex).toBe(1)
+    expect(result.current.currentTrack?.id).toBe(2)
+  })
   it('fetches album playlist and starts playing', async () => {
     const tracks = [
       createTrack({ id: 1, streamUrl: '/stream/1' }),

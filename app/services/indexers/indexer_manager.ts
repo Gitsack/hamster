@@ -185,18 +185,21 @@ export class IndexerManager {
     if (prowlarrConfig && options.useProwlarr !== false) {
       try {
         const config = { url: prowlarrConfig.baseUrl, apiKey: prowlarrConfig.apiKey }
-        const prowlarrResults = options.generalSearch
-          ? // General search without music-specific filters, same as direct indexers
-            await prowlarrService.search(config, {
-              query: [options.artist, options.album, options.query].filter(Boolean).join(' '),
-              limit: options.limit,
-            })
-          : await prowlarrService.searchMusic(config, {
-              query: options.query,
-              artist: options.artist,
-              album: options.album,
-              limit: options.limit,
-            })
+        const prowlarrResults =
+          options.generalSearch || options.track
+            ? // General search without music-specific filters, same as direct indexers
+              await prowlarrService.search(config, {
+                query: [options.artist, options.album, options.track, options.query]
+                  .filter(Boolean)
+                  .join(' '),
+                limit: options.limit,
+              })
+            : await prowlarrService.searchMusic(config, {
+                query: options.query,
+                artist: options.artist,
+                album: options.album,
+                limit: options.limit,
+              })
 
         results.push(...this.mapProwlarrResults(prowlarrResults))
       } catch (error) {

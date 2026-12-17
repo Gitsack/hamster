@@ -1,6 +1,8 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import Album from '#models/album'
 import Artist from '#models/artist'
+import { isTrackRelease, normalizeSongText } from '#utils/release_match'
+import RootFolder from '#models/root_folder'
 import Track from '#models/track'
 import TrackFile from '#models/track_file'
 import vine from '@vinejs/vine'
@@ -13,12 +15,15 @@ import * as path from 'node:path'
 
 const addAlbumValidator = vine.compile(
   vine.object({
-    musicbrainzId: vine.string(), // Release group ID
+    musicbrainzId: vine.string().uuid().optional(), // Unreleased recordings have no group
     artistMusicbrainzId: vine.string(),
     rootFolderId: vine.string().optional(),
     qualityProfileId: vine.string(),
     requested: vine.boolean().optional(),
     searchForAlbum: vine.boolean().optional(),
+    song: vine
+      .object({ id: vine.string().uuid(), title: vine.string().trim().minLength(1).maxLength(500) })
+      .optional(),
   })
 )
 
@@ -82,7 +87,14 @@ export default class AlbumsController {
 
     // The album may already be known from its artist's discography. Requesting
     // it then just flips the flag; only an album already requested is a conflict.
-    const existingAlbum = await Album.findBy('musicbrainzReleaseGroupId', data.musicbrainzId)
+    if (!data.musicbrainzId && !data.song)
+      return response.badRequest({ error: 'Album ID required' })
+    const existingAlbum = data.musicbrainzId
+      ? await Album.findBy('musicbrainzReleaseGroupId', data.musicbrainzId)
+      : null
+    if (existingAlbum && data.song) {
+      return this.downloadSong(existingAlbum, data.song, response)
+    }
     if (existingAlbum) {
       if (existingAlbum.requested || data.requested === false) {
         return response.conflict({ error: 'Album already exists in library', id: existingAlbum.id })
@@ -132,10 +144,37 @@ export default class AlbumsController {
       })
     }
 
-    // Fetch album metadata from MusicBrainz
-    const mbAlbums = await musicBrainzService.getArtistAlbums(data.artistMusicbrainzId)
-    const mbAlbum = mbAlbums.find((a) => a.id === data.musicbrainzId)
+    if (!data.musicbrainzId && data.song) {
+      // A standalone recording still needs a container for naming and playback.
+      const existing = await Track.query()
+        .where('musicbrainzId', data.song.id)
+        .whereHas('album', (q) => q.where('artistId', artist.id))
+        .preload('album')
+        .first()
+      const single =
+        existing?.album ??
+        (await Album.create({
+          title: data.song.title,
+          artistId: artist.id,
+          albumType: 'single',
+          requested: false,
+          monitored: false,
+        }))
+      const track =
+        existing ??
+        (await Track.create({
+          albumId: single.id,
+          musicbrainzId: data.song.id,
+          title: data.song.title,
+          discNumber: 1,
+          trackNumber: 1,
+          hasFile: false,
+        }))
+      await single.load('artist')
+      return this.queueDownload(single, response, track)
+    }
 
+    const mbAlbum = await musicBrainzService.getReleaseGroup(data.musicbrainzId!)
     if (!mbAlbum) {
       return response.notFound({ error: 'Album not found on MusicBrainz' })
     }
@@ -155,11 +194,11 @@ export default class AlbumsController {
       secondaryTypes: mbAlbum.secondaryTypes || [],
       releaseDate: mbAlbum.releaseDate ? DateTime.fromISO(mbAlbum.releaseDate) : null,
       imageUrl: coverUrl,
-      requested: data.requested ?? true,
+      requested: data.song ? false : (data.requested ?? true),
       anyReleaseOk: true,
     })
 
-    // Fetch tracks from MusicBrainz
+    if (data.song) return this.downloadSong(album, data.song, response)
     await this.fetchAlbumTracks(album)
 
     // Optionally search for the album and trigger download
@@ -176,6 +215,32 @@ export default class AlbumsController {
       artistName: artist.name,
       requested: album.requested,
     })
+  }
+
+  private async downloadSong(
+    album: Album,
+    song: { id: string; title: string },
+    response: HttpContext['response']
+  ) {
+    await album.load('artist')
+    let tracks = await Track.query().where('albumId', album.id)
+    if (!tracks.length) {
+      await this.fetchAlbumTracks(album)
+      tracks = await Track.query().where('albumId', album.id)
+    }
+    // MusicBrainz recording searches and release tracklists expose different IDs.
+    const candidates = tracks.filter(
+      (t) => normalizeSongText(t.title) === normalizeSongText(song.title)
+    )
+    const track =
+      tracks.find((t) => t.musicbrainzId === song.id) ??
+      (candidates.length === 1 ? candidates[0] : null)
+    if (!track)
+      return response.notFound({
+        error:
+          'Could not identify this song on the release. Choose a track from the album listing.',
+      })
+    return this.queueDownload(album, response, track)
   }
 
   /**
@@ -333,7 +398,8 @@ export default class AlbumsController {
       releaseDate: album.releaseDate?.toISODate(),
       albumType: album.albumType,
       secondaryTypes: album.secondaryTypes,
-      imageUrl: album.imageUrl,
+      imageUrl:
+        album.imageUrl ?? (album.trackFiles.length ? `/api/v1/playback/artwork/${album.id}` : null),
       requested: album.requested,
       anyReleaseOk: album.anyReleaseOk,
       tracks: album.tracks.map((track) => ({
@@ -537,24 +603,37 @@ export default class AlbumsController {
       return response.notFound({ error: 'Album not found' })
     }
 
-    // Check if there's already an active download for this album
+    const trackId = request.qs().trackId
+    if (trackId === undefined) return this.queueDownload(album, response)
+    if (
+      typeof trackId !== 'string' ||
+      !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(trackId)
+    ) {
+      return response.badRequest({ error: 'Invalid track ID' })
+    }
+    const track = await Track.query().where('albumId', album.id).where('id', trackId).first()
+    if (!track) return response.notFound({ error: 'Track not found on this album' })
+    return this.queueDownload(album, response, track)
+  }
+
+  private async queueDownload(album: Album, response: HttpContext['response'], track?: Track) {
+    if (track?.hasFile) return response.conflict({ error: 'Song already downloaded' })
+    if (!album.artist.rootFolderId) {
+      const folder = await RootFolder.query().where('mediaType', 'music').first()
+      if (!folder)
+        return response.badRequest({
+          error: 'Add a music root folder in Settings before downloading.',
+        })
+      album.artist.rootFolderId = folder.id
+      await album.artist.save()
+    }
     const { default: Download } = await import('#models/download')
-    const existingDownload = await Download.query()
+    const active = await Download.query()
       .where('albumId', album.id)
       .whereIn('status', ['queued', 'downloading', 'paused', 'importing'])
-      .first()
-
-    if (existingDownload) {
-      return response.conflict({
-        error: 'Album already has an active download',
-        downloadId: existingDownload.id,
-        status: existingDownload.status,
-      })
+    if (active.some((d) => !track || !d.nzbInfo?.trackId || d.nzbInfo.trackId === track.id)) {
+      return response.conflict({ error: 'A download is already active for this selection.' })
     }
-
-    // Check if searching for a specific track
-    const trackIdParam = request.qs().trackId
-    const trackId = trackIdParam ? Number.parseInt(String(trackIdParam), 10) : null
     let searchQuery: {
       artist?: string
       album?: string
@@ -563,13 +642,7 @@ export default class AlbumsController {
       limit: number
     }
 
-    if (trackId && !Number.isNaN(trackId)) {
-      // Search for specific track (might find a single or EP)
-      const track = await Track.find(trackId)
-      if (!track) {
-        return response.notFound({ error: 'Track not found' })
-      }
-
+    if (track) {
       searchQuery = {
         artist: album.artist?.name,
         track: track.title,
@@ -599,7 +672,7 @@ export default class AlbumsController {
         const indexerNames = directIndexers.map((i) => i.name)
         if (prowlarrConfig) indexerNames.unshift('Prowlarr')
 
-        const searchType = trackId ? 'track' : 'album'
+        const searchType = track ? 'track' : 'album'
         return response.notFound({
           error: `No releases found for this ${searchType}`,
           details: {
@@ -609,18 +682,36 @@ export default class AlbumsController {
         })
       }
 
-      // The biggest result is usually a discography, so size is no measure. A
-      // full-album search keeps only releases of this album; a track search
-      // still refuses packs. Either way the artist's quality profile ranks.
       const { requestedSearchTask } = await import('#services/tasks/requested_search_task')
-      const { isPackRelease } = await import('#utils/release_match')
-      const selection = trackId
-        ? await requestedSearchTask.selectBestReleaseForAlbum(
-            album,
-            results.filter((r) => !isPackRelease(r.title, album.title, 'music')),
-            { titleCheck: false }
+      let matches = track
+        ? results.filter(
+            (r) =>
+              (!r.mediaType || r.mediaType === 'music' || r.mediaType === 'other') &&
+              isTrackRelease(r.title, album.artist.name, track.title)
           )
-        : await requestedSearchTask.selectBestReleaseForAlbum(album, results)
+        : results
+      if (
+        track &&
+        album.albumType !== 'single' &&
+        normalizeSongText(album.title) === normalizeSongText(track.title)
+      ) {
+        // A title track is otherwise indistinguishable from the entire record.
+        const singles = matches.filter((r) =>
+          /\b(single|cds|websingle)\b/i.test(normalizeSongText(r.title))
+        )
+        if (!singles.length)
+          return response.notFound({
+            error: 'This song shares the album title. No release was marked as a single.',
+          })
+        matches = singles
+      }
+      if (!matches.length)
+        return response.notFound({
+          error: 'No single matched this artist and song. No album was queued.',
+        })
+      const selection = await requestedSearchTask.selectBestReleaseForAlbum(album, matches, {
+        titleCheck: !track,
+      })
       const bestResult = selection.release
 
       if (!bestResult) {
@@ -634,6 +725,7 @@ export default class AlbumsController {
         downloadUrl: bestResult.downloadUrl,
         size: bestResult.size,
         albumId: album.id,
+        trackId: track?.id,
         indexerId: bestResult.indexerId,
         indexerName: bestResult.indexer,
         guid: bestResult.id,
@@ -722,6 +814,7 @@ export default class AlbumsController {
         'musicbrainzReleaseGroupId',
         results.map((r) => r.id)
       )
+      .where((q) => q.where('requested', true).orWhereHas('trackFiles', () => {}))
       .select('musicbrainzReleaseGroupId')
 
     const existingSet = new Set(existingMbIds.map((a) => a.musicbrainzReleaseGroupId))

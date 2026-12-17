@@ -102,6 +102,7 @@ export default function AlbumDetail() {
   const [searchResults, setSearchResults] = useState<AnnotatedRelease[]>([])
   const [searching, setSearching] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [searchingSong, setSearchingSong] = useState<number>()
   const [grabbing, setGrabbing] = useState<string | null>(null)
   const [enriching, setEnriching] = useState(false)
   const { getForAlbum } = useActiveDownloads()
@@ -223,6 +224,7 @@ export default function AlbumDetail() {
 
   const searchAndDownload = async (trackId?: number) => {
     setDownloading(true)
+    setSearchingSong(trackId)
     try {
       const url = new URL(`/api/v1/albums/${albumId}/download`, window.location.origin)
       if (trackId) {
@@ -246,6 +248,7 @@ export default function AlbumDetail() {
       toast.error('Failed to download')
     } finally {
       setDownloading(false)
+      setSearchingSong(undefined)
     }
   }
 
@@ -309,9 +312,10 @@ export default function AlbumDetail() {
     }
   }
 
-  const playTrack = (track: Track, index: number) => {
+  const playTrack = (track: Track) => {
     if (!album || !track.hasFile) return
-    player.playAlbum(album.id)
+    if (player.currentTrack?.trackId === track.id) player.toggle()
+    else player.playAlbum(album.id, track.id)
   }
 
   const playAlbum = () => {
@@ -404,17 +408,19 @@ export default function AlbumDetail() {
                   onClick={() => searchAndDownload()}
                   disabled={downloading || percentComplete === 100}
                 >
-                  {downloading ? (
+                  {downloading && !searchingSong ? (
                     <Spinner />
                   ) : (
                     <HugeiconsIcon icon={FileDownloadIcon} className="h-4 w-4" />
                   )}
                   <span className="hidden md:inline">
-                    {downloading ? 'Downloading...' : 'Download'}
+                    {downloading && !searchingSong ? 'Searching…' : 'Download album'}
                   </span>
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>{downloading ? 'Downloading...' : 'Download'}</TooltipContent>
+              <TooltipContent>
+                {downloading && !searchingSong ? 'Searching…' : 'Download album'}
+              </TooltipContent>
             </Tooltip>
           </TooltipProvider>
           <TooltipProvider>
@@ -616,7 +622,7 @@ export default function AlbumDetail() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {tracksPage.visibleItems.map((track, index) => {
+                    {tracksPage.visibleItems.map((track) => {
                       const isCurrentTrack = player.currentTrack?.trackId === track.id
                       const isPlaying = isCurrentTrack && player.isPlaying
 
@@ -624,7 +630,7 @@ export default function AlbumDetail() {
                         <TableRow
                           key={track.id}
                           className={track.hasFile ? 'cursor-pointer' : ''}
-                          onClick={() => track.hasFile && playTrack(track, index)}
+                          onClick={() => track.hasFile && playTrack(track)}
                         >
                           <TableCell>
                             {track.hasFile && (
@@ -639,7 +645,7 @@ export default function AlbumDetail() {
                                   if (isPlaying) {
                                     player.pause()
                                   } else {
-                                    playTrack(track, index)
+                                    playTrack(track)
                                   }
                                 }}
                               >
@@ -655,12 +661,29 @@ export default function AlbumDetail() {
                               ? `${track.discNumber}-${track.trackNumber}`
                               : track.trackNumber}
                           </TableCell>
-                          <TableCell className="font-medium">{track.title}</TableCell>
+                          <TableCell className="font-medium whitespace-normal wrap-anywhere">
+                            {track.title}
+                          </TableCell>
                           <TableCell className="text-muted-foreground" data-numeric>
                             {formatDuration(track.durationMs)}
                           </TableCell>
                           <TableCell className="text-center">
-                            {track.hasFile ? (
+                            {track.hasFile && track.trackFileId ? (
+                              <Button asChild size="icon-sm" variant="ghost">
+                                <a
+                                  href={`/api/v1/files/tracks/${track.trackFileId}/download`}
+                                  download
+                                  onClick={(e) => e.stopPropagation()}
+                                  aria-label={`Save ${track.title} to device`}
+                                  title="Save to device"
+                                >
+                                  <HugeiconsIcon
+                                    icon={FileDownloadIcon}
+                                    className="size-4 text-status-complete-ink"
+                                  />
+                                </a>
+                              </Button>
+                            ) : track.hasFile ? (
                               <TooltipProvider>
                                 <Tooltip>
                                   <TooltipTrigger asChild>
@@ -685,13 +708,13 @@ export default function AlbumDetail() {
                                   searchAndDownload(track.id)
                                 }}
                                 disabled={downloading}
-                                aria-label={`Search indexers for ${track.title} as a single or EP`}
-                                title="Search for this track (single/EP)"
+                                aria-label={`Download song ${track.title}`}
+                                title="Download this song"
                               >
-                                {downloading ? (
+                                {searchingSong === track.id ? (
                                   <Spinner />
                                 ) : (
-                                  <HugeiconsIcon icon={Search01Icon} className="h-4 w-4" />
+                                  <HugeiconsIcon icon={FileDownloadIcon} className="h-4 w-4" />
                                 )}
                               </Button>
                             )}

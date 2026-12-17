@@ -19,6 +19,8 @@ export interface ActiveDownloadInfo {
 }
 
 export interface QueueItem {
+  coverUrl?: string | null
+  trackId?: string
   id: string
   externalId: string
   title: string

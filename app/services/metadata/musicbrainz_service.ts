@@ -128,6 +128,26 @@ export class MusicBrainzService {
     }
   }
 
+  /** Look up just the selected group, including songs from compilations. */
+  async getReleaseGroup(id: string): Promise<MusicBrainzAlbum | null> {
+    return cache.getOrSet(`mb:group:${id}`, CACHE_TTL.METADATA, async () => {
+      const response = await fetchWithRateLimit(
+        `${MUSICBRAINZ_API}/release-group/${id}?inc=artist-credits&fmt=json`
+      )
+      const group = (await response.json()) as any
+      if (!group.id) return null
+      return {
+        id: group.id,
+        title: group.title,
+        artistId: group['artist-credit']?.[0]?.artist?.id ?? '',
+        artistName: group['artist-credit']?.[0]?.name ?? '',
+        primaryType: group['primary-type'],
+        secondaryTypes: group['secondary-types'] ?? [],
+        releaseDate: group['first-release-date'],
+      }
+    })
+  }
+
   /**
    * Get all release groups (albums) for an artist
    */
@@ -250,15 +270,20 @@ export class MusicBrainzService {
     const response = await fetchWithRateLimit(url)
     const data = (await response.json()) as { recordings?: any[] }
 
-    return (data.recordings || []).map((recording: any) => ({
-      id: recording.id,
-      title: recording.title,
-      artistId: recording['artist-credit']?.[0]?.artist?.id || '',
-      artistName: recording['artist-credit']?.[0]?.name || '',
-      albumTitle: recording.releases?.[0]?.title,
-      albumId: recording.releases?.[0]?.['release-group']?.id,
-      duration: recording.length,
-    }))
+    return (data.recordings || []).map((recording: any) => {
+      const releases = (recording.releases ?? []).filter((r: any) => r['release-group']?.id)
+      const release =
+        releases.find((r: any) => r['release-group']['primary-type'] === 'Single') ?? releases[0]
+      return {
+        id: recording.id,
+        title: recording.title,
+        artistId: recording['artist-credit']?.[0]?.artist?.id || '',
+        artistName: recording['artist-credit']?.[0]?.name || '',
+        albumTitle: release?.['release-group']?.title ?? release?.title,
+        albumId: release?.['release-group']?.id,
+        duration: recording.length ? Math.round(recording.length / 1000) : undefined,
+      }
+    })
   }
 }
 

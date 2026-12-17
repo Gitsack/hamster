@@ -1,3 +1,4 @@
+import { MediaImage } from '@/components/library/media-image'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from '@inertiajs/react'
 import { toast } from 'sonner'
@@ -46,6 +47,9 @@ import {
 
 /** A row from /api/v1/queue/history (failed or importing downloads). */
 export interface DownloadRecord {
+  coverUrl?: string | null
+  albumId?: string | null
+  bookId?: string | null
   id: string
   title: string
   status: 'completed' | 'failed' | 'importing'
@@ -493,6 +497,7 @@ export function QueueTab({
               key={item.id}
               title={<span className="readout">{item.title}</span>}
               titleHint={item.title}
+              artwork={downloadArtwork(item)}
               status={<StatusBadge status="failed" />}
               meta={[
                 item.downloadClient,
@@ -607,6 +612,7 @@ export function QueueTab({
                     key={item.id}
                     title={<span className="readout">{item.title}</span>}
                     titleHint={item.title}
+                    artwork={downloadArtwork(item)}
                     status={
                       item.severity === 'info' ? (
                         <StatusBadge tone="neutral" label="In library" />
@@ -729,6 +735,24 @@ export function QueueTab({
 // Rows
 // ---------------------------------------------------------------------------
 
+function downloadArtwork(item: QueueItem | DownloadRecord) {
+  if (!item.albumId && !item.bookId) return undefined
+  return (
+    <Link
+      href={item.albumId ? `/album/${item.albumId}` : `/book/${item.bookId}`}
+      aria-label={`View ${item.title}`}
+      className={`shrink-0 rounded overflow-hidden ${item.albumId ? 'size-10' : 'h-12 w-8'}`}
+    >
+      <MediaImage
+        mediaType={item.albumId ? 'album' : 'books'}
+        src={item.coverUrl}
+        alt=""
+        iconClassName="size-5"
+      />
+    </Link>
+  )
+}
+
 function QueueRow({ item, onCancel }: { item: QueueItem; onCancel: () => void }) {
   const progress = Math.max(0, Math.min(100, Number(item.progress) || 0))
   const eta = formatEta(item.eta)
@@ -738,6 +762,7 @@ function QueueRow({ item, onCancel }: { item: QueueItem; onCancel: () => void })
     <ActivityRow
       title={<span className="readout">{item.title}</span>}
       titleHint={item.title}
+      artwork={downloadArtwork(item)}
       status={
         downloading ? (
           <StatusBadge status="downloading">
@@ -799,6 +824,7 @@ function ImportingRow({
     <ActivityRow
       title={<span className="readout">{item.title}</span>}
       titleHint={item.title}
+      artwork={downloadArtwork(item)}
       status={
         item.stuck ? (
           <StatusBadge tone="warning" label="Import stalled" />

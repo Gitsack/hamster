@@ -1,6 +1,8 @@
 import { test } from '@japa/runner'
 import {
   isAlbumRelease,
+  isTrackRelease,
+  matchesSongFile,
   isBookRelease,
   isPackRelease,
   isMovieRelease,
@@ -206,5 +208,29 @@ test.group('release_match | foldAccents', () => {
   test('keeps the base letter', ({ assert }) => {
     assert.equal(foldAccents('Léon Amélie Smørrebrød Straße'), 'Leon Amelie Smorrebrod Strasse')
     assert.equal(foldAccents('àâäçèéêëîïôöùûüÿñœæ'), 'aaaceeeeiioouuuynoeae')
+  })
+})
+
+test.group('single songs', () => {
+  test('requires the full title and artist and rejects packs', ({ assert }) => {
+    assert.isTrue(isTrackRelease('坂本 - 光 (Single)', '坂本', '光'))
+    assert.isTrue(isTrackRelease('The_Band-Glow-Single-WEB-FLAC', 'The Band', 'Glow'))
+    for (const name of [
+      'Another Band - Glowworm',
+      'Another Band - Glow',
+      'The Band - Glow (2025) Full Album',
+      'The Band - Glow EP',
+      'The Band - Glow Live',
+      'Glow - Single',
+      'The Band - Glow Discography',
+      'The Band - Glory',
+    ])
+      assert.isFalse(isTrackRelease(name, 'The Band', 'Glow'), name)
+  })
+  test('a different title tag rules out a file even if its filename matches', ({ assert }) => {
+    assert.isFalse(matchesSongFile('Glow', 'Another', '01 - Glow', 'Iris'))
+    assert.isTrue(matchesSongFile('Glow', 'Glow', '01', 'Iris'))
+    assert.isTrue(matchesSongFile('Glow', undefined, '01 - Iris - Glow', 'Iris'))
+    assert.isFalse(matchesSongFile('Glow', undefined, '01 - Glow (Remix)', 'Iris'))
   })
 })

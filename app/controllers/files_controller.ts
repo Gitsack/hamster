@@ -126,23 +126,18 @@ export default class FilesController {
   async downloadTrack({ params, response }: HttpContext) {
     const trackFile = await TrackFile.query()
       .where('id', params.id)
-      .preload('track', (query) => {
-        query.preload('album', (albumQuery) => {
-          albumQuery.preload('artist')
-        })
-      })
+      .preload('album', (album) => album.preload('artist'))
       .first()
 
     if (!trackFile) {
       return response.notFound({ error: 'Track file not found' })
     }
 
-    const track = trackFile.track
-    if (!track?.album?.artist) {
+    if (!trackFile.album?.artist) {
       return response.notFound({ error: 'Track or album not found' })
     }
 
-    const artist = track.album.artist
+    const artist = trackFile.album.artist
     const rootFolder = await RootFolder.find(artist.rootFolderId)
     if (!rootFolder) {
       return response.notFound({ error: 'Root folder not found' })

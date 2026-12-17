@@ -33,6 +33,7 @@ export interface DownloadRequest {
   downloadUrl: string
   size?: number
   albumId?: string
+  trackId?: string
   movieId?: string
   tvShowId?: string
   episodeId?: string
@@ -60,6 +61,8 @@ export interface QueueItem {
   episodeId: string | null
   bookId: string | null
   artistId: string | null
+  trackId?: string
+  coverUrl?: string | null
   downloadClient: string
   startedAt: string | null
 }
@@ -417,7 +420,13 @@ export class DownloadManager {
 
     // Check if any of these are actually still in SABnzbd's queue
     const inClientQueue = existingDownloads.filter(
-      (d) => d.externalId && sabNzoIds.has(d.externalId)
+      (d) =>
+        d.externalId &&
+        sabNzoIds.has(d.externalId) &&
+        (!request.albumId ||
+          !request.trackId ||
+          !d.nzbInfo?.trackId ||
+          d.nzbInfo.trackId === request.trackId)
     )
 
     if (inClientQueue.length === 0) return
@@ -549,6 +558,11 @@ export class DownloadManager {
         existingDownloadQuery.where('movieId', request.movieId)
       } else if (request.albumId) {
         existingDownloadQuery.where('albumId', request.albumId)
+        if (request.trackId)
+          existingDownloadQuery.whereRaw(
+            "(nzb_info->>'trackId' is null or nzb_info->>'trackId' = ?)",
+            [request.trackId]
+          )
       } else if (request.bookId) {
         existingDownloadQuery.where('bookId', request.bookId)
       }
@@ -580,6 +594,9 @@ export class DownloadManager {
           recentlyCompletedQuery.where('movieId', request.movieId)
         } else if (request.albumId) {
           recentlyCompletedQuery.where('albumId', request.albumId)
+          if (request.trackId)
+            recentlyCompletedQuery.whereRaw("nzb_info->>'trackId' = ?", [request.trackId])
+          else recentlyCompletedQuery.whereRaw("nzb_info->>'trackId' is null")
         } else if (request.bookId) {
           recentlyCompletedQuery.where('bookId', request.bookId)
         }
@@ -719,8 +736,10 @@ export class DownloadManager {
       episodeId: request.episodeId || null,
       bookId: request.bookId || null,
       releaseId: request.releaseId || null,
-      indexerId: request.indexerId || null,
+      // Prowlarr returns numeric IDs. Only local indexers have a UUID foreign key.
+      indexerId: request.indexerId && !/^\d+$/.test(request.indexerId) ? request.indexerId : null,
       nzbInfo: {
+        ...(request.trackId && { trackId: request.trackId }),
         guid: request.guid,
         title: request.title,
         downloadUrl: request.downloadUrl,
@@ -1146,6 +1165,8 @@ export class DownloadManager {
     const downloads = await Download.query()
       .whereIn('status', ['queued', 'downloading', 'paused'])
       .preload('downloadClient')
+      .preload('album')
+      .preload('book')
       .orderBy('createdAt', 'asc')
 
     return downloads.map((d) => ({
@@ -1162,7 +1183,9 @@ export class DownloadManager {
       tvShowId: d.tvShowId,
       episodeId: d.episodeId,
       bookId: d.bookId,
-      artistId: null, // We'd need to fetch this from album if needed
+      artistId: d.album?.artistId ?? null,
+      trackId: d.nzbInfo?.trackId,
+      coverUrl: d.album?.imageUrl ?? d.book?.coverUrl ?? null,
       downloadClient: d.downloadClient?.name || 'Unknown',
       startedAt: d.startedAt?.toISO() || null,
     }))
@@ -2525,7 +2548,7 @@ export class DownloadManager {
             'DownloadManager: No alternative releases available for episode'
           )
         }
-      } else if (failedDownload.albumId) {
+      } else if (failedDownload.albumId && !failedDownload.nzbInfo?.trackId) {
         const result = await requestedSearchTask.searchSingleAlbum(failedDownload.albumId)
         if (result.grabbed) {
           logger.info(

@@ -1,3 +1,9 @@
+import {
+  LibraryFiles,
+  SaveFile,
+  type SongFile,
+  type BookEntry,
+} from '@/components/library/library-files'
 import { Head, Link, router } from '@inertiajs/react'
 import { AppLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -99,7 +105,7 @@ interface TvShow {
   downloadedEpisodeCount: number
 }
 
-interface LibraryBook {
+interface LibraryBook extends BookEntry {
   id: number
   title: string
   authorId: number
@@ -177,7 +183,7 @@ const MEDIA_TYPE_CONFIG: Record<
     icon: MusicNote01Icon,
     addUrl: '/search?mode=music&type=artist',
     itemLabel: 'artist',
-    countLabel: 'albums',
+    countLabel: 'artists',
     artworkAspect: 'aspect-square',
   },
   books: {
@@ -200,6 +206,9 @@ const MEDIA_TYPE_CONFIG: Record<
 
 export default function Library() {
   const [enabledMediaTypes, setEnabledMediaTypes] = useState<MediaType[]>(['movies'])
+  const [songs, setSongs] = useState<SongFile[]>([])
+  const [fileViews, setFileViews] = useState({ music: false, books: false })
+  const [loadError, setLoadError] = useState(false)
   const [artists, setArtists] = useState<Artist[]>([])
   const [movies, setMovies] = useState<Movie[]>([])
   const [tvShows, setTvShows] = useState<TvShow[]>([])
@@ -229,9 +238,24 @@ export default function Library() {
   })()
   const [activeTab, setActiveTabState] = useState<MediaType>(initialTab)
 
+  const files = (activeTab === 'music' || activeTab === 'books') && fileViews[activeTab]
+  useEffect(() => {
+    setFileViews({
+      music: localStorage.getItem('library.music') === 'files',
+      books: localStorage.getItem('library.books') === 'files',
+    })
+  }, [])
+  const changeView = (tab: 'music' | 'books', showFiles: boolean) => {
+    setFileViews((prev) => ({ ...prev, [tab]: showFiles }))
+    localStorage.setItem('library.' + tab, showFiles ? 'files' : 'titles')
+    setStatusFilter('all')
+    setSortBy('name')
+  }
+
   // Sync active tab to URL and reset filters
   const setActiveTab = useCallback((tab: MediaType) => {
     setActiveTabState(tab)
+    setSortBy('name')
     setSearchQuery('')
     setStatusFilter('all')
     const url = new URL(window.location.href)
@@ -298,10 +322,11 @@ export default function Library() {
 
   useEffect(() => {
     fetchData()
-  }, [activeTab])
+  }, [activeTab, files])
 
   const fetchData = async () => {
     setLoading(true)
+    setLoadError(false)
     try {
       // Always fetch queue for status
       const queueRes = await fetch('/api/v1/queue')
@@ -312,8 +337,10 @@ export default function Library() {
       // Fetch data based on active tab
       switch (activeTab) {
         case 'music': {
-          const res = await fetch('/api/v1/artists')
-          if (res.ok) setArtists(await res.json())
+          const res = await fetch(files ? '/api/v1/tracks/files' : '/api/v1/artists')
+          if (!res.ok) throw new Error('Music unavailable')
+          if (files) setSongs(await res.json())
+          else setArtists(await res.json())
           break
         }
         case 'movies': {
@@ -329,7 +356,8 @@ export default function Library() {
         case 'books': {
           // Requested and downloaded books only — not every work of every author
           const res = await fetch('/api/v1/books?library=1')
-          if (res.ok) setBooks(await res.json())
+          if (!res.ok) throw new Error('Books unavailable')
+          setBooks(await res.json())
           break
         }
         case 'missing': {
@@ -405,6 +433,7 @@ export default function Library() {
         }
       }
     } catch (error) {
+      setLoadError(true)
       console.error('Failed to fetch data:', error)
     } finally {
       setLoading(false)
@@ -424,7 +453,7 @@ export default function Library() {
 
     setDeleting(true)
     try {
-      const endpoints: Record<MediaType, string> = {
+      const endpoints: Partial<Record<MediaType, string>> = {
         music: 'artists',
         movies: 'movies',
         tv: 'tvshows',
@@ -866,19 +895,36 @@ export default function Library() {
       })
   }
 
+  const getFilteredSongs = () =>
+    songs
+      .filter((song) =>
+        [song.title, song.artist, song.album, song.path, song.format]
+          .join(' ')
+          .toLowerCase()
+          .includes(searchQuery.toLowerCase())
+      )
+      .sort((a, b) =>
+        sortBy === 'recent' ? b.addedAt.localeCompare(a.addedAt) : a.title.localeCompare(b.title)
+      )
+
   const getFilteredBooks = () => {
     const query = searchQuery.toLowerCase()
     return books
       .filter(
         (book) =>
-          book.title.toLowerCase().includes(query) ||
-          (book.authorName ?? '').toLowerCase().includes(query)
+          (!files || book.file) &&
+          [book.title, book.authorName, book.seriesName, book.file?.path, book.file?.format]
+            .join(' ')
+            .toLowerCase()
+            .includes(query)
       )
       .filter(matchesStatusFilter)
       .sort((a, b) => {
         switch (sortBy) {
           case 'recent':
-            return (b.addedAt ?? '').localeCompare(a.addedAt ?? '')
+            return files
+              ? (b.file?.addedAt ?? '').localeCompare(a.file?.addedAt ?? '')
+              : (b.addedAt ?? '').localeCompare(a.addedAt ?? '')
           case 'year':
             return (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '')
           default:
@@ -890,33 +936,36 @@ export default function Library() {
   const getCurrentItems = () => {
     switch (activeTab) {
       case 'music':
-        return getFilteredArtists()
+        return files ? getFilteredSongs() : getFilteredArtists()
       case 'movies':
         return getFilteredMovies()
       case 'tv':
         return getFilteredTvShows()
       case 'books':
         return getFilteredBooks()
+      case 'missing':
+        return missingItems
     }
   }
 
   const getTotalCount = () => {
     switch (activeTab) {
       case 'music':
-        return artists.length
+        return files ? songs.length : artists.length
       case 'movies':
         return movies.length
       case 'tv':
         return tvShows.length
       case 'books':
-        return books.length
+        return files ? books.filter((b) => b.file).length : books.length
+      case 'missing':
+        return 0
     }
   }
 
   const hasActiveFilters = searchQuery !== '' || statusFilter !== 'all'
 
   const renderEmptyState = () => {
-    const config = MEDIA_TYPE_CONFIG[activeTab]
     return (
       <div className="flex flex-col items-center justify-center py-12 text-center">
         <div className="rounded-full bg-muted p-4 mb-4">
@@ -925,12 +974,16 @@ export default function Library() {
         <h3 className="text-lg font-medium mb-2">
           {hasActiveFilters
             ? `No ${config.countLabel} match this filter`
-            : `Your ${config.label.toLowerCase()} library is empty`}
+            : files
+              ? 'No files on disk yet'
+              : `Your ${config.label.toLowerCase()} library is empty`}
         </h3>
         <p className="text-sm text-muted-foreground mb-4 max-w-sm">
           {hasActiveFilters
             ? 'Nothing in the library matches the current search and status filter. Clear them to see everything again.'
-            : `Nothing has been added yet. Search for a ${config.itemLabel} to put it in the library.`}
+            : files
+              ? 'Downloaded files will appear here after import.'
+              : `Nothing has been added yet. Search for a ${config.itemLabel} to put it in the library.`}
         </p>
         {hasActiveFilters ? (
           <Button
@@ -1005,7 +1058,7 @@ export default function Library() {
         className="py-0 gap-0 overflow-hidden cursor-pointer group relative transition-colors duration-150 ease-out hover:border-primary has-[a:focus-visible]:border-primary has-[a:focus-visible]:ring-ring/50 has-[a:focus-visible]:ring-[3px]"
       >
         <Link href={item.detailUrl} className="block outline-none">
-          <div className="aspect-[2/3] bg-muted relative">
+          <div className={`${config.artworkAspect} bg-muted relative`}>
             {showImage ? (
               <img
                 src={item.imageUrl!}
@@ -1128,6 +1181,7 @@ export default function Library() {
     requested?: boolean
     hasFile?: boolean
     mediaType: MediaType
+    bookFileId?: string
     badges?: string[]
     externalId?: string | null
     downloadedEpisodeCount?: number
@@ -1183,6 +1237,9 @@ export default function Library() {
         }
         actions={
           <>
+            {item.bookFileId && (
+              <SaveFile kind="books" fileId={item.bookFileId} title={item.name} />
+            )}
             {status !== 'none' && (
               <MediaStatusBadge
                 status={status}
@@ -1249,6 +1306,10 @@ export default function Library() {
   }
 
   const renderMusicContent = () => {
+    if (files) {
+      const tracks = getFilteredSongs()
+      return tracks.length ? <LibraryFiles items={tracks} /> : renderEmptyState()
+    }
     const items = getFilteredArtists()
     if (items.length === 0) return renderEmptyState()
 
@@ -1395,9 +1456,12 @@ export default function Library() {
   const renderBooksContent = () => {
     const items = getFilteredBooks()
     if (items.length === 0) return renderEmptyState()
+    if (files) return <LibraryFiles items={items} />
 
     const describe = (book: LibraryBook) =>
-      [book.authorName, book.releaseDate?.slice(0, 4)].filter(Boolean).join(' • ') || undefined
+      [book.authorName, book.releaseDate?.slice(0, 4), book.file?.format?.toUpperCase()]
+        .filter(Boolean)
+        .join(' • ') || undefined
 
     if (viewMode === 'grid') {
       return (
@@ -1430,6 +1494,7 @@ export default function Library() {
             requested: book.requested,
             hasFile: book.hasFile,
             mediaType: 'books',
+            bookFileId: book.file?.id,
             badges: book.seriesName
               ? [`${book.seriesName}${book.seriesPosition ? ` #${book.seriesPosition}` : ''}`]
               : [],
@@ -1678,6 +1743,7 @@ export default function Library() {
       { value: 'recent', label: 'Recently Added' },
     ]
 
+    if (files) return base
     switch (activeTab) {
       case 'music':
         return [...base, { value: 'count', label: 'Album Count' }]
@@ -1698,7 +1764,12 @@ export default function Library() {
     }
   }
 
-  const config = MEDIA_TYPE_CONFIG[activeTab]
+  const config = {
+    ...MEDIA_TYPE_CONFIG[activeTab],
+    ...(files && { countLabel: 'files' }),
+    ...(activeTab === 'music' &&
+      files && { addUrl: '/search?mode=music&type=track', itemLabel: 'song' }),
+  }
   const currentItems = getCurrentItems()
   const totalCount = getTotalCount()
 
@@ -1709,7 +1780,7 @@ export default function Library() {
         <Button asChild>
           <Link href={config.addUrl}>
             <HugeiconsIcon icon={Add01Icon} className="h-4 w-4" />
-            Add
+            {activeTab === 'music' && files ? 'Find a song' : 'Add'}
           </Link>
         </Button>
       }
@@ -1719,12 +1790,16 @@ export default function Library() {
       <div className="space-y-6">
         {/* Media type tabs - only show enabled types */}
         <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as MediaType)}>
-          <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-            <TabsList>
+          <div className="flex flex-col lg:flex-row gap-4 items-start lg:items-center justify-between">
+            <TabsList className="max-w-full justify-start overflow-x-auto">
               {enabledMediaTypes.map((type) => {
                 const typeConfig = MEDIA_TYPE_CONFIG[type]
                 return (
-                  <TabsTrigger key={type} value={type} className="gap-2">
+                  <TabsTrigger
+                    key={type}
+                    value={type}
+                    className="gap-2 max-sm:px-1.5 max-sm:text-xs max-sm:[&_svg]:hidden"
+                  >
                     <HugeiconsIcon icon={typeConfig.icon} className="h-4 w-4" />
                     {typeConfig.label}
                   </TabsTrigger>
@@ -1736,9 +1811,9 @@ export default function Library() {
             <div className="flex items-center gap-2 flex-wrap">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline">
+                  <Button variant="outline" aria-label="Sort">
                     <HugeiconsIcon icon={SortingIcon} className="h-4 w-4" />
-                    <span className="hidden sm:inline">Sort</span>
+                    <span>Sort</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
@@ -1764,38 +1839,45 @@ export default function Library() {
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <div className="flex items-center rounded-md border border-border">
-                <Button
-                  variant={viewMode === 'grid' ? 'secondary' : 'ghost'}
-                  size="icon"
-                  aria-pressed={viewMode === 'grid'}
-                  aria-label="Grid view"
-                  onClick={() => setViewMode('grid')}
-                  className="rounded-r-none"
-                >
-                  <HugeiconsIcon icon={GridIcon} className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant={viewMode === 'list' ? 'secondary' : 'ghost'}
-                  size="icon"
-                  aria-pressed={viewMode === 'list'}
-                  aria-label="List view"
-                  onClick={() => setViewMode('list')}
-                  className="rounded-l-none"
-                >
-                  <HugeiconsIcon icon={Menu01Icon} className="h-4 w-4" />
-                </Button>
-              </div>
+              {!files && (
+                <div className="flex items-center rounded-md border border-border">
+                  <Button
+                    variant={viewMode === 'grid' ? 'secondary' : 'ghost'}
+                    size="icon"
+                    aria-pressed={viewMode === 'grid'}
+                    aria-label="Grid view"
+                    onClick={() => setViewMode('grid')}
+                    className="rounded-r-none"
+                  >
+                    <HugeiconsIcon icon={GridIcon} className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant={viewMode === 'list' ? 'secondary' : 'ghost'}
+                    size="icon"
+                    aria-pressed={viewMode === 'list'}
+                    aria-label="List view"
+                    onClick={() => setViewMode('list')}
+                    className="rounded-l-none"
+                  >
+                    <HugeiconsIcon icon={Menu01Icon} className="h-4 w-4" />
+                  </Button>
+                </div>
+              )}
 
               {/* Scan Library button - hidden on missing tab */}
               {activeTab !== 'missing' && (
-                <Button variant="outline" onClick={handleScanLibrary} disabled={scanning}>
+                <Button
+                  variant="outline"
+                  aria-label="Scan Library"
+                  onClick={handleScanLibrary}
+                  disabled={scanning}
+                >
                   {scanning ? (
                     <Spinner className="h-4 w-4" />
                   ) : (
                     <HugeiconsIcon icon={FolderSearchIcon} className="h-4 w-4" />
                   )}
-                  <span className="hidden sm:inline">
+                  <span className={files ? undefined : 'hidden sm:inline'}>
                     {scanning ? 'Scanning…' : 'Scan Library'}
                   </span>
                 </Button>
@@ -1804,7 +1886,29 @@ export default function Library() {
           </div>
 
           {/* Search and status filter bar */}
-          <div className="flex flex-col sm:flex-row gap-2 mt-4">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 mt-4">
+            {(activeTab === 'music' || activeTab === 'books') && (
+              <div
+                className="flex items-center gap-1 self-start rounded-lg bg-muted p-1"
+                role="group"
+                aria-label="Browse by"
+              >
+                {[false, true].map((value) => (
+                  <Button
+                    key={String(value)}
+                    size="sm"
+                    variant="ghost"
+                    className={
+                      files === value ? 'bg-background text-foreground' : 'text-muted-foreground'
+                    }
+                    aria-pressed={files === value}
+                    onClick={() => changeView(activeTab, value)}
+                  >
+                    {value ? 'Files' : activeTab === 'music' ? 'Artists' : 'Titles'}
+                  </Button>
+                ))}
+              </div>
+            )}
             <div className="relative w-full sm:w-80">
               <HugeiconsIcon
                 icon={Search01Icon}
@@ -1813,13 +1917,19 @@ export default function Library() {
               />
               <Input
                 aria-label={`Filter ${config.label.toLowerCase()}`}
-                placeholder={`Filter ${config.label.toLowerCase()}…`}
+                placeholder={
+                  files
+                    ? activeTab === 'music'
+                      ? 'Song, artist, album or filename…'
+                      : 'Title, author or filename…'
+                    : `Filter ${config.label.toLowerCase()}…`
+                }
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="pl-9"
               />
             </div>
-            {activeTab !== 'missing' && activeTab !== 'music' && (
+            {!files && activeTab !== 'missing' && activeTab !== 'music' && (
               <div className="flex items-center gap-2 flex-wrap">
                 {(['all', 'downloaded', 'requested', 'missing'] as StatusFilter[]).map((filter) => (
                   <Button
@@ -1839,13 +1949,24 @@ export default function Library() {
           {/* Tab content */}
           {enabledMediaTypes.map((type) => (
             <TabsContent key={type} value={type} className="mt-6">
-              {loading ? renderSkeleton() : renderContent()}
+              {loading ? (
+                renderSkeleton()
+              ) : loadError ? (
+                <div role="alert">
+                  Couldn’t load the library.{' '}
+                  <Button variant="outline" onClick={fetchData}>
+                    Retry
+                  </Button>
+                </div>
+              ) : (
+                renderContent()
+              )}
             </TabsContent>
           ))}
         </Tabs>
 
         {/* Stats bar */}
-        {!loading && totalCount > 0 && (
+        {!loading && !loadError && totalCount > 0 && (
           <div className="text-xs text-muted-foreground text-center">
             Showing <span className="readout">{currentItems.length}</span> of{' '}
             <span className="readout">{totalCount}</span> {config.countLabel}

@@ -55,7 +55,7 @@ interface AudioPlayerContextValue extends PlayerState {
   setPlaylist: (tracks: Track[], startIndex?: number) => void
   addToQueue: (track: Track) => void
   clearQueue: () => void
-  playAlbum: (albumId: number) => Promise<void>
+  playAlbum: (albumId: number | string, trackId?: number | string) => Promise<void>
 }
 
 const AudioPlayerContext = createContext<AudioPlayerContextValue | null>(null)
@@ -313,13 +313,14 @@ export function AudioPlayerProvider({ children }: AudioPlayerProviderProps) {
   }, [])
 
   const playAlbum = useCallback(
-    async (albumId: number) => {
+    async (albumId: number | string, trackId?: number | string) => {
       try {
         const response = await fetch(`/api/v1/playback/album/${albumId}/playlist`)
         if (response.ok) {
           const tracks: Track[] = await response.json()
           if (tracks.length > 0) {
-            setPlaylist(tracks, 0)
+            const index = trackId === undefined ? 0 : tracks.findIndex((t) => t.trackId === trackId)
+            if (index >= 0) setPlaylist(tracks, index)
           }
         }
       } catch (error) {

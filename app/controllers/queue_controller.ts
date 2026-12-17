@@ -117,6 +117,7 @@ export default class QueueController {
 
     const downloads = await query
       .preload('album')
+      .preload('book')
       .preload('downloadClient')
       // Failed rows often have no completedAt — fall back to updatedAt so
       // they don't all sink to the bottom of the result set.
@@ -133,6 +134,7 @@ export default class QueueController {
         mediaType: d.mediaType,
         albumId: d.albumId,
         albumTitle: d.album?.title,
+        coverUrl: d.album?.imageUrl ?? d.book?.coverUrl ?? null,
         movieId: d.movieId,
         tvShowId: d.tvShowId,
         episodeId: d.episodeId,

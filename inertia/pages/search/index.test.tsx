@@ -125,7 +125,7 @@ describe('SearchPage', () => {
 
     it('shows initial search prompt for books mode', () => {
       render(<SearchPage initialMode="books" />)
-      expect(screen.getByText(/search for authors to get started/i)).toBeInTheDocument()
+      expect(screen.getByText(/search for books to get started/i)).toBeInTheDocument()
     })
   })
 
@@ -239,4 +239,40 @@ describe('SearchPage', () => {
       })
     })
   })
+})
+
+it('downloads a song from search without requesting its album', async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  fetchMock.mockImplementation(async (url: string) => ({
+    ok: true,
+    json: async () => {
+      if (url.includes('tracks/search'))
+        return [
+          {
+            musicbrainzId: 'rec',
+            artistMusicbrainzId: 'artist',
+            artistName: 'Iris',
+            title: 'Glow',
+            albumTitle: 'Glory',
+            albumMusicbrainzId: 'group',
+            duration: 142,
+          },
+        ]
+      if (url.endsWith('qualityprofiles')) return [{ id: 'quality', mediaType: 'music' }]
+      if (url.endsWith('rootfolders')) return [{ id: 'root', mediaType: 'music' }]
+      return []
+    },
+  }))
+  render(<SearchPage initialMode="music" initialMusicSearchType="track" />)
+  await user.type(screen.getByPlaceholderText(/search for tracks/i), 'glow{Enter}')
+  await user.click(await screen.findByRole('button', { name: 'Download song Glow' }))
+  const call = fetchMock.mock.calls.find(([url]) => url === '/api/v1/albums')
+  expect(JSON.parse(call![1].body)).toMatchObject({
+    requested: false,
+    searchForAlbum: false,
+    song: { title: 'Glow', id: 'rec' },
+    qualityProfileId: 'quality',
+    rootFolderId: 'root',
+  })
+  expect(await screen.findByText('Queued')).toBeInTheDocument()
 })

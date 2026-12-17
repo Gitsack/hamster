@@ -172,6 +172,7 @@ const MEDIA_TYPE_ICONS: Record<ResultMediaType, typeof Film01Icon> = {
 }
 
 interface ArtistSearchResult {
+  imageUrl?: string
   musicbrainzId: string
   name: string
   sortName: string
@@ -240,6 +241,7 @@ interface AuthorSearchResult {
   openlibraryId: string
   name: string
   birthDate?: string
+  imageUrl?: string
   inLibrary: boolean
 }
 
@@ -264,14 +266,6 @@ interface DownloadClient {
   name: string
   type: string
   enabled: boolean
-}
-
-interface QualityProfile {
-  id: string
-  name: string
-  mediaType?: string
-  minSizeMb?: number | null
-  maxSizeMb?: number | null
 }
 
 interface RecommendationLane {
@@ -548,7 +542,7 @@ export default function SearchPage({
   // Books search results
   const [authorResults, setAuthorResults] = useState<AuthorSearchResult[]>([])
   const [bookResults, setBookResults] = useState<BookSearchResult[]>([])
-  const [booksSearchType, setBooksSearchType] = useState<'author' | 'book'>('author')
+  const [booksSearchType, setBooksSearchType] = useState<'author' | 'book'>('book')
 
   // Direct search results
   const [indexerResults, setIndexerResults] = useState<IndexerSearchResult[]>([])
@@ -691,12 +685,11 @@ export default function SearchPage({
     }
   }
 
-  const handleAddAlbum = (album: AlbumSearchResult, trackName?: string | null) => {
+  const handleAddAlbum = (album: AlbumSearchResult, song?: TrackSearchResult) => {
     setSelectedAlbum(album)
-    if (trackName) setSelectedTrackName(trackName)
-    else setSelectedTrackName(null)
+    setSelectedSong(song)
     if (musicProfiles.length === 1) {
-      addAlbumWithProfile(album, musicProfiles[0].id)
+      addAlbumWithProfile(album, musicProfiles[0].id, song)
     } else {
       setAddAlbumDialogOpen(true)
     }
@@ -744,7 +737,8 @@ export default function SearchPage({
   const [albumTracks, setAlbumTracks] = useState<Record<string, TrackSearchResult[]>>({})
   const [loadingArtistAlbums, setLoadingArtistAlbums] = useState<Set<string>>(new Set())
   const [loadingAlbumTracks, setLoadingAlbumTracks] = useState<Set<string>>(new Set())
-  const [selectedTrackName, setSelectedTrackName] = useState<string | null>(null)
+  const [selectedSong, setSelectedSong] = useState<TrackSearchResult>()
+  const [queuedSongs, setQueuedSongs] = useState<Set<string>>(new Set())
 
   // Load enabled media types
   useEffect(() => {
@@ -945,18 +939,23 @@ export default function SearchPage({
   }
 
   // Auto-search when debounced query changes (skip for direct/indexer search which needs explicit submit)
-  const prevDebouncedQuery = useRef(debouncedQuery)
+  const subtype =
+    searchMode === 'music' ? musicSearchType : searchMode === 'books' ? booksSearchType : ''
+  const searchKey = JSON.stringify([searchMode, subtype, debouncedQuery])
+  const prevDebouncedQuery = useRef(searchKey)
   useEffect(() => {
+    const changed = searchKey !== prevDebouncedQuery.current
+    prevDebouncedQuery.current = searchKey
     if (
-      debouncedQuery !== prevDebouncedQuery.current &&
+      changed &&
+      debouncedQuery === searchQuery &&
       debouncedQuery.trim().length >= 2 &&
       searchMode !== 'direct'
     ) {
-      prevDebouncedQuery.current = debouncedQuery
       search()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [debouncedQuery, searchMode])
+  }, [searchKey])
 
   // Reset focused result when results change
   useEffect(() => {
@@ -1276,6 +1275,7 @@ export default function SearchPage({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           musicbrainzId: artist.musicbrainzId,
+          rootFolderId: rootFolders.find((folder) => folder.mediaType === 'music')?.id,
           qualityProfileId,
           monitored: follow,
         }),
@@ -1308,30 +1308,42 @@ export default function SearchPage({
     addArtistWithProfile(selectedArtist, selectedQualityProfile)
   }
 
-  const addAlbumWithProfile = async (album: AlbumSearchResult, qualityProfileId: string) => {
+  const addAlbumWithProfile = async (
+    album: AlbumSearchResult,
+    qualityProfileId: string,
+    song?: TrackSearchResult
+  ) => {
     setAddingAlbum(true)
     try {
       const response = await fetch('/api/v1/albums', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          musicbrainzId: album.musicbrainzId,
+          musicbrainzId: album.musicbrainzId || undefined,
           artistMusicbrainzId: album.artistMusicbrainzId,
           qualityProfileId,
-          requested,
-          searchOnAdd: true, // Always search immediately
+          rootFolderId: rootFolders.find((folder) => folder.mediaType === 'music')?.id,
+          requested: song ? false : requested,
+          searchForAlbum: !song,
+          song: song ? { id: song.musicbrainzId, title: song.title } : undefined,
         }),
       })
 
       if (response.ok) {
-        const data = await response.json()
-        toast.success(`${album.title} added — searching for downloads`, {
-          action: {
-            label: 'View Queue',
-            onClick: () => router.visit('/activity'),
-          },
-        })
+        toast.success(
+          song ? `${song.title} queued` : `${album.title} added — searching for downloads`,
+          {
+            action: {
+              label: 'View Queue',
+              onClick: () => router.visit('/activity'),
+            },
+          }
+        )
         setAddAlbumDialogOpen(false)
+        if (song) {
+          setQueuedSongs((prev) => new Set(prev).add(song.musicbrainzId))
+          return
+        }
         setAlbumResults((prev) =>
           prev.map((r) => (r.musicbrainzId === album.musicbrainzId ? { ...r, inLibrary: true } : r))
         )
@@ -1349,7 +1361,7 @@ export default function SearchPage({
 
   const addAlbum = () => {
     if (!selectedAlbum || !selectedQualityProfile) return
-    addAlbumWithProfile(selectedAlbum, selectedQualityProfile)
+    addAlbumWithProfile(selectedAlbum, selectedQualityProfile, selectedSong)
   }
 
   const addMovieWithProfile = async (
@@ -1833,16 +1845,13 @@ export default function SearchPage({
     if (existingArtist) {
       setExpandedArtistId(artistMbid)
       fetchArtistAlbums(artistMbid)
-    } else {
-      search()
     }
   }
 
   // Navigate to album search
-  const navigateToAlbum = (albumTitle: string, albumMbid: string) => {
+  const navigateToAlbum = (albumTitle: string) => {
     setMusicSearchType('album')
     setSearchQuery(albumTitle)
-    search()
   }
 
   // Track failed images
@@ -1949,6 +1958,29 @@ export default function SearchPage({
     return `${mins}:${secs.toString().padStart(2, '0')}`
   }
 
+  const songAction = (album: AlbumSearchResult, track: TrackSearchResult, compact = false) => {
+    if (track.inLibrary || queuedSongs.has(track.musicbrainzId))
+      return <Badge variant="outline">{track.inLibrary ? 'On disk' : 'Queued'}</Badge>
+    const busy = addingAlbum && selectedSong?.musicbrainzId === track.musicbrainzId
+    return (
+      <Button
+        size="sm"
+        variant={compact ? 'ghost' : 'default'}
+        disabled={addingAlbum || loadingOptions}
+        aria-label={`Download song ${track.title}`}
+        title="Download this song"
+        onClick={() => handleAddAlbum(album, track)}
+      >
+        {busy ? (
+          <Spinner className="size-4" />
+        ) : (
+          <HugeiconsIcon icon={Download01Icon} className="size-4" />
+        )}
+        {!compact && (busy ? 'Searching…' : 'Download song')}
+      </Button>
+    )
+  }
+
   // Render music results
   const renderMusicResults = () => {
     if (searching) {
@@ -1986,6 +2018,12 @@ export default function SearchPage({
                 key={artist.musicbrainzId}
                 artworkAspect="aspect-square"
                 icon={MusicNote01Icon}
+                imageUrl={
+                  artist.imageUrl ||
+                  (albums[0]
+                    ? `https://coverartarchive.org/release-group/${albums[0].musicbrainzId}/front-250`
+                    : undefined)
+                }
                 dimmed={artist.inLibrary}
                 title={artist.name}
                 subtitle={
@@ -2136,19 +2174,7 @@ export default function SearchPage({
                                                 {formatDuration(track.duration)}
                                               </span>
                                             )}
-                                            {!album.inLibrary && (
-                                              <Button
-                                                size="sm"
-                                                variant="ghost"
-                                                className="h-7 px-2 text-xs opacity-0 group-hover:opacity-100 transition-opacity"
-                                                onClick={() => handleAddAlbum(album, track.title)}
-                                              >
-                                                <HugeiconsIcon
-                                                  icon={Add01Icon}
-                                                  className="h-3 w-3"
-                                                />
-                                              </Button>
-                                            )}
+                                            {songAction(album, track, true)}
                                           </div>
                                         ))}
                                       </div>
@@ -2271,6 +2297,7 @@ export default function SearchPage({
                                   {formatDuration(track.duration)}
                                 </span>
                               )}
+                              {songAction(album, track, true)}
                             </div>
                           ))}
                         </div>
@@ -2297,6 +2324,8 @@ export default function SearchPage({
             return (
               <MediaListRow
                 key={track.musicbrainzId}
+                data-search-result
+                tabIndex={0}
                 artworkAspect="aspect-square"
                 icon={MusicNoteSquare01Icon}
                 imageUrl={
@@ -2321,9 +2350,7 @@ export default function SearchPage({
                         <span aria-hidden="true">·</span>
                         <button
                           className="truncate rounded-sm underline-offset-4 transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                          onClick={() =>
-                            navigateToAlbum(track.albumTitle!, track.albumMusicbrainzId!)
-                          }
+                          onClick={() => navigateToAlbum(track.albumTitle!)}
                         >
                           {track.albumTitle}
                         </button>
@@ -2338,31 +2365,19 @@ export default function SearchPage({
                   </span>
                 }
                 actions={
-                  track.inLibrary ? (
-                    <Badge variant="outline" className="gap-1 text-xs">
-                      <HugeiconsIcon icon={CheckmarkCircle01Icon} className="h-3 w-3" />
-                      In Library
-                    </Badge>
-                  ) : track.albumMusicbrainzId ? (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        // Find the album and open add dialog
-                        const album: AlbumSearchResult = {
-                          musicbrainzId: track.albumMusicbrainzId!,
-                          title: track.albumTitle || 'Unknown Album',
-                          artistName: track.artistName,
-                          artistMusicbrainzId: track.artistMusicbrainzId,
-                          inLibrary: false,
-                        }
-                        handleAddAlbum(album, track.title)
-                      }}
-                    >
-                      <HugeiconsIcon icon={Add01Icon} className="h-4 w-4 mr-1" />
-                      Add
-                    </Button>
+                  track.artistMusicbrainzId ? (
+                    songAction(
+                      {
+                        musicbrainzId: track.albumMusicbrainzId ?? '',
+                        title: track.albumTitle || track.title,
+                        artistName: track.artistName,
+                        artistMusicbrainzId: track.artistMusicbrainzId,
+                        inLibrary: false,
+                      },
+                      track
+                    )
                   ) : (
-                    <span className="text-xs text-muted-foreground">No album linked</span>
+                    <span className="text-xs text-muted-foreground">No artist linked</span>
                   )
                 }
               />
@@ -2678,6 +2693,8 @@ export default function SearchPage({
               {
                 id: author.openlibraryId,
                 name: author.name,
+                imageUrl: author.imageUrl,
+                artworkAspect: 'aspect-square',
                 subtitle: author.birthDate ? (
                   <span className="readout">{author.birthDate}</span>
                 ) : undefined,
@@ -3044,13 +3061,20 @@ export default function SearchPage({
                   {enabledMediaTypes.map((type) => {
                     const config = MEDIA_TYPE_CONFIG[type]
                     return (
-                      <TabsTrigger key={type} value={type} className="gap-2">
+                      <TabsTrigger
+                        key={type}
+                        value={type}
+                        className="gap-2 max-sm:px-1.5 max-sm:text-xs max-sm:[&_svg]:hidden"
+                      >
                         <HugeiconsIcon icon={config.icon} className="h-4 w-4" />
                         {config.label}
                       </TabsTrigger>
                     )
                   })}
-                  <TabsTrigger value="direct" className="gap-2">
+                  <TabsTrigger
+                    value="direct"
+                    className="gap-2 max-sm:px-1.5 max-sm:text-xs max-sm:[&_svg]:hidden"
+                  >
                     <HugeiconsIcon icon={Globe02Icon} className="h-4 w-4" />
                     Direct
                   </TabsTrigger>
@@ -3391,21 +3415,20 @@ export default function SearchPage({
 
         <AddMediaDialog
           open={addAlbumDialogOpen}
-          onOpenChange={(open) => {
-            setAddAlbumDialogOpen(open)
-            if (!open) setSelectedTrackName(null)
-          }}
-          mediaType="album"
-          title={selectedTrackName ? `"${selectedTrackName}"` : selectedAlbum?.title || ''}
+          onOpenChange={setAddAlbumDialogOpen}
+          mediaType={selectedSong ? 'song' : 'album'}
+          title={selectedSong?.title || selectedAlbum?.title || ''}
           description={
-            selectedTrackName
-              ? `To get this track, the album "${selectedAlbum?.title}" by ${selectedAlbum?.artistName} will be added.`
+            selectedSong
+              ? `Search for this song by ${selectedAlbum?.artistName}. The rest of the album won’t be requested.`
               : `This will add ${selectedAlbum?.artistName} with this album.`
           }
           qualityProfiles={musicProfiles}
           loading={loadingOptions}
           adding={addingAlbum}
-          onAdd={(profileId) => selectedAlbum && addAlbumWithProfile(selectedAlbum, profileId)}
+          onAdd={(profileId) =>
+            selectedAlbum && addAlbumWithProfile(selectedAlbum, profileId, selectedSong)
+          }
         />
 
         <AddMediaDialog

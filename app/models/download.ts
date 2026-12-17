@@ -20,6 +20,8 @@ export type DownloadStatus =
   | 'importing'
 
 export interface NzbInfo {
+  /** Restrict import to this song even if the release contains other audio. */
+  trackId?: string
   guid?: string
   title?: string
   downloadUrl?: string

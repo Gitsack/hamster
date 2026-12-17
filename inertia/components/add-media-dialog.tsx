@@ -14,7 +14,7 @@ import { Select, SelectPopup, SelectItem, SelectTrigger, SelectValue } from '@/c
 import { Spinner } from '@/components/ui/spinner'
 import { useState, useEffect } from 'react'
 
-export type MediaType = 'artist' | 'album' | 'movie' | 'tvshow' | 'author' | 'book'
+export type MediaType = 'artist' | 'album' | 'song' | 'movie' | 'tvshow' | 'author' | 'book'
 
 export interface QualityProfile {
   id: string
@@ -44,6 +44,7 @@ export interface AddMediaDialogProps {
 const mediaTypeLabels: Record<MediaType, string> = {
   artist: 'Artist',
   album: 'Album',
+  song: 'Song',
   movie: 'Movie',
   tvshow: 'TV Show',
   author: 'Author',
@@ -83,7 +84,9 @@ export function AddMediaDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Add {title}</DialogTitle>
+          <DialogTitle>
+            {mediaType === 'song' ? 'Download' : 'Add'} {title}
+          </DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         {loading ? (
@@ -156,7 +159,7 @@ export function AddMediaDialog({
           </Button>
           <Button onClick={handleAdd} disabled={adding || !selectedQualityProfile}>
             {adding && <Spinner className="size-4" />}
-            Add {mediaTypeLabels[mediaType]}
+            {mediaType === 'song' ? 'Download song' : `Add ${mediaTypeLabels[mediaType]}`}
           </Button>
         </DialogFooter>
       </DialogContent>

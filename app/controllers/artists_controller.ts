@@ -44,7 +44,10 @@ export default class ArtistsController {
       .preload('qualityProfile')
       .preload('rootFolder')
       .preload('albums', (query) => {
-        query.whereNotNull('imageUrl').orderBy('releaseDate', 'desc').limit(1)
+        query
+          .where((q) => q.whereNotNull('imageUrl').orWhereHas('trackFiles', () => {}))
+          .groupOrderBy('release_date', 'desc')
+          .groupLimit(1)
       })
       .withCount('albums', (query) => {
         query.whereHas('trackFiles', () => {}).as('owned_albums_count')
@@ -71,7 +74,10 @@ export default class ArtistsController {
           artistType: artist.artistType,
           country: artist.country,
           // Use artist image if available, otherwise use first album cover
-          imageUrl: artist.imageUrl || artist.albums[0]?.imageUrl || null,
+          imageUrl:
+            artist.imageUrl ||
+            artist.albums[0]?.imageUrl ||
+            (artist.albums[0] ? `/api/v1/playback/artwork/${artist.albums[0].id}` : null),
           monitored: artist.monitored,
           ownedAlbumCount,
           requestedAlbumCount,
@@ -120,7 +126,11 @@ export default class ArtistsController {
           releaseDate: album.releaseDate?.toISODate(),
           albumType: album.albumType,
           secondaryTypes: album.secondaryTypes,
-          imageUrl: album.imageUrl,
+          imageUrl:
+            album.imageUrl ??
+            (Number(fileCount[0].$extras.total) > 0
+              ? `/api/v1/playback/artwork/${album.id}`
+              : null),
           requested: album.requested,
           trackCount: Number((trackCount[0].$extras as { total: string }).total) || 0,
           fileCount: Number((fileCount[0].$extras as { total: string }).total) || 0,
@@ -140,7 +150,7 @@ export default class ArtistsController {
       country: artist.country,
       formedAt: artist.formedAt?.toISODate(),
       endedAt: artist.endedAt?.toISODate(),
-      imageUrl: artist.imageUrl,
+      imageUrl: artist.imageUrl ?? albumsWithCounts.find((album) => album.imageUrl)?.imageUrl,
       monitored: artist.monitored,
       monitoredAt: artist.monitoredAt?.toISO() ?? null,
       qualityProfile: artist.qualityProfile
@@ -431,9 +441,9 @@ export default class ArtistsController {
         'musicbrainzId',
         results.map((r) => r.id)
       )
-      .select('musicbrainzId')
+      .select('musicbrainzId', 'imageUrl')
 
-    const existingSet = new Set(existingMbIds.map((a) => a.musicbrainzId))
+    const existingSet = new Map(existingMbIds.map((a) => [a.musicbrainzId, a.imageUrl]))
 
     return response.json(
       results.map((artist) => ({
@@ -445,6 +455,7 @@ export default class ArtistsController {
         country: artist.country,
         beginDate: artist.beginDate,
         endDate: artist.endDate,
+        imageUrl: existingSet.get(artist.id),
         inLibrary: existingSet.has(artist.id),
       }))
     )

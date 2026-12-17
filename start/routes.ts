@@ -268,6 +268,7 @@ router
     router.delete('/albums/:id/file', [AlbumsController, 'deleteFile'])
 
     // Tracks
+    router.get('/tracks/files', [TracksController, 'files'])
     router.get('/tracks/search', [TracksController, 'search'])
 
     // Movies

@@ -2,6 +2,9 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Library from './index'
 
+const playAlbum = vi.fn()
+vi.mock('@/contexts/audio_player_context', () => ({ useAudioPlayer: () => ({ playAlbum }) }))
+
 // Mock Inertia
 vi.mock('@inertiajs/react', () => ({
   Head: ({ title }: { title: string }) => <title>{title}</title>,
@@ -30,6 +33,9 @@ vi.mock('@hugeicons/react', () => ({
 vi.mock('@hugeicons/core-free-icons', () => {
   const m = (name: string) => ({ name })
   return {
+    CdIcon: m('CdIcon'),
+    PlayIcon: m('PlayIcon'),
+    PauseIcon: m('PauseIcon'),
     Add01Icon: m('Add01Icon'),
     Search01Icon: m('Search01Icon'),
     GridIcon: m('GridIcon'),
@@ -93,6 +99,7 @@ function setupFetchMock(
   options: {
     enabledTypes?: string[]
     movies?: any[]
+    songs?: any[]
     artists?: any[]
     tvShows?: any[]
     books?: any[]
@@ -102,6 +109,7 @@ function setupFetchMock(
   const {
     enabledTypes = ['movies'],
     movies = [],
+    songs = [],
     artists = [],
     tvShows = [],
     books = [],
@@ -112,6 +120,7 @@ function setupFetchMock(
     if (url === '/api/v1/settings') return Promise.resolve(settingsResponse(enabledTypes))
     if (url === '/api/v1/queue') return Promise.resolve(queueResponse(queue))
     if (url === '/api/v1/movies') return Promise.resolve(moviesResponse(movies))
+    if (url === '/api/v1/tracks/files') return Promise.resolve(moviesResponse(songs))
     if (url === '/api/v1/artists') return Promise.resolve(moviesResponse(artists))
     if (url === '/api/v1/tvshows') return Promise.resolve(moviesResponse(tvShows))
     if (url === '/api/v1/books?library=1') return Promise.resolve(moviesResponse(books))
@@ -121,6 +130,7 @@ function setupFetchMock(
 }
 
 beforeEach(() => {
+  localStorage.clear()
   // Reset URL search params
   window.history.replaceState({}, '', '/')
   setupFetchMock()
@@ -449,4 +459,67 @@ describe('Library', () => {
       expect(screen.getByText('Add')).toBeInTheDocument()
     })
   })
+})
+
+it('browses music by file and starts the chosen track', async () => {
+  const user = userEvent.setup()
+  setupFetchMock({
+    enabledTypes: ['music'],
+    songs: [
+      {
+        id: 'audio',
+        path: 'Glory/03 - Glow.flac',
+        albumId: 'album',
+        trackId: 'song',
+        title: 'Glow',
+        artist: 'Iris',
+        album: 'Glory',
+        size: 1500000,
+        coverUrl: '/glory.jpg',
+        duration: 142,
+      },
+    ],
+  })
+  render(<Library />)
+  await user.click(await screen.findByRole('button', { name: 'Files' }))
+  expect(await screen.findByText('03 - Glow.flac')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Play Glow' }))
+  expect(playAlbum).toHaveBeenCalledWith('album', 'song')
+  expect(screen.getByLabelText('Save Glow to device')).toHaveAttribute(
+    'href',
+    '/api/v1/files/tracks/audio/download'
+  )
+  expect(localStorage.getItem('library.music')).toBe('files')
+  const filter = screen.getByLabelText('Filter music')
+  await user.type(filter, 'flac')
+  expect(screen.getByText('Glow')).toBeInTheDocument()
+  await user.type(filter, 'X')
+  expect(screen.getByText('No files match this filter')).toBeInTheDocument()
+})
+it('lists only books with a file in Files and keeps requests in Titles', async () => {
+  const user = userEvent.setup()
+  setupFetchMock({
+    enabledTypes: ['books'],
+    books: [
+      {
+        id: 1,
+        title: 'Collected Letters',
+        authorName: 'Eva',
+        hasFile: true,
+        file: { id: 'saved', path: 'Eva/letters.epub', size: 4096, format: 'epub' },
+      },
+      { id: 2, title: 'Poems', requested: true },
+    ],
+  })
+  render(<Library />)
+  await screen.findByText('Poems')
+  await user.click(screen.getByRole('button', { name: 'Files' }))
+  expect(await screen.findByText('letters.epub')).toBeInTheDocument()
+  expect(screen.queryByText('Poems')).toBeNull()
+  expect(screen.getByLabelText('Save Collected Letters to device')).toHaveAttribute(
+    'href',
+    '/api/v1/files/books/saved/download'
+  )
+  await user.click(screen.getByRole('button', { name: 'Titles' }))
+  await screen.findByText('Poems')
 })

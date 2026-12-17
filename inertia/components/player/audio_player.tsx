@@ -1,3 +1,4 @@
+import { MediaImage } from '@/components/library/media-image'
 import { useAudioPlayer } from '@/contexts/audio_player_context'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
@@ -12,7 +13,6 @@ import {
   ShuffleIcon,
   RepeatIcon,
   RepeatOne01Icon,
-  MusicNote01Icon,
   Cancel01Icon,
 } from '@hugeicons/core-free-icons'
 import { Spinner } from '@/components/ui/spinner'
@@ -57,19 +57,13 @@ export function AudioPlayer() {
         {/* Track info */}
         <div className="flex items-center gap-3 w-40 md:w-64 min-w-0">
           <div className="h-12 w-12 rounded-lg bg-muted flex items-center justify-center shrink-0 overflow-hidden">
-            {currentTrack.album.coverUrl ? (
-              <img
-                src={currentTrack.album.coverUrl}
-                alt={currentTrack.album.title}
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <HugeiconsIcon
-                icon={MusicNote01Icon}
-                aria-hidden="true"
-                className="h-6 w-6 text-muted-foreground/50"
-              />
-            )}
+            <MediaImage
+              key={currentTrack.album.id}
+              src={currentTrack.album.coverUrl}
+              alt={currentTrack.album.title}
+              mediaType="album"
+              iconClassName="size-6"
+            />
           </div>
           <div className="min-w-0">
             <div className="font-medium text-sm truncate">{currentTrack.title}</div>

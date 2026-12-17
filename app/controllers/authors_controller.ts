@@ -80,6 +80,9 @@ export default class AuthorsController {
           openlibraryId: author.key,
           name: author.name,
           birthDate: author.birthDate,
+          imageUrl:
+            openLibraryService.getAuthorPhotoUrl(author.photoId, 'M') ??
+            `https://covers.openlibrary.org/a/olid/${author.key.split('/').pop()}-M.jpg?default=false`,
           inLibrary: existingKeys.has(author.key),
         }))
       )

@@ -6,7 +6,7 @@ import { mediaInfoService } from './media_info_service.js'
 import { eventEmitter } from '#services/events/event_emitter'
 import Download from '#models/download'
 import Album from '#models/album'
-import { isSameAlbumTitle } from '#utils/release_match'
+import { isSameAlbumTitle, matchesSongFile } from '#utils/release_match'
 import Artist from '#models/artist'
 import Track from '#models/track'
 import TrackFile from '#models/track_file'
@@ -132,6 +132,17 @@ export class DownloadImportService {
 
       onProgress?.({ phase: 'importing', total: audioFiles.length, current: 0 })
 
+      const trackId = download.nzbInfo?.trackId
+      const target = trackId
+        ? await Track.query().where('albumId', album.id).where('id', trackId).first()
+        : null
+      if (trackId && (!target || target.hasFile)) {
+        result.errors.push(
+          target ? 'Song already has a file' : 'Requested song no longer belongs to this album'
+        )
+        return result
+      }
+
       // Ensure album has tracks (fetch from MusicBrainz if needed)
       await this.ensureAlbumHasTracks(album)
       const allowNewTracks = !(await this.albumHasTracklist(album))
@@ -152,7 +163,8 @@ export class DownloadImportService {
             album,
             artist,
             rootFolder,
-            allowNewTracks
+            allowNewTracks,
+            target
           )
 
           if (importResult.success) {
@@ -160,6 +172,7 @@ export class DownloadImportService {
             if (importResult.destinationPath) {
               result.importedPaths.push(importResult.destinationPath)
             }
+            if (target) break
           } else {
             result.filesSkipped++
             if (importResult.error) {
@@ -176,7 +189,8 @@ export class DownloadImportService {
 
       // Clean up download folder
       onProgress?.({ phase: 'cleaning', total: 1, current: 0 })
-      await this.cleanupDownloadFolder(outputPath)
+      // Preserve an unmatched single or other audio left in the folder for review.
+      if (result.filesImported === audioFiles.length) await this.cleanupDownloadFolder(outputPath)
 
       // Update download status
       download.status = 'importing'
@@ -191,7 +205,7 @@ export class DownloadImportService {
         // Clear the requested flag now that the album has been satisfied.
         // Without this, the album stays "wanted" forever and rss_sync/requested_search
         // will keep grabbing the same NZB on every tick.
-        if (album.requested) {
+        if (album.requested && !target) {
           album.requested = false
           await album.save()
         }
@@ -201,7 +215,7 @@ export class DownloadImportService {
           .emitImportCompleted({
             media: {
               id: album.id,
-              title: `${artist.name} - ${album.title}`,
+              title: `${artist.name} - ${target?.title ?? album.title}`,
               year: album.releaseDate?.year ?? undefined,
               mediaType: 'music',
               posterUrl: album.imageUrl ?? undefined,
@@ -222,7 +236,7 @@ export class DownloadImportService {
           .emitImportFailed({
             media: {
               id: album.id,
-              title: `${artist.name} - ${album.title}`,
+              title: `${artist.name} - ${target?.title ?? album.title}`,
               mediaType: 'music',
               posterUrl: album.imageUrl ?? undefined,
             },
@@ -395,7 +409,8 @@ export class DownloadImportService {
     artist: Artist,
     rootFolder: RootFolder,
     /** Whether files may add tracks — only when the album had no tracklist before this import. */
-    allowNewTracks: boolean
+    allowNewTracks: boolean,
+    target?: Track | null
   ): Promise<{ success: boolean; error?: string; destinationPath?: string }> {
     // Get media info from file
     const mediaInfo = await mediaInfoService.getMediaInfo(sourcePath)
@@ -406,11 +421,17 @@ export class DownloadImportService {
     // A file tagged for another album is not ours, whatever its track number
     // says: a pack that slipped past the release filter would otherwise land
     // every album's "track 1" on this album's track 1.
-    if (mediaInfo.album && !isSameAlbumTitle(mediaInfo.album, album.title)) {
+    if (
+      target &&
+      !matchesSongFile(target.title, mediaInfo.title, path.parse(sourcePath).name, artist.name)
+    ) {
+      return { success: false, error: 'Does not match the requested song' }
+    }
+    if (!target && mediaInfo.album && !isSameAlbumTitle(mediaInfo.album, album.title)) {
       return { success: false, error: `Belongs to another album ("${mediaInfo.album}")` }
     }
 
-    let track = await this.findMatchingTrack(album, mediaInfo, sourcePath)
+    let track = target ?? (await this.findMatchingTrack(album, mediaInfo, sourcePath))
 
     if (!track) {
       // When the album's tracklist is known, a file that fits none of it is an

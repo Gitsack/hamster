@@ -955,7 +955,7 @@ function MergedAlbumCard({
             <img
               src={coverUrl!}
               alt={album.title}
-              className={`w-full h-full object-cover ${isNotInLibrary ? 'grayscale' : ''}`}
+              className="w-full h-full object-cover"
               loading="lazy"
               onError={() => setImageError(true)}
             />

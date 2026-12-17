@@ -1,3 +1,4 @@
+import { mediaInfoService } from '#services/media/media_info_service'
 import type { HttpContext } from '@adonisjs/core/http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -151,7 +152,7 @@ export default class PlaybackController {
       album: {
         id: album.id,
         title: album.title,
-        coverUrl: album.imageUrl,
+        coverUrl: album.imageUrl ?? `/api/v1/playback/artwork/${album.id}`,
       },
       artist: {
         id: artist.id,
@@ -185,13 +186,19 @@ export default class PlaybackController {
       return response.redirect(album.imageUrl)
     }
 
-    // Try to find folder.jpg in album directory
+    if (!album.artist.rootFolderId) return response.notFound({ error: 'No artwork available' })
     const rootFolder = await RootFolder.find(album.artist.rootFolderId)
     if (!rootFolder) {
       return response.notFound({ error: 'No artwork available' })
     }
 
-    const albumPath = path.join(rootFolder.path, album.artist.name, album.title)
+    const file = await TrackFile.query().where('albumId', album.id).orderBy('relativePath').first()
+    const audioPath = file ? path.resolve(rootFolder.path, file.relativePath) : null
+    const albumPath = audioPath
+      ? path.dirname(audioPath)
+      : path.resolve(rootFolder.path, album.artist.name, album.title)
+    if (path.relative(rootFolder.path, albumPath).startsWith('..'))
+      return response.notFound({ error: 'No artwork available' })
 
     const coverPaths = [
       path.join(albumPath, 'folder.jpg'),
@@ -213,6 +220,18 @@ export default class PlaybackController {
       }
     }
 
+    if (audioPath) {
+      const cover = await mediaInfoService.getCoverArt(audioPath)
+      if (cover && ['image/jpeg', 'image/png', 'image/webp'].includes(cover.format)) {
+        response.header('Content-Type', cover.format)
+        response.header('Cache-Control', 'private, max-age=86400')
+        return response.send(cover.data)
+      }
+    }
+    if (album.musicbrainzReleaseGroupId)
+      return response.redirect(
+        `https://coverartarchive.org/release-group/${album.musicbrainzReleaseGroupId}/front-500`
+      )
     return response.notFound({ error: 'No artwork available' })
   }
 
@@ -251,7 +270,7 @@ export default class PlaybackController {
           album: {
             id: album.id,
             title: album.title,
-            coverUrl: album.imageUrl,
+            coverUrl: album.imageUrl ?? `/api/v1/playback/artwork/${album.id}`,
           },
           artist: {
             id: album.artist?.id,

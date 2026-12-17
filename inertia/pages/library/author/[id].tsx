@@ -1,3 +1,4 @@
+import { MediaImage } from '@/components/library/media-image'
 import { Head, Link, router, usePage } from '@inertiajs/react'
 import { AppLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
@@ -849,20 +850,7 @@ function MergedBookCard({
         }`}
       >
         <div className="aspect-2/3 bg-muted relative">
-          {book.coverUrl ? (
-            <img
-              src={book.coverUrl}
-              alt={book.title}
-              className={`w-full h-full object-cover transition-all duration-300 ${
-                isNotInLibrary ? 'grayscale' : ''
-              }`}
-              loading="lazy"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center">
-              <HugeiconsIcon icon={Book01Icon} className="h-16 w-16 text-muted-foreground/50" />
-            </div>
-          )}
+          <MediaImage src={book.coverUrl} alt={book.title} mediaType="books" />
 
           {/* Status badge */}
           <div className="absolute top-2 right-2">
@@ -877,7 +865,7 @@ function MergedBookCard({
 
           {/* Action button overlay */}
           {!isComplete && (
-            <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity">
+            <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-100 sm:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
               {isNotInLibrary ? (
                 <Button
                   variant="secondary"

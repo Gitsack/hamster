@@ -18,6 +18,7 @@ type MetaPart = ReactNode | null | undefined | false
 export function ActivityRow({
   title,
   titleHint,
+  artwork,
   status,
   meta,
   error,
@@ -31,6 +32,7 @@ export function ActivityRow({
   title: ReactNode
   /** The full text behind a truncated title. */
   titleHint?: string
+  artwork?: ReactNode
   /** A StatusBadge beside the title. */
   status?: ReactNode
   /** Line 2, joined with " · "; empty parts are dropped. */
@@ -57,6 +59,7 @@ export function ActivityRow({
       data-slot="activity-row"
       className={cn('flex min-h-14 items-start gap-3 px-4 py-3', className)}
     >
+      {artwork}
       <div className="min-w-0 flex-1">
         {/* Title and status on line 1, meta on line 2. On a phone the title may take two
             lines and the meta wraps instead of truncating, so a long release name and the

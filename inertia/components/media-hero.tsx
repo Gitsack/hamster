@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { type ReactNode } from 'react'
 import { MediaGallery } from '@/components/media-gallery'
 import { cn } from '@/lib/utils'
@@ -30,11 +31,18 @@ export function MediaHero({
 }: MediaHeroProps) {
   const hasGallery = !!(trailerUrl || (images && images.length > 0))
 
-  const posterImage = posterUrl ? (
-    <img src={posterUrl} alt={title} className="w-full h-full object-cover" />
-  ) : (
-    <div className="w-full h-full flex items-center justify-center">{posterFallback}</div>
-  )
+  const [failedPoster, setFailedPoster] = useState<string>()
+  const posterImage =
+    posterUrl && failedPoster !== posterUrl ? (
+      <img
+        onError={() => setFailedPoster(posterUrl)}
+        src={posterUrl}
+        alt={title}
+        className="w-full h-full object-cover"
+      />
+    ) : (
+      <div className="w-full h-full flex items-center justify-center">{posterFallback}</div>
+    )
 
   return (
     <>
@@ -43,7 +51,7 @@ export function MediaHero({
         <div className="flex gap-4 md:gap-6">
           <div
             className={cn(
-              'w-28 sm:w-40 md:w-48 shrink-0 overflow-hidden rounded-lg bg-muted',
+              'w-28 sm:w-40 md:w-48 self-start shrink-0 overflow-hidden rounded-lg bg-muted',
               posterAspect === 'square' ? 'aspect-square' : 'aspect-[2/3]'
             )}
           >
