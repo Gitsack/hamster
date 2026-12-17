@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.44.3](https://github.com/Gitsack/hamster/compare/hamster-v1.44.2...hamster-v1.44.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **quality:** match resolution, source and codec as whole tokens ([95a5769](https://github.com/Gitsack/hamster/commit/95a57696133c5d8c2c3359a46baf1a1f19a902e0))
+* **quality:** stop SD files passing as 1080p ([11641d0](https://github.com/Gitsack/hamster/commit/11641d0929738c7929cbb68b61ac9b5a243c2f45))
+
 ## [1.44.2](https://github.com/Gitsack/hamster/compare/hamster-v1.44.1...hamster-v1.44.2) (2026-12-17)
 
 
