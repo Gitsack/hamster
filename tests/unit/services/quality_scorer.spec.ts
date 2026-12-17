@@ -4,7 +4,10 @@ import {
   scoreAndRankReleases,
   isUpgrade,
   isCutoffUnmet,
+  evaluateRelease,
+  permissiveContext,
 } from '../../../app/services/quality/quality_scorer.js'
+import { DEFAULT_QUALITY_REQUIREMENTS } from '../../../app/services/quality/quality_requirements.js'
 import type { QualityItem } from '../../../app/models/quality_profile.js'
 
 // Standard movie quality profile for testing
@@ -258,5 +261,34 @@ test.group('quality_scorer | isCutoffUnmet', () => {
 
   test('Web 1080p is below Bluray 1080p cutoff', ({ assert }) => {
     assert.isTrue(isCutoffUnmet('Web 1080p', 'movies', movieProfileItems, movieCutoff))
+  })
+})
+
+test.group('quality_scorer | evaluateRelease with no resolution', () => {
+  const title = 'dune.part.three.2026.english.cleaned.web.h264-rbb'
+
+  test('a profile blocking unknown quality rejects it', ({ assert }) => {
+    const evaluation = evaluateRelease(title, 1_304_164_000, 'movies', {
+      items: movieProfileItems,
+      cutoff: movieCutoff,
+      requirements: { ...DEFAULT_QUALITY_REQUIREMENTS, blockUnknownQuality: true },
+      customFormats: [],
+      upgradeAllowed: true,
+      profileName: 'Good',
+    })
+    assert.isFalse(evaluation.allowed)
+    assert.include(evaluation.rejections.join(' '), 'could not be determined')
+  })
+
+  test('a permissive context still accepts it, below a named resolution', ({ assert }) => {
+    const unknown = evaluateRelease(title, 1_304_164_000, 'movies', permissiveContext())
+    const named = evaluateRelease(
+      'Dune.Part.Three.2026.720p.WEB.h264-GRP',
+      1_304_164_000,
+      'movies',
+      permissiveContext()
+    )
+    assert.isTrue(unknown.allowed)
+    assert.isAbove(named.totalScore, unknown.totalScore)
   })
 })

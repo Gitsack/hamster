@@ -11,10 +11,14 @@ import { eventEmitter } from '#services/events/event_emitter'
 import { probeFile, checkFfmpegAvailable, type MediaAnalysis } from '#utils/ffmpeg_utils'
 import { findZeroFilledRegion, describeZeroFill } from '#utils/zero_fill'
 import { findContentMismatch } from '#utils/release_content_check'
-import { analysisToMediaInfo } from '#services/quality/file_quality_service'
+import {
+  analysisToMediaInfo,
+  findProfileResolutionShortfall,
+} from '#services/quality/file_quality_service'
 import type { VideoMediaInfo } from '#models/movie_file'
 import Download from '#models/download'
 import Movie from '#models/movie'
+import QualityProfile from '#models/quality_profile'
 import MovieFile from '#models/movie_file'
 import RootFolder from '#models/root_folder'
 import { DateTime } from 'luxon'
@@ -272,6 +276,11 @@ export class MovieImportService {
     // Held on to for the placement step below, which would otherwise probe the
     // same file a second time to decide what to do with its subtitle tracks.
     let sourceAnalysis: MediaAnalysis | null = null
+    // A file the user picked by hand is theirs to keep, whatever the profile says.
+    const profile =
+      !forceReplace && movie.qualityProfileId
+        ? await QualityProfile.find(movie.qualityProfileId)
+        : null
     const { ffprobe } = await checkFfmpegAvailable()
     if (ffprobe) {
       try {
@@ -303,6 +312,15 @@ export class MovieImportService {
         if (mismatch) {
           return { success: false, error: mismatch }
         }
+        // --- Integrity check 2b: is it good enough for the profile? ---
+        const shortfall = findProfileResolutionShortfall(
+          sourceAnalysis.videoWidth,
+          sourceAnalysis.videoHeight,
+          profile
+        )
+        if (shortfall) {
+          return { success: false, error: shortfall }
+        }
       } catch {
         return {
           success: false,
@@ -311,7 +329,7 @@ export class MovieImportService {
       }
     }
 
-    // --- Integrity check 2b: zero-filled holes ---
+    // --- Integrity check 2c: zero-filled holes ---
     // Missing Usenet articles come out as runs of zeros that ffprobe never
     // reads, so a file can pass every check above and still stop playing.
     try {

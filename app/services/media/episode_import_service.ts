@@ -10,10 +10,14 @@ import { subtitleSidecarService } from './subtitle_sidecar_service.js'
 import { eventEmitter } from '#services/events/event_emitter'
 import { probeFile, checkFfmpegAvailable, type MediaAnalysis } from '#utils/ffmpeg_utils'
 import { findZeroFilledRegion, describeZeroFill } from '#utils/zero_fill'
-import { analysisToMediaInfo } from '#services/quality/file_quality_service'
+import {
+  analysisToMediaInfo,
+  findProfileResolutionShortfall,
+} from '#services/quality/file_quality_service'
 import type { VideoMediaInfo } from '#models/movie_file'
 import Download from '#models/download'
 import TvShow from '#models/tv_show'
+import QualityProfile from '#models/quality_profile'
 import Episode from '#models/episode'
 import EpisodeFile from '#models/episode_file'
 import RootFolder from '#models/root_folder'
@@ -274,6 +278,11 @@ export class EpisodeImportService {
     // Held on to for the placement step below, which would otherwise probe the
     // same file a second time to decide what to do with its subtitle tracks.
     let sourceAnalysis: MediaAnalysis | null = null
+    // A file the user picked by hand is theirs to keep, whatever the profile says.
+    const profile =
+      !forceReplace && tvShow.qualityProfileId
+        ? await QualityProfile.find(tvShow.qualityProfileId)
+        : null
     const { ffprobe } = await checkFfmpegAvailable()
     if (ffprobe) {
       try {
@@ -290,6 +299,15 @@ export class EpisodeImportService {
             success: false,
             error: `Source file "${fileName}" has no valid duration — likely corrupt or incomplete`,
           }
+        }
+        // --- Integrity check 2a: is it good enough for the profile? ---
+        const shortfall = findProfileResolutionShortfall(
+          sourceAnalysis.videoWidth,
+          sourceAnalysis.videoHeight,
+          profile
+        )
+        if (shortfall) {
+          return { success: false, error: shortfall }
         }
       } catch {
         return {

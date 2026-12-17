@@ -453,14 +453,20 @@ test.group('quality_parser | parseQuality (integrated)', () => {
     assert.equal(result.qualityId, 8) // HDTV 720p
   })
 
-  test('infers 1080p for BluRay with no resolution', ({ assert }) => {
+  test('leaves BluRay with no resolution unknown', ({ assert }) => {
     const result = parseQuality('Movie.2024.BluRay.x264', 'movies')
-    assert.equal(result.qualityId, 2) // Bluray 1080p
+    assert.isNull(result.qualityId)
   })
 
-  test('infers 720p for HDTV with no resolution', ({ assert }) => {
+  test('leaves HDTV with no resolution unknown', ({ assert }) => {
     const result = parseQuality('Movie.2024.HDTV', 'movies')
-    assert.equal(result.qualityId, 8) // HDTV 720p
+    assert.isNull(result.qualityId)
+  })
+
+  test('does not guess 1080p for a WEB release that names no resolution', ({ assert }) => {
+    // A real grab: this held a 720x300 encode and passed as "Web 1080p"
+    const result = parseQuality('dune.part.three.2026.english.cleaned.web.h264-rbb', 'movies')
+    assert.isNull(result.qualityId)
   })
 
   test('returns null for unknown video quality', ({ assert }) => {

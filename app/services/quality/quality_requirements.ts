@@ -433,6 +433,24 @@ export interface FileQualityIssue {
 }
 
 /**
+ * The resolution class a frame belongs to, as a height. Scope films are cropped
+ * top and bottom, so a 1920x800 encode is a 1080p file even though it is only
+ * 800 lines tall: the width says what it was mastered at. Taking the larger of
+ * the real height and the 16:9 height the width implies covers both cropped
+ * (1920x800) and narrow (1440x1080) frames.
+ */
+export function effectiveHeight(width: number | null, height: number | null): number | null {
+  if (height === null || height <= 0) return null
+  if (width === null || width <= 0) return height
+  return Math.max(height, Math.round((width * 9) / 16))
+}
+
+/** "1920x800" when the width is known, else "800p". */
+export function describeFrame(width: number | null, height: number | null): string {
+  return width && height ? `${width}x${height}` : `${height}p`
+}
+
+/**
  * Judge an imported file against the profile. Unlike the title check, silence
  * here is not the file's excuse: if ffprobe could not read an attribute we skip
  * it, but everything it did read is held to the rule.
@@ -444,10 +462,11 @@ export function evaluateFileQuality(
 ): FileQualityIssue[] {
   const issues: FileQualityIssue[] = []
 
-  if (options?.minHeight && facts.height !== null && facts.height + 20 < options.minHeight) {
+  const height = effectiveHeight(facts.width, facts.height)
+  if (options?.minHeight && height !== null && height + 20 < options.minHeight) {
     issues.push({
       code: 'resolution',
-      message: `File is ${facts.height}p, profile expects at least ${options.minHeight}p`,
+      message: `File is ${describeFrame(facts.width, facts.height)}, profile expects at least ${options.minHeight}p`,
     })
   }
 

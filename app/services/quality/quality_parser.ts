@@ -557,15 +557,10 @@ function mapVideoToQualityId(parsed: ParsedVideoQuality): {
     if (match) return { id: match.id, name: match.name }
   }
 
-  // If we only have source but no resolution, default to 1080p for BluRay/WEB, 720p for HDTV
-  if (mappedSource && !resolution) {
-    const inferredResolution = mappedSource === 'HDTV' ? '720p' : '1080p'
-    const match = VIDEO_QUALITY_MAP.find(
-      (q) => q.source === mappedSource && q.resolution === inferredResolution
-    )
-    if (match) return { id: match.id, name: match.name }
-  }
-
+  // A source with no resolution stays unknown. Guessing 1080p here turned
+  // "Title.2026.WEB.h264-GRP" (a 720x300 encode) into "Web 1080p", which got it
+  // past every profile that blocks unknown quality. Profiles that allow unknown
+  // quality still accept it, ranked below every release that names a resolution.
   return { id: null, name: null }
 }
 

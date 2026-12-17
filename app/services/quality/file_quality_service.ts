@@ -14,6 +14,8 @@ import type { VideoMediaInfo } from '#models/movie_file'
 import type QualityProfile from '#models/quality_profile'
 import { checkFfmpegAvailable, probeFile, type MediaAnalysis } from '#utils/ffmpeg_utils'
 import {
+  describeFrame,
+  effectiveHeight,
   evaluateFileQuality,
   normalizeProbedAudioCodec,
   normalizeRequirements,
@@ -150,6 +152,29 @@ export function minHeightForProfile(items: QualityItem[]): number | null {
 
   if (heights.length === 0) return null
   return Math.min(...heights)
+}
+
+/**
+ * Why a downloaded file is below anything its profile accepts, or null when it
+ * is not (or there is no profile, or no resolution to judge).
+ *
+ * The release name is only a claim, and a name with no resolution in it claims
+ * nothing at all: "Title.2026.WEB.h264-GRP" can hold a 720x300 encode. This is
+ * the check on what actually arrived. The message starts with "Import rejected"
+ * so the failed download is blacklisted and the next search picks another one.
+ */
+export function findProfileResolutionShortfall(
+  width: number | null,
+  height: number | null,
+  profile: Pick<QualityProfile, 'name' | 'items'> | null
+): string | null {
+  if (!profile) return null
+  const minHeight = minHeightForProfile(profile.items ?? [])
+  const actual = effectiveHeight(width, height)
+  if (minHeight === null || actual === null) return null
+  // Same tolerance as the library check: odd encodes like 1916x1036 are fine.
+  if (actual + 20 >= minHeight) return null
+  return `Import rejected: file is below the quality profile — the video is ${describeFrame(width, height)} but profile "${profile.name}" accepts nothing below ${minHeight}p.`
 }
 
 export interface FileQualityAssessment {
