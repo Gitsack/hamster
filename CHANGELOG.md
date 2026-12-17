@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.45.0](https://github.com/Gitsack/hamster/compare/hamster-v1.44.3...hamster-v1.45.0) (2026-12-17)
+
+
+### Features
+
+* **library:** download individual songs and browse music and books by file ([6756a7e](https://github.com/Gitsack/hamster/commit/6756a7effaa91ff9cde627cb26f864e98219713e))
+
 ## [1.44.3](https://github.com/Gitsack/hamster/compare/hamster-v1.44.2...hamster-v1.44.3) (2026-12-17)
 
 
