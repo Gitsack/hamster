@@ -5,9 +5,48 @@
  * and the best-quality hit is very often a discography or collection pack: a
  * 40 GB "Artist - Discography (1990-2020) [FLAC]" beats a single album on every
  * quality measure. Grabbing it downloads the artist's whole catalogue into the
- * one album that was requested. Movies and episodes have always had a title
- * check before a grab; these are the music and book equivalents.
+ * one album that was requested. Movies are checked here too: a "title + year"
+ * query can return a different film from the same year.
  */
+
+/** Letters that Unicode decomposition does not split into a base and an accent. */
+const UNDECOMPOSED_LETTERS: Record<string, string> = {
+  ß: 'ss',
+  æ: 'ae',
+  Æ: 'AE',
+  œ: 'oe',
+  Œ: 'OE',
+  ø: 'o',
+  Ø: 'O',
+  ł: 'l',
+  Ł: 'L',
+  đ: 'd',
+  Đ: 'D',
+  ð: 'd',
+  Ð: 'D',
+  þ: 'th',
+  Þ: 'Th',
+  ı: 'i',
+}
+
+/** "Léon" → "Leon". Case and everything that is not an accent are kept. */
+export function foldAccents(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[ßæÆœŒøØłŁđĐðÐþÞı]/g, (c) => UNDECOMPOSED_LETTERS[c])
+}
+
+/**
+ * French and Italian elisions as two words: "d'Amelie" → "d Amelie", the way
+ * releases write them. English "Schindler's" and "Don't" are left alone.
+ */
+export function splitElisions(text: string): string {
+  return text.replace(
+    /\b([cdjlmnst]|qu|jusqu|lorsqu|puisqu|dell|all|nell|sull)['’](?=\p{L})/giu,
+    '$1 '
+  )
+}
 
 /**
  * Lowercase words only: accents folded, `&` spelled out, separators and
@@ -261,4 +300,48 @@ export function isSameAlbumTitle(tagAlbum: string, albumTitle: string): boolean 
   const b = normalizeReleaseText(coreTitle(albumTitle)) || normalizeReleaseText(albumTitle)
   if (!a || !b) return true
   return a === b || hasPhrase(a, b) || hasPhrase(b, a)
+}
+
+/**
+ * Spellings a movie title can have in a release name. Most groups fold accents
+ * ("Leon"), but some names have had the accented letters dropped ("Lon").
+ */
+function movieTitleForms(title: string): string[] {
+  const clean = (text: string) =>
+    text
+      .toLowerCase()
+      .replace(/[._-]/g, ' ')
+      .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  const folded = foldAccents(title)
+  const forms = [
+    clean(folded),
+    clean(splitElisions(folded)),
+    clean(splitElisions(folded).replace(/&/g, ' and ')),
+    clean(folded.replace(/&/g, ' and ')),
+    clean(title),
+  ]
+  // A title in another script cleans to nothing, which would match any release
+  return [...new Set(forms)].filter(Boolean)
+}
+
+/** What may follow a movie title: a year, a resolution or a source. */
+const AFTER_MOVIE_TITLE =
+  /^(?:\d{4}|\d{3,4}p|bluray|webrip|web dl|web(?= |$)|hdtv|dvdrip|brrip|remux|uhd)/
+
+/**
+ * Whether an indexer release is the requested movie, under any of its titles.
+ * The title must open the release name and be followed by a year or quality, so
+ * "The Matrix" does not take "The Matrix Reloaded".
+ */
+export function isMovieRelease(releaseTitle: string, movieTitles: string[]): boolean {
+  const releases = movieTitleForms(releaseTitle)
+  return movieTitles.flatMap(movieTitleForms).some((title) =>
+    releases.some((release) => {
+      if (release === title) return true
+      if (!release.startsWith(`${title} `)) return false
+      return AFTER_MOVIE_TITLE.test(release.slice(title.length + 1))
+    })
+  )
 }

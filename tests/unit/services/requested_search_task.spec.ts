@@ -1,55 +1,22 @@
 import { test } from '@japa/runner'
-import { doesTvReleaseTitleMatch, isExpectedSkip } from '#services/tasks/requested_search_task'
+import Movie from '#models/movie'
+import type { UnifiedSearchResult } from '#services/indexers/indexer_manager'
+import {
+  doesTvReleaseTitleMatch,
+  isExpectedSkip,
+  requestedSearchTask,
+} from '#services/tasks/requested_search_task'
 
 /**
  * Tests for the pure helper functions in requested_search_task.ts.
  *
- * doesTvReleaseTitleMatch is exported and tested directly. normalizeTitle and
- * doesMovieReleaseTitleMatch are module-level functions (not exported). We need to test them through the module's
- * public API or replicate their logic here for unit testing.
- *
- * Since these functions are not exported, we replicate the logic for testing.
- * If these functions are ever exported, update imports to test the actual functions.
+ * doesTvReleaseTitleMatch is exported and tested directly. normalizeTitle is
+ * not exported, so its logic is replicated here.
  */
 
 // Replicate normalizeTitle for testing
 function normalizeTitle(title: string): string {
   return title.toLowerCase().replace(/[._-]/g, ' ').replace(/\s+/g, ' ').trim()
-}
-
-// Replicate doesMovieReleaseTitleMatch for testing
-function doesMovieReleaseTitleMatch(releaseTitle: string, expectedTitle: string): boolean {
-  const normalizedRelease = normalizeTitle(releaseTitle)
-  const normalizedExpected = normalizeTitle(expectedTitle)
-
-  if (normalizedRelease.startsWith(normalizedExpected)) {
-    const afterTitle = normalizedRelease.slice(normalizedExpected.length).trim()
-    if (
-      afterTitle === '' ||
-      /^\d{4}|^\d{3,4}p|^bluray|^webrip|^web dl|^hdtv|^dvdrip|^brrip|^remux|^uhd/i.test(afterTitle)
-    ) {
-      return true
-    }
-  }
-
-  const releaseWords = normalizedRelease.split(' ')
-  const expectedWords = normalizedExpected.split(' ')
-
-  if (releaseWords.length >= expectedWords.length) {
-    const releasePrefix = releaseWords.slice(0, expectedWords.length).join(' ')
-    if (releasePrefix === normalizedExpected) {
-      const nextWord = releaseWords[expectedWords.length] || ''
-      if (
-        /^\d{4}$|^\d{3,4}p$|^bluray$|^webrip$|^web$|^hdtv$|^dvdrip$|^brrip$|^remux$|^uhd$/i.test(
-          nextWord
-        )
-      ) {
-        return true
-      }
-    }
-  }
-
-  return false
 }
 
 test.group('normalizeTitle', () => {
@@ -138,52 +105,6 @@ test.group('doesTvReleaseTitleMatch', () => {
   })
 })
 
-test.group('doesMovieReleaseTitleMatch', () => {
-  test('matches title followed by year', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('The Matrix 1999 1080p BluRay', 'The Matrix'))
-  })
-
-  test('matches title followed by resolution', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('The Matrix 1080p BluRay', 'The Matrix'))
-  })
-
-  test('matches title followed by source', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('The Matrix BluRay x264', 'The Matrix'))
-  })
-
-  test('matches exact title with nothing after', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('The Matrix', 'The Matrix'))
-  })
-
-  test('prevents "The Matrix Reloaded" matching "The Matrix"', ({ assert }) => {
-    assert.isFalse(doesMovieReleaseTitleMatch('The Matrix Reloaded 2003 1080p', 'The Matrix'))
-  })
-
-  test('matches with dots in release title', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('The.Matrix.1999.1080p.BluRay', 'The Matrix'))
-  })
-
-  test('handles case-insensitive matching', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('THE MATRIX 1999 1080p', 'The Matrix'))
-  })
-
-  test('matches title followed by WEBRip', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('The Matrix WEBRip x264', 'The Matrix'))
-  })
-
-  test('matches title followed by 720p', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('The Matrix 720p', 'The Matrix'))
-  })
-
-  test('matches title followed by REMUX', ({ assert }) => {
-    assert.isTrue(doesMovieReleaseTitleMatch('The Matrix Remux', 'The Matrix'))
-  })
-
-  test('rejects completely different title', ({ assert }) => {
-    assert.isFalse(doesMovieReleaseTitleMatch('Inception 2010 1080p', 'The Matrix'))
-  })
-})
-
 test.group('requested_search_task | isExpectedSkip', () => {
   test('treats grab guard conditions as skips, not failures', ({ assert }) => {
     // Every one of these is grab() declining a release on purpose. Counting them
@@ -210,5 +131,35 @@ test.group('requested_search_task | isExpectedSkip', () => {
   test('handles non-Error values without throwing', ({ assert }) => {
     assert.isFalse(isExpectedSkip(undefined))
     assert.isTrue(isExpectedSkip('This release has already been downloaded.'))
+  })
+})
+
+test.group('requested_search_task | selectBestReleaseForMovie', () => {
+  test('never picks a different film, however good its quality', async ({ assert }) => {
+    const release = (title: string, size: number): UnifiedSearchResult => ({
+      id: title,
+      title,
+      indexer: 'Test',
+      indexerId: '1',
+      size,
+      publishDate: '2026-01-01',
+      downloadUrl: `http://example.test/${title}`,
+      protocol: 'usenet',
+      source: 'direct',
+    })
+    const movie = new Movie()
+    movie.title = 'Léon: The Professional'
+    movie.originalTitle = 'Léon'
+    movie.qualityProfileId = null
+
+    const wrong = release('The.Next.Karate.Kid.1994.1080p.BluRay.REMUX.AVC-EPSiLON', 24_780_378_000)
+    const right = release('Leon.1994.720p.BluRay.x264-GRP', 6_000_000_000)
+
+    const both = await requestedSearchTask.selectBestReleaseForMovie(movie, [wrong, right])
+    assert.equal(both.release?.title, right.title)
+
+    const onlyWrong = await requestedSearchTask.selectBestReleaseForMovie(movie, [wrong])
+    assert.isNull(onlyWrong.release)
+    assert.isNotNull(onlyWrong.reason)
   })
 })

@@ -1,5 +1,11 @@
 import { test } from '@japa/runner'
-import { isAlbumRelease, isBookRelease, isPackRelease } from '#utils/release_match'
+import {
+  isAlbumRelease,
+  isBookRelease,
+  isPackRelease,
+  isMovieRelease,
+  foldAccents,
+} from '#utils/release_match'
 
 test.group('release_match / albums', () => {
   test('accepts ordinary releases of the album', ({ assert }) => {
@@ -90,5 +96,97 @@ test.group('release_match / books', () => {
         title
       )
     }
+  })
+})
+
+test.group('release_match | isMovieRelease', () => {
+  test('matches title followed by year', ({ assert }) => {
+    assert.isTrue(isMovieRelease('The Matrix 1999 1080p BluRay', ['The Matrix']))
+  })
+
+  test('matches title followed by resolution', ({ assert }) => {
+    assert.isTrue(isMovieRelease('The Matrix 1080p BluRay', ['The Matrix']))
+  })
+
+  test('matches title followed by source', ({ assert }) => {
+    assert.isTrue(isMovieRelease('The Matrix BluRay x264', ['The Matrix']))
+  })
+
+  test('matches exact title with nothing after', ({ assert }) => {
+    assert.isTrue(isMovieRelease('The Matrix', ['The Matrix']))
+  })
+
+  test('prevents "The Matrix Reloaded" matching "The Matrix"', ({ assert }) => {
+    assert.isFalse(isMovieRelease('The Matrix Reloaded 2003 1080p', ['The Matrix']))
+  })
+
+  test('matches with dots in release title', ({ assert }) => {
+    assert.isTrue(isMovieRelease('The.Matrix.1999.1080p.BluRay', ['The Matrix']))
+  })
+
+  test('handles case-insensitive matching', ({ assert }) => {
+    assert.isTrue(isMovieRelease('THE MATRIX 1999 1080p', ['The Matrix']))
+  })
+
+  test('matches title followed by WEBRip', ({ assert }) => {
+    assert.isTrue(isMovieRelease('The Matrix WEBRip x264', ['The Matrix']))
+  })
+
+  test('matches title followed by 720p', ({ assert }) => {
+    assert.isTrue(isMovieRelease('The Matrix 720p', ['The Matrix']))
+  })
+
+  test('matches title followed by REMUX', ({ assert }) => {
+    assert.isTrue(isMovieRelease('The Matrix Remux', ['The Matrix']))
+  })
+
+  test('rejects completely different title', ({ assert }) => {
+    assert.isFalse(isMovieRelease('Inception 2010 1080p', ['The Matrix']))
+  })
+
+  test('matches folded, accented and dropped-letter spellings', ({ assert }) => {
+    const titles = ['Léon: The Professional', 'Léon']
+    assert.isTrue(isMovieRelease('Leon.The.Professional.1994.1080p.BluRay.x264-GRP', titles))
+    assert.isTrue(isMovieRelease('Leon.1994.2160p.UHD.BluRay-GRP', titles))
+    assert.isTrue(isMovieRelease('Léon.1994.1080p.BluRay-GRP', titles))
+    assert.isTrue(isMovieRelease('Lon.1994.DC.1080p.BluRay.DTS.x264-CtrlHD', titles))
+  })
+
+  test('rejects another film from the same year', ({ assert }) => {
+    assert.isFalse(
+      isMovieRelease('The.Next.Karate.Kid.1994.1080p.BluRay.REMUX.AVC-EPSiLON', [
+        'Léon: The Professional',
+        'Léon',
+      ])
+    )
+  })
+
+  test('matches an ampersand spelled out or left out', ({ assert }) => {
+    assert.isTrue(isMovieRelease('Fast.and.Furious.2009.1080p', ['Fast & Furious']))
+    assert.isTrue(isMovieRelease('Fast.Furious.2009.1080p', ['Fast & Furious']))
+  })
+
+  test('matches French titles as releases spell them', ({ assert }) => {
+    const cases: [string, string][] = [
+      ['Le.Fabuleux.Destin.d.Amelie.Poulain.2001.1080p', "Le Fabuleux Destin d'Amélie Poulain"],
+      ['Le.Fabuleux.Destin.dAmelie.Poulain.2001.1080p', 'Le Fabuleux Destin d’Amélie Poulain'],
+      ['La.Grande.Seduction.2003.1080p', 'La Grande Séduction'],
+      ['Ca.Commence.Aujourdhui.1999.1080p', "Ça commence aujourd'hui"],
+      ['Sacre.Coeur.2025.1080p', 'Sacré-Cœur'],
+      ['A.bout.de.souffle.1960.1080p', 'À bout de souffle'],
+      ['Schindlers.List.1993.1080p', "Schindler's List"],
+    ]
+    for (const [release, title] of cases) assert.isTrue(isMovieRelease(release, [title]), title)
+  })
+
+  test('a title in another script matches nothing', ({ assert }) => {
+    assert.isFalse(isMovieRelease('1917.2019.1080p.BluRay', ['千と千尋の神隠し']))
+  })
+})
+
+test.group('release_match | foldAccents', () => {
+  test('keeps the base letter', ({ assert }) => {
+    assert.equal(foldAccents('Léon Amélie Smørrebrød Straße'), 'Leon Amelie Smorrebrod Strasse')
+    assert.equal(foldAccents('àâäçèéêëîïôöùûüÿñœæ'), 'aaaceeeeiioouuuynoeae')
   })
 })

@@ -15,7 +15,7 @@ import {
 } from '#services/quality/quality_scorer'
 import type { MediaType } from '#services/quality/quality_parser'
 import { DateTime } from 'luxon'
-import { isAlbumRelease, isBookRelease } from '#utils/release_match'
+import { isAlbumRelease, isBookRelease, isMovieRelease } from '#utils/release_match'
 
 /**
  * Guard conditions grab() raises to decline a release.
@@ -114,49 +114,6 @@ export function doesTvReleaseTitleMatch(
 }
 
 /**
- * Check if a release title matches the expected movie title.
- * For movies, after the title typically comes the year or quality info.
- */
-function doesMovieReleaseTitleMatch(releaseTitle: string, expectedTitle: string): boolean {
-  const normalizedRelease = normalizeTitle(releaseTitle)
-  const normalizedExpected = normalizeTitle(expectedTitle)
-
-  // Check if release starts with the expected title
-  if (normalizedRelease.startsWith(normalizedExpected)) {
-    // Verify the character after the title is a space, year, or quality indicator
-    const afterTitle = normalizedRelease.slice(normalizedExpected.length).trim()
-    // Should start with year (4 digits), quality (720p, 1080p, etc), or be empty/end
-    if (
-      afterTitle === '' ||
-      /^\d{4}|^\d{3,4}p|^bluray|^webrip|^web dl|^hdtv|^dvdrip|^brrip|^remux|^uhd/i.test(afterTitle)
-    ) {
-      return true
-    }
-  }
-
-  // Also check exact word match for titles
-  const releaseWords = normalizedRelease.split(' ')
-  const expectedWords = normalizedExpected.split(' ')
-
-  if (releaseWords.length >= expectedWords.length) {
-    const releasePrefix = releaseWords.slice(0, expectedWords.length).join(' ')
-    if (releasePrefix === normalizedExpected) {
-      const nextWord = releaseWords[expectedWords.length] || ''
-      // Next word should be year or quality, not another word from a different title
-      if (
-        /^\d{4}$|^\d{3,4}p$|^bluray$|^webrip$|^web$|^hdtv$|^dvdrip$|^brrip$|^remux$|^uhd$/i.test(
-          nextWord
-        )
-      ) {
-        return true
-      }
-    }
-  }
-
-  return false
-}
-
-/**
  * Filter TV show search results to only include those matching the expected title(s).
  * For daily shows, also accepts results that match the air date (since ID-based search
  * already confirmed the show identity, and indexers may use a different title).
@@ -188,17 +145,14 @@ function filterTvResultsByTitle(
   })
 }
 
-/**
- * Filter movie search results to only include those matching the expected title(s)
- */
-function filterMovieResultsByTitle(
-  results: UnifiedSearchResult[],
-  expectedTitles: string | string[]
-): UnifiedSearchResult[] {
-  const titles = Array.isArray(expectedTitles) ? expectedTitles : [expectedTitles]
-  return results.filter((result) =>
-    titles.some((title) => doesMovieReleaseTitleMatch(result.title, title))
-  )
+/** Titles a movie's releases may be named after. */
+function movieTitles(movie: Movie): string[] {
+  return movie.originalTitle ? [movie.title, movie.originalTitle] : [movie.title]
+}
+
+/** Keep only releases that are this movie */
+function filterMovieResults(results: UnifiedSearchResult[], movie: Movie): UnifiedSearchResult[] {
+  return results.filter((r) => isMovieRelease(r.title, movieTitles(movie)))
 }
 
 /**
@@ -216,7 +170,8 @@ function filterBookResults(results: UnifiedSearchResult[], book: Book): UnifiedS
 }
 
 /** Why nothing was grabbed when the title filter emptied the list. */
-function noMatchingReleaseReason(total: number, kind: 'album' | 'book'): string {
+function noMatchingReleaseReason(total: number, kind: 'album' | 'book' | 'movie'): string {
+  if (kind === 'movie') return `${total} results found, but none were for this movie`
   return `${total} results found, but none were this ${kind} alone (discographies, collections and other titles are skipped)`
 }
 
@@ -631,8 +586,7 @@ class RequestedSearchTask {
         })
 
         // Filter results to only include those that actually match the movie title
-        const allMovieTitles = [movie.title, ...movieAlternateTitles]
-        const matchingResults = filterMovieResultsByTitle(searchResults, allMovieTitles)
+        const matchingResults = filterMovieResults(searchResults, movie)
 
         // Filter out blacklisted releases
         const availableResults = await blacklistService.filterBlacklisted(matchingResults)
@@ -1194,8 +1148,7 @@ class RequestedSearchTask {
       })
 
       // Filter results to only include those that actually match the movie title
-      const allMovieTitles = [movie.title, ...movieAlternateTitles]
-      const matchingResults = filterMovieResultsByTitle(searchResults, allMovieTitles)
+      const matchingResults = filterMovieResults(searchResults, movie)
 
       // Filter out blacklisted releases
       const availableResults = await blacklistService.filterBlacklisted(matchingResults)
@@ -1677,15 +1630,24 @@ class RequestedSearchTask {
   }
 
   /**
-   * Select the best release for a movie using its quality profile and size limits.
+   * Select the best release for a movie: this movie only, ranked by its quality
+   * profile and size limits.
    * Used by the movies controller for manual downloads.
    */
   async selectBestReleaseForMovie(
     movie: Movie,
     results: UnifiedSearchResult[]
   ): Promise<ReleaseSelection> {
+    const matching = filterMovieResults(results, movie)
+    if (results.length > 0 && matching.length === 0) {
+      return {
+        release: null,
+        reason: noMatchingReleaseReason(results.length, 'movie'),
+        rejected: results.length,
+      }
+    }
     const profile = await loadQualityProfile(movie.qualityProfileId)
-    return selectRelease(results, 'movies', profile)
+    return selectRelease(matching, 'movies', profile)
   }
 
   /**

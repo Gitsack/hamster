@@ -1,3 +1,4 @@
+import { foldAccents, splitElisions } from '#utils/release_match'
 import Indexer from '#models/indexer'
 import ProwlarrConfig from '#models/prowlarr_config'
 import {
@@ -13,7 +14,7 @@ import { prowlarrService, type ProwlarrSearchResult } from './prowlarr_service.j
  * that can interfere with indexer text search (e.g. apostrophes, asterisks).
  */
 function sanitizeSearchQuery(title: string): string {
-  return title
+  return splitElisions(foldAccents(title))
     .replace(/[^a-zA-Z0-9\s-]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
