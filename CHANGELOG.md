@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.45.1](https://github.com/Gitsack/hamster/compare/hamster-v1.45.0...hamster-v1.45.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **settings:** initialize form drafts before the first edit ([55716a0](https://github.com/Gitsack/hamster/commit/55716a0f2180a725a4866b58aed16883ee273e64))
+
 ## [1.45.0](https://github.com/Gitsack/hamster/compare/hamster-v1.44.3...hamster-v1.45.0) (2026-12-17)
 
 
