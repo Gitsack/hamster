@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.45.2](https://github.com/Gitsack/hamster/compare/hamster-v1.45.1...hamster-v1.45.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **library:** show the measured video resolution once per file ([c224e58](https://github.com/Gitsack/hamster/commit/c224e5891f8a440eb3edfb54b1b4095e966177cd))
+
 ## [1.45.1](https://github.com/Gitsack/hamster/compare/hamster-v1.45.0...hamster-v1.45.1) (2026-12-17)
 
 
