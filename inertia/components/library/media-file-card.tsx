@@ -4,32 +4,6 @@ import { MediaSpecs, type MediaSpec } from '@/components/library/media-specs'
 import { cn } from '@/lib/utils'
 
 /**
- * Flatten the facts we hold about a file into one short, non-repeating list.
- *
- * The pieces arrive already overlapping: the quality name carries the resolution
- * ("Bluray-1080p") and so does the probed summary ("1080p · h264 · EAC3 5.1"), so
- * printing both spends a phone-width line saying 1080p twice. Split the joined
- * strings apart, then drop anything an earlier fact already contains.
- */
-export function fileFacts(parts: (string | null | undefined)[]): string[] {
-  const flat = parts
-    .filter((part): part is string => Boolean(part))
-    .flatMap((part) => part.split(/[·•]/))
-    .map((part) => part.trim())
-    .filter(Boolean)
-
-  return flat.filter(
-    (part, index) =>
-      !flat.some(
-        (earlier, earlierIndex) =>
-          earlierIndex < index &&
-          part.length >= 3 &&
-          earlier.toLowerCase().includes(part.toLowerCase())
-      )
-  )
-}
-
-/**
  * The facts line for rows too dense to carry labels — an episode inside a season
  * accordion. It wraps rather than overflows, because phones exist.
  */

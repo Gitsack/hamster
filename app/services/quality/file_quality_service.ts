@@ -231,54 +231,56 @@ export function assessFile(
   }
 }
 
-/**
- * A file's actual audio and video, split the way a detail page wants to label it:
- * "1080p h264" under Video, "TrueHD 5.1" under Audio. The joined summary below is
- * the same facts run together, for rows too dense to carry labels.
- */
+/** The movie card and compact episode rows share one resolution and source. */
 export interface MediaInfoParts {
+  source: string | null
   video: string | null
   audio: string | null
-  /** "German, English" — spelled out, because this band has room for labels. */
   languages: string | null
+  summary: string | null
 }
 
-export function describeMediaInfoParts(info: VideoMediaInfo | null): MediaInfoParts {
-  if (!info) return { video: null, audio: null, languages: null }
-  const { resolution, codec, audio, languages } = mediaInfoFacts(info)
-  return {
-    video: join([resolution, codec], ' '),
-    audio,
-    languages: languages.length > 0 ? languages.map(languageName).join(', ') : null,
-  }
-}
+export function describeMediaInfoParts(
+  mediaInfo: VideoMediaInfo | null,
+  quality: string | null = null
+): MediaInfoParts {
+  const info = mediaInfo ?? {}
+  // Stored quality can be "2160p BluRay", "WEB-DL-1080p", or just "720p".
+  // Keep the source, but only use the filename's resolution as a last resort.
+  const label = quality?.trim().replace(/_/g, ' ') ?? ''
+  const resolutionToken = /\b(?:\d{3,4}[pi]|4k|uhd|fullhd|sd)\b/gi
+  const claimed = label.match(resolutionToken)?.[0]
+  const source = label.replace(resolutionToken, '').replace(/^[\s.-]+|[\s.-]+$/g, '')
+  const resolution = info.height
+    ? info.width
+      ? `${info.width} × ${info.height}`
+      : `${info.height}p`
+    : info.resolution || (claimed ? `${claimed} (filename)` : null)
 
-/**
- * Short human summary of a file's actual audio/video, for list rows and the
- * replace dialog: "1080p · x265 · TrueHD 5.1".
- */
-export function describeMediaInfo(info: VideoMediaInfo | null): string | null {
-  if (!info) return null
-  const { resolution, codec, audio, languages } = mediaInfoFacts(info)
-  // Codes rather than names here: an episode row inside a season accordion has
-  // room for "DE/EN" and none at all for "German, English".
-  const languageTag = languages.length > 0 ? languages.map((c) => c.toUpperCase()).join('/') : null
-  return join([resolution, codec, audio, languageTag], ' · ')
-}
-
-function mediaInfoFacts(info: VideoMediaInfo) {
   const audioCodec =
     normalizeProbedAudioCodec(info.audioCodec, info.audioProfile) ?? info.audioCodec
   const channels = info.audioChannels
   const channelLabel =
     channels === 6 ? '5.1' : channels === 8 ? '7.1' : channels === 2 ? '2.0' : null
+  const audio = join([audioCodec, channelLabel], ' ')
+  const languages = info.audioLanguages ?? distinctLanguages(info.audioTracks)
+  const languageTag = languages.map((code) => code.toUpperCase()).join('/')
+  const sourceLabel = source && source.toLowerCase() !== 'unknown' ? source : null
 
   return {
-    resolution: info.height ? `${info.height}p` : (info.resolution ?? null),
-    codec: info.codec ?? null,
-    audio: join([audioCodec, channelLabel], ' '),
-    languages: info.audioLanguages ?? distinctLanguages(info.audioTracks),
+    source: sourceLabel,
+    video: join([resolution, info.codec], ' '),
+    audio,
+    languages: languages.length > 0 ? languages.map(languageName).join(', ') : null,
+    summary: join([resolution, sourceLabel, info.codec, audio, languageTag], ' · '),
   }
+}
+
+export function describeMediaInfo(
+  info: VideoMediaInfo | null,
+  quality: string | null = null
+): string | null {
+  return describeMediaInfoParts(info, quality).summary
 }
 
 function join(parts: (string | null | undefined)[], separator: string): string | null {

@@ -50,7 +50,7 @@ import {
   type MediaItemStatus,
 } from '@/components/library/media-status-badge'
 import { MediaSpecs, MediaSpecLink } from '@/components/library/media-specs'
-import { FileFacts, fileFacts } from '@/components/library/media-file-card'
+import { FileFacts } from '@/components/library/media-file-card'
 import { MediaHero } from '@/components/media-hero'
 import { SimilarLane } from '@/components/library/similar-lane'
 import { CastLane, type CastMember } from '@/components/library/cast-lane'
@@ -95,8 +95,6 @@ interface EpisodeFile {
   id: number
   path: string
   size: number
-  quality: string | null
-  /** Built from ffprobe, not from the release name. */
   summary: string | null
   downloadUrl: string
 }
@@ -1223,11 +1221,8 @@ export default function TvShowDetail() {
                                   const { status, progress } = getEpisodeStatus(episode)
                                   const file = status === 'downloaded' ? episode.episodeFile : null
                                   const code = `S${season.seasonNumber.toString().padStart(2, '0')}E${episode.episodeNumber.toString().padStart(2, '0')}`
-                                  // Quality leads, size sits beside it, and the stream details get their own
-                                  // line — one run-on string made the operator count dots to find the codec.
-                                  const [fileQuality, ...fileDetails] = file
-                                    ? fileFacts([file.quality, file.summary])
-                                    : []
+                                  const [fileQuality, ...fileDetails] =
+                                    file?.summary?.split(' · ') ?? []
                                   const shortfall =
                                     file &&
                                     episode.qualityAssessment &&
@@ -1362,9 +1357,7 @@ export default function TvShowDetail() {
                                                       id: episode.id,
                                                       seasonNumber: season.seasonNumber,
                                                       subject: `${code} — ${episode.title}`,
-                                                      currentSummary: [file.quality, file.summary]
-                                                        .filter(Boolean)
-                                                        .join(' · '),
+                                                      currentSummary: file.summary,
                                                     })
                                                   }
                                                 >

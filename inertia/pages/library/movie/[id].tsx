@@ -72,10 +72,8 @@ interface MovieFile {
   id: number
   path: string
   size: number
-  quality: string | null
-  /** "1080p · h264 · EAC3 5.1", built from ffprobe rather than the file name. */
+  source: string | null
   summary: string | null
-  /** The same probe, split for the spec band: "1080p h264" and "EAC3 5.1". */
   video: string | null
   audio: string | null
   /** "German, English" — every language across the file's audio tracks. */
@@ -675,7 +673,7 @@ export default function MovieDetail() {
           <MediaFileCard
             path={movie.movieFile.path}
             specs={[
-              { label: 'Quality', value: movie.movieFile.quality },
+              { label: 'Source', value: movie.movieFile.source },
               ...(movie.movieFile.versionLabel
                 ? [
                     {
@@ -828,11 +826,7 @@ export default function MovieDetail() {
         open={replaceDialogOpen}
         onOpenChange={setReplaceDialogOpen}
         subject={movie.title}
-        currentSummary={
-          movie.movieFile
-            ? [movie.movieFile.quality, movie.movieFile.summary].filter(Boolean).join(' · ')
-            : null
-        }
+        currentSummary={movie.movieFile?.summary}
         loading={replacing}
         onConfirm={replaceFile}
       />

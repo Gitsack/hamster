@@ -1,28 +1,18 @@
 import { render, screen } from '@testing-library/react'
-import { fileFacts, MediaFileCard } from './media-file-card'
+import { FileFacts, MediaFileCard } from './media-file-card'
 
-describe('fileFacts', () => {
-  it('splits joined summaries into separate facts', () => {
-    expect(fileFacts(['Bluray-720p', '8.4 GB', '720p · h264 · EAC3 5.1'])).toEqual([
-      'Bluray-720p',
-      '8.4 GB',
-      'h264',
-      'EAC3 5.1',
-    ])
-  })
-
-  it('drops a fact an earlier one already spells out', () => {
-    expect(fileFacts(['WEBDL-1080p', '1080p · x265'])).toEqual(['WEBDL-1080p', 'x265'])
-  })
-
-  it('ignores missing pieces', () => {
-    expect(fileFacts([null, '3.1 GB', undefined])).toEqual(['3.1 GB'])
+describe('FileFacts', () => {
+  it('renders the episode details supplied by the file summary', () => {
+    render(<FileFacts facts={['WEB-DL', 'h264', 'EAC3 5.1']} />)
+    expect(screen.getByText('WEB-DL')).toBeInTheDocument()
+    expect(screen.getByText('h264')).toBeInTheDocument()
+    expect(screen.getByText('EAC3 5.1')).toBeInTheDocument()
   })
 })
 
 describe('MediaFileCard', () => {
   const specs = [
-    { label: 'Quality', value: 'Bluray-1080p' },
+    { label: 'Video', value: '1920 × 820 h264' },
     { label: 'Size', value: '1.2 GB', mono: true },
     { label: 'Audio', value: null },
   ]
@@ -38,8 +28,8 @@ describe('MediaFileCard', () => {
   it('labels the measurements and skips the ones the probe did not answer', () => {
     render(<MediaFileCard path="/media/movies/Arrival.mkv" specs={specs} />)
 
-    expect(screen.getByText('Quality')).toBeInTheDocument()
-    expect(screen.getByText('Bluray-1080p')).toBeInTheDocument()
+    expect(screen.getByText('Video')).toBeInTheDocument()
+    expect(screen.getByText('1920 × 820 h264')).toBeInTheDocument()
     expect(screen.queryByText('Audio')).not.toBeInTheDocument()
   })
 })

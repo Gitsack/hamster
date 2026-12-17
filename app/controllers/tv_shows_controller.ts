@@ -601,7 +601,7 @@ export default class TvShowsController {
               size: e.episodeFile.sizeBytes,
               quality: e.episodeFile.quality,
               mediaInfo: e.episodeFile.mediaInfo,
-              summary: describeMediaInfo(e.episodeFile.mediaInfo),
+              summary: describeMediaInfo(e.episodeFile.mediaInfo, e.episodeFile.quality),
               downloadUrl: `/api/v1/files/episodes/${e.episodeFile.id}/download`,
             }
           : null,

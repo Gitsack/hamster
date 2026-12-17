@@ -58,9 +58,9 @@ export const Movie: Story = {
   args: {
     path: '/media/movies/Blade Runner 2049 (2017)/Blade Runner 2049 (2017) Bluray-1080p Proper.mkv',
     specs: [
-      { label: 'Quality', value: 'Bluray-1080p' },
+      { label: 'Source', value: 'BluRay' },
       { label: 'Size', value: '8.42 GB', mono: true },
-      { label: 'Video', value: '1080p h264', mono: true },
+      { label: 'Video', value: '1920 × 804 h264', mono: true },
       { label: 'Audio', value: 'EAC3 5.1', mono: true },
     ],
     actions: movieActions,
@@ -107,9 +107,9 @@ export const BelowQualityProfile: Story = {
   args: {
     ...Movie.args,
     specs: [
-      { label: 'Quality', value: 'WEBDL-720p' },
+      { label: 'Source', value: 'WEBDL' },
       { label: 'Size', value: '1.20 GB', mono: true },
-      { label: 'Video', value: '720p h264', mono: true },
+      { label: 'Video', value: '1280 × 536 h264', mono: true },
       { label: 'Audio', value: 'AAC 2.0', mono: true },
     ],
     children: (

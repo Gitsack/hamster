@@ -1,7 +1,47 @@
 import { test } from '@japa/runner'
 import type QualityProfile from '#models/quality_profile'
-import { assessFile, findProfileResolutionShortfall } from '#services/quality/file_quality_service'
+import {
+  assessFile,
+  describeMediaInfo,
+  describeMediaInfoParts,
+  findProfileResolutionShortfall,
+} from '#services/quality/file_quality_service'
 import { blacklistService } from '#services/blacklist/blacklist_service'
+
+test.group('file_quality_service | video display', () => {
+  test('uses the exact frame once even when both stored labels disagree', ({ assert }) => {
+    const info = {
+      width: 1920,
+      height: 820,
+      resolution: '1080p',
+      codec: 'h264',
+      audioCodec: 'aac',
+      audioChannels: 2,
+    }
+    const parts = describeMediaInfoParts(info, '2160p BluRay')
+    assert.equal(parts.video, '1920 × 820 h264')
+    assert.equal(parts.source, 'BluRay')
+    assert.equal(parts.summary, '1920 × 820 · BluRay · h264 · AAC 2.0')
+    assert.equal(describeMediaInfo(info, 'WEB-DL-1080p'), '1920 × 820 · WEB-DL · h264 · AAC 2.0')
+  })
+
+  test('omits a bare quality label when dimensions are known', ({ assert }) => {
+    const info = { width: 3840, height: 2160 }
+    for (const quality of ['2160p', '4K', 'UHD', 'Unknown', null]) {
+      assert.equal(describeMediaInfo(info, quality), '3840 × 2160')
+    }
+  })
+
+  test('prefers partial probe data to the filename and identifies unverified values', ({
+    assert,
+  }) => {
+    assert.equal(describeMediaInfo({ height: 820 }, '2160p'), '820p')
+    assert.equal(describeMediaInfo({ resolution: '720p' }, '1080p'), '720p')
+    assert.equal(describeMediaInfo(null, 'WEB-DL-1080p'), '1080p (filename) · WEB-DL')
+    assert.equal(describeMediaInfo({ codec: 'hevc' }, '720p'), '720p (filename) · hevc')
+    assert.isNull(describeMediaInfo(null, 'Unknown'))
+  })
+})
 
 test.group('file_quality_service | assessFile original language', () => {
   const profile = {

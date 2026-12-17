@@ -5,7 +5,6 @@ import { mediaVersionService } from '#services/media/media_version_service'
 import QualityProfile from '#models/quality_profile'
 import {
   assessFile,
-  describeMediaInfo,
   describeMediaInfoParts,
   ensureMediaInfo,
 } from '#services/quality/file_quality_service'
@@ -395,8 +394,7 @@ export default class MoviesController {
             size: movie.movieFile.sizeBytes,
             quality: movie.movieFile.quality,
             mediaInfo: movie.movieFile.mediaInfo,
-            summary: describeMediaInfo(movie.movieFile.mediaInfo),
-            ...describeMediaInfoParts(movie.movieFile.mediaInfo),
+            ...describeMediaInfoParts(movie.movieFile.mediaInfo, movie.movieFile.quality),
             downloadUrl: `/api/v1/files/movies/${movie.movieFile.id}/download`,
             versionLabel: movie.movieFile.versionLabel,
           }
