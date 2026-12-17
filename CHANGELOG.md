@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.44.2](https://github.com/Gitsack/hamster/compare/hamster-v1.44.1...hamster-v1.44.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **search:** apply the original-language rule to the movie download button ([c9d3867](https://github.com/Gitsack/hamster/commit/c9d3867f29f31c340110757d8e8a4a3e74d78ce5))
+* **search:** check release years and give RSS sync the search's checks ([07f563a](https://github.com/Gitsack/hamster/commit/07f563a7f61274973556216b282b783d89dce1b0))
+* **search:** stop the movie download button grabbing other films ([eac2627](https://github.com/Gitsack/hamster/commit/eac26274e87d81bcc01ccdf9fcfc544f93360bee))
+
 ## [1.44.1](https://github.com/Gitsack/hamster/compare/hamster-v1.44.0...hamster-v1.44.1) (2026-12-12)
 
 
