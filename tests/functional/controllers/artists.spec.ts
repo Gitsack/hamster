@@ -64,6 +64,7 @@ test.group('ArtistsController', (group) => {
 
     const artist = result.find((a: any) => a.id === artist1.id) as Record<string, unknown>
     assert.isNotNull(artist)
+    assert.equal(Date.parse(String(artist.addedAt)), artist1.createdAt.toMillis())
     assert.equal(artist.name, 'Artists Test Alpha')
     assert.equal(artist.musicbrainzId, '00000000-0000-0000-0000-000000000001')
     assert.equal(artist.status, 'continuing')

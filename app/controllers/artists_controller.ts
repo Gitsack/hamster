@@ -79,6 +79,7 @@ export default class ArtistsController {
             artist.albums[0]?.imageUrl ||
             (artist.albums[0] ? `/api/v1/playback/artwork/${artist.albums[0].id}` : null),
           monitored: artist.monitored,
+          addedAt: artist.addedAt?.toISO() ?? artist.createdAt.toISO(),
           ownedAlbumCount,
           requestedAlbumCount,
           albumCount: ownedAlbumCount + requestedAlbumCount,

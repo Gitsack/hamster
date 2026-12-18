@@ -1,3 +1,5 @@
+import { sortLibrary, timestamp } from '@/lib/library_sort'
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   LibraryFiles,
   SaveFile,
@@ -16,6 +18,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -47,10 +51,9 @@ import {
   Download01Icon,
   Clock01Icon,
   FolderSearchIcon,
-  Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { Spinner } from '@/components/ui/spinner'
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { toast } from 'sonner'
 import { useOperationTrackerContext } from '@/hooks/use_operation_tracker'
 import {
@@ -61,6 +64,7 @@ import {
 import { MediaListRow } from '@/components/library/media-list-row'
 
 interface Artist {
+  addedAt: string | null
   id: number
   name: string
   sortName: string
@@ -77,6 +81,9 @@ interface Artist {
 }
 
 interface Movie {
+  addedAt: string | null
+  genres: string[]
+  fileAddedAt: string | null
   id: number
   tmdbId: string | null
   title: string
@@ -91,6 +98,9 @@ interface Movie {
 }
 
 interface TvShow {
+  addedAt: string | null
+  genres: string[]
+  rating: number | null
   id: number
   tmdbId: string | null
   title: string
@@ -131,7 +141,6 @@ interface QueueItem {
 }
 
 type ViewMode = 'grid' | 'list'
-type SortBy = 'name' | 'recent' | 'count' | 'year'
 type MediaType = 'music' | 'movies' | 'tv' | 'books' | 'missing'
 type StatusFilter = 'all' | 'downloaded' | 'requested' | 'missing'
 
@@ -143,6 +152,8 @@ interface MissingItem {
   imageUrl?: string | null
   airDate?: string | null
 }
+
+const addedDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'short' })
 
 const MEDIA_TYPE_ORDER: MediaType[] = ['movies', 'tv', 'music', 'books', 'missing']
 
@@ -227,7 +238,8 @@ export default function Library() {
   const [viewMode, setViewMode] = useState<ViewMode>('grid')
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
-  const [sortBy, setSortBy] = useState<SortBy>('name')
+  const [sortBy, setSortBy] = useState('')
+  const [genre, setGenre] = useState('')
   // Read initial tab from URL (validate against known types to prevent crashes)
   const initialTab = (() => {
     if (typeof window === 'undefined') return 'movies' as MediaType
@@ -249,13 +261,14 @@ export default function Library() {
     setFileViews((prev) => ({ ...prev, [tab]: showFiles }))
     localStorage.setItem('library.' + tab, showFiles ? 'files' : 'titles')
     setStatusFilter('all')
-    setSortBy('name')
+    setSortBy('')
   }
 
   // Sync active tab to URL and reset filters
   const setActiveTab = useCallback((tab: MediaType) => {
     setActiveTabState(tab)
-    setSortBy('name')
+    setGenre('')
+    setSortBy('')
     setSearchQuery('')
     setStatusFilter('all')
     const url = new URL(window.location.href)
@@ -827,126 +840,168 @@ export default function Library() {
     )
   }
 
-  // Status filter helper
-  const matchesStatusFilter = (item: { requested?: boolean; hasFile?: boolean }) => {
-    if (statusFilter === 'all') return true
-    const { status: itemStatus } = getMediaItemStatus(item, null)
-    switch (statusFilter) {
-      case 'downloaded':
-        return itemStatus === 'downloaded'
-      case 'requested':
-        return (
-          itemStatus === 'requested' || itemStatus === 'downloading' || itemStatus === 'importing'
-        )
-      case 'missing':
-        return itemStatus === 'none'
-      default:
-        return true
+  const query = searchQuery.trim().toLowerCase()
+  const genres = useMemo(() => {
+    const titles = activeTab === 'movies' ? movies : activeTab === 'tv' ? tvShows : []
+    return [...new Set(titles.flatMap((title) => title.genres ?? []))].filter(Boolean).sort()
+  }, [activeTab, movies, tvShows])
+
+  const library = useMemo(() => {
+    const matchesStatusFilter = (item: { requested?: boolean; hasFile?: boolean }) => {
+      if (statusFilter === 'all') return true
+      const { status } = getMediaItemStatus(item, null)
+      return statusFilter === 'missing' ? status === 'none' : status === statusFilter
     }
-  }
-
-  // Filter and sort functions for each media type
-  const getFilteredArtists = () => {
-    return artists
-      .filter((artist) => artist.name.toLowerCase().includes(searchQuery.toLowerCase()))
-      .sort((a, b) => {
-        switch (sortBy) {
-          case 'recent':
-            return b.id - a.id
-          case 'count':
-            return Number(b.albumCount) - Number(a.albumCount)
-          default:
-            return (a.sortName || a.name).localeCompare(b.sortName || b.name)
-        }
-      })
-  }
-
-  const getFilteredMovies = () => {
-    return movies
-      .filter((movie) => movie.title.toLowerCase().includes(searchQuery.toLowerCase()))
-      .filter(matchesStatusFilter)
-      .sort((a, b) => {
-        switch (sortBy) {
-          case 'recent':
-            return b.id - a.id
-          case 'year':
-            return (b.year || 0) - (a.year || 0)
-          default:
-            return a.title.localeCompare(b.title)
-        }
-      })
-  }
-
-  const getFilteredTvShows = () => {
-    return tvShows
-      .filter((show) => show.title.toLowerCase().includes(searchQuery.toLowerCase()))
-      .filter(matchesStatusFilter)
-      .sort((a, b) => {
-        switch (sortBy) {
-          case 'recent':
-            return b.id - a.id
-          case 'year':
-            return (b.year || 0) - (a.year || 0)
-          case 'count':
-            return b.episodeCount - a.episodeCount
-          default:
-            return a.title.localeCompare(b.title)
-        }
-      })
-  }
-
-  const getFilteredSongs = () =>
-    songs
-      .filter((song) =>
-        [song.title, song.artist, song.album, song.path, song.format]
-          .join(' ')
-          .toLowerCase()
-          .includes(searchQuery.toLowerCase())
-      )
-      .sort((a, b) =>
-        sortBy === 'recent' ? b.addedAt.localeCompare(a.addedAt) : a.title.localeCompare(b.title)
-      )
-
-  const getFilteredBooks = () => {
-    const query = searchQuery.toLowerCase()
-    return books
-      .filter(
-        (book) =>
-          (!files || book.file) &&
-          [book.title, book.authorName, book.seriesName, book.file?.path, book.file?.format]
-            .join(' ')
-            .toLowerCase()
-            .includes(query)
-      )
-      .filter(matchesStatusFilter)
-      .sort((a, b) => {
-        switch (sortBy) {
-          case 'recent':
-            return files
-              ? (b.file?.addedAt ?? '').localeCompare(a.file?.addedAt ?? '')
-              : (b.addedAt ?? '').localeCompare(a.addedAt ?? '')
-          case 'year':
-            return (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '')
-          default:
-            return a.title.localeCompare(b.title)
-        }
-      })
-  }
-
-  const getCurrentItems = () => {
+    const matchesGenre = (item: Movie | TvShow) => !genre || item.genres?.includes(genre)
+    const matchesTitle = (item: { title: string }) => item.title.toLowerCase().includes(query)
+    const videoSorts = [
+      { label: 'Newest Year', value: (item: Movie | TvShow) => item.year, descending: true },
+      { label: 'Oldest Year', value: (item: Movie | TvShow) => item.year },
+      { label: 'Highest Rated', value: (item: Movie | TvShow) => item.rating, descending: true },
+    ]
     switch (activeTab) {
-      case 'music':
-        return files ? getFilteredSongs() : getFilteredArtists()
-      case 'movies':
-        return getFilteredMovies()
-      case 'tv':
-        return getFilteredTvShows()
-      case 'books':
-        return getFilteredBooks()
-      case 'missing':
-        return missingItems
+      case 'movies': {
+        const items = movies.filter(matchesTitle).filter(matchesGenre).filter(matchesStatusFilter)
+        return {
+          type: 'movies' as const,
+          ...sortLibrary<Movie>(
+            items,
+            sortBy,
+            (m) => m.title,
+            (m) => m.addedAt,
+            [
+              {
+                label: 'Recently Imported',
+                value: (m) => timestamp(m.fileAddedAt),
+                descending: true,
+              },
+              ...videoSorts,
+              { label: 'Shortest Runtime', value: (m) => m.runtime || null },
+              { label: 'Longest Runtime', value: (m) => m.runtime || null, descending: true },
+            ]
+          ),
+        }
+      }
+      case 'tv': {
+        const items = tvShows
+          .filter(matchesTitle)
+          .filter(matchesGenre)
+          .filter((show) =>
+            matchesStatusFilter({
+              requested: show.requested,
+              hasFile: show.downloadedEpisodeCount > 0,
+            })
+          )
+        return {
+          type: 'tv' as const,
+          ...sortLibrary<TvShow>(
+            items,
+            sortBy,
+            (s) => s.title,
+            (s) => s.addedAt,
+            [
+              ...videoSorts,
+              { label: 'Episode Count', value: (s) => s.episodeCount, descending: true },
+            ]
+          ),
+        }
+      }
+      case 'music': {
+        if (files) {
+          const items = songs.filter((song) =>
+            [song.title, song.artist, song.album, song.path, song.format]
+              .join(' ')
+              .toLowerCase()
+              .includes(query)
+          )
+          return {
+            type: 'songs' as const,
+            ...sortLibrary(
+              items,
+              sortBy,
+              (s) => s.title,
+              (s) => s.addedAt,
+              [
+                { label: 'Artist', value: (s) => s.artist },
+                { label: 'Album', value: (s) => s.album },
+                { label: 'File Size', value: (s) => s.size, descending: true },
+              ]
+            ),
+          }
+        }
+        const items = artists.filter((artist) => artist.name.toLowerCase().includes(query))
+        return {
+          type: 'music' as const,
+          ...sortLibrary(
+            items,
+            sortBy,
+            (a) => a.sortName || a.name,
+            (a) => a.addedAt,
+            [{ label: 'Album Count', value: (a) => a.albumCount, descending: true }]
+          ),
+        }
+      }
+      case 'books': {
+        const items = books
+          .filter(
+            (book) =>
+              (!files || book.file) &&
+              [book.title, book.authorName, book.seriesName, book.file?.path, book.file?.format]
+                .join(' ')
+                .toLowerCase()
+                .includes(query)
+          )
+          .filter(matchesStatusFilter)
+        return {
+          type: 'books' as const,
+          ...sortLibrary(
+            items,
+            sortBy,
+            (b) => b.title,
+            (b) => (files ? b.file?.addedAt : b.addedAt),
+            [
+              { label: 'Author', value: (b) => b.authorName },
+              { label: 'Newest Year', value: (b) => b.releaseDate, descending: true },
+              { label: 'Oldest Year', value: (b) => b.releaseDate },
+              ...(files
+                ? [
+                    {
+                      label: 'File Size',
+                      value: (b: LibraryBook) => b.file?.size,
+                      descending: true,
+                    },
+                  ]
+                : []),
+            ]
+          ),
+        }
+      }
+      case 'missing': {
+        const items = missingItems.filter((item) =>
+          [item.title, item.subtitle, item.type].join(' ').toLowerCase().includes(query)
+        )
+        return {
+          type: 'missing' as const,
+          ...sortLibrary(items, sortBy, (item) => item.title, null, [
+            { label: 'Media Type', value: (item) => item.type },
+          ]),
+        }
+      }
     }
-  }
+  }, [
+    activeTab,
+    files,
+    movies,
+    tvShows,
+    songs,
+    artists,
+    books,
+    missingItems,
+    query,
+    genre,
+    statusFilter,
+    sortBy,
+  ])
 
   const getTotalCount = () => {
     switch (activeTab) {
@@ -963,7 +1018,7 @@ export default function Library() {
     }
   }
 
-  const hasActiveFilters = searchQuery !== '' || statusFilter !== 'all'
+  const hasActiveFilters = query !== '' || statusFilter !== 'all' || genre !== ''
 
   const renderEmptyState = () => {
     return (
@@ -980,7 +1035,7 @@ export default function Library() {
         </h3>
         <p className="text-sm text-muted-foreground mb-4 max-w-sm">
           {hasActiveFilters
-            ? 'Nothing in the library matches the current search and status filter. Clear them to see everything again.'
+            ? 'Nothing in the library matches the current filters. Clear them to see everything again.'
             : files
               ? 'Downloaded files will appear here after import.'
               : `Nothing has been added yet. Search for a ${config.itemLabel} to put it in the library.`}
@@ -990,6 +1045,7 @@ export default function Library() {
             variant="outline"
             onClick={() => {
               setSearchQuery('')
+              setGenre('')
               setStatusFilter('all')
             }}
           >
@@ -1020,6 +1076,7 @@ export default function Library() {
     name: string
     imageUrl: string | null
     subtitle?: string
+    sortDetail?: string
     detailUrl: string
     requested?: boolean
     hasFile?: boolean
@@ -1089,6 +1146,9 @@ export default function Library() {
             </h3>
             {item.subtitle && (
               <p className="readout text-xs text-muted-foreground truncate">{item.subtitle}</p>
+            )}
+            {item.sortDetail && (
+              <p className="readout text-xs text-muted-foreground">{item.sortDetail}</p>
             )}
             {item.downloadedEpisodeCount !== undefined && (
               <p className="text-xs text-muted-foreground truncate flex items-center gap-1">
@@ -1177,6 +1237,7 @@ export default function Library() {
     name: string
     imageUrl: string | null
     subtitle?: string
+    sortDetail?: string
     detailUrl: string
     requested?: boolean
     hasFile?: boolean
@@ -1221,7 +1282,7 @@ export default function Library() {
         onImageError={() => handleImageError(imageKey)}
         mutedArtwork={isNotRequested}
         title={item.name}
-        subtitle={item.subtitle}
+        subtitle={[item.subtitle, item.sortDetail].filter(Boolean).join(' • ')}
         subtitleClassName="readout"
         meta={
           item.downloadedEpisodeCount !== undefined ? (
@@ -1305,12 +1366,7 @@ export default function Library() {
     )
   }
 
-  const renderMusicContent = () => {
-    if (files) {
-      const tracks = getFilteredSongs()
-      return tracks.length ? <LibraryFiles items={tracks} /> : renderEmptyState()
-    }
-    const items = getFilteredArtists()
+  const renderMusicContent = (items: Artist[]) => {
     if (items.length === 0) return renderEmptyState()
 
     // Like a show's "N on disk": what the artist has, then what is still wanted.
@@ -1362,99 +1418,62 @@ export default function Library() {
     )
   }
 
-  const renderMoviesContent = () => {
-    const items = getFilteredMovies()
+  const videoSortDetail = (item: Movie | TvShow) => {
+    if (library.sort === 'Recently Added' || library.sort === 'Oldest Added') {
+      const time = timestamp(item.addedAt)
+      if (time !== null) return `Added ${addedDate.format(time)}`
+    } else if (library.sort === 'Recently Imported' && 'fileAddedAt' in item) {
+      const time = timestamp(item.fileAddedAt)
+      if (time !== null) return `Imported ${addedDate.format(time)}`
+    } else if (library.sort === 'Highest Rated' && item.rating) {
+      return `${Number(item.rating).toFixed(1)}/10`
+    }
+  }
+
+  const renderVideosContent = (items: Movie[] | TvShow[]) => {
     if (items.length === 0) return renderEmptyState()
 
-    const gridItems = items.map((movie) => ({
-      id: movie.id,
-      name: movie.title,
-      imageUrl: movie.posterUrl,
-      subtitle: movie.year
-        ? `${movie.year}${movie.runtime ? ` • ${movie.runtime} min` : ''}`
-        : undefined,
-      detailUrl: `/movie/${movie.id}`,
-      requested: movie.requested,
-      hasFile: movie.hasFile,
-      mediaType: 'movies' as MediaType,
-      externalId: movie.tmdbId,
-    }))
+    const videos = items.map((item) => {
+      const common = {
+        id: item.id,
+        name: item.title,
+        imageUrl: item.posterUrl,
+        externalId: item.tmdbId,
+        sortDetail: videoSortDetail(item),
+      }
+      // A show's request status is managed on its episodes.
+      if ('seasonCount' in item) {
+        return {
+          ...common,
+          subtitle: `${item.seasonCount} season${item.seasonCount !== 1 ? 's' : ''} • ${item.episodeCount} episodes`,
+          detailUrl: `/tvshow/${item.id}`,
+          mediaType: 'tv' as const,
+          badges: [item.network, item.status].filter(Boolean) as string[],
+          downloadedEpisodeCount: item.downloadedEpisodeCount,
+        }
+      }
+      return {
+        ...common,
+        subtitle: [item.year, item.runtime && `${item.runtime} min`].filter(Boolean).join(' • '),
+        detailUrl: `/movie/${item.id}`,
+        requested: item.requested,
+        hasFile: item.hasFile,
+        mediaType: 'movies' as const,
+        badges: item.status ? [item.status] : [],
+      }
+    })
 
     if (viewMode === 'grid') {
       return (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-          {gridItems.map((item) => renderGridItem(item))}
+          {videos.map(renderGridItem)}
         </div>
       )
     }
-
-    return (
-      <div className="space-y-2">
-        {items.map((movie) =>
-          renderListItem({
-            id: movie.id,
-            name: movie.title,
-            imageUrl: movie.posterUrl,
-            subtitle: movie.year
-              ? `${movie.year}${movie.runtime ? ` • ${movie.runtime} min` : ''}`
-              : undefined,
-            detailUrl: `/movie/${movie.id}`,
-            requested: movie.requested,
-            hasFile: movie.hasFile,
-            mediaType: 'movies',
-            badges: movie.status ? [movie.status] : [],
-            externalId: movie.tmdbId,
-          })
-        )}
-      </div>
-    )
+    return <div className="space-y-2">{videos.map(renderListItem)}</div>
   }
 
-  const renderTvContent = () => {
-    const items = getFilteredTvShows()
-    if (items.length === 0) return renderEmptyState()
-
-    // TV shows don't show requested status at show level (it's managed at episode level)
-    const gridItems = items.map((show) => ({
-      id: show.id,
-      name: show.title,
-      imageUrl: show.posterUrl,
-      subtitle: `${show.seasonCount} season${show.seasonCount !== 1 ? 's' : ''} • ${show.episodeCount} episodes`,
-      detailUrl: `/tvshow/${show.id}`,
-      mediaType: 'tv' as MediaType,
-      externalId: show.tmdbId,
-      downloadedEpisodeCount: show.downloadedEpisodeCount,
-    }))
-
-    if (viewMode === 'grid') {
-      return (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-          {gridItems.map((item) => renderGridItem(item))}
-        </div>
-      )
-    }
-
-    return (
-      <div className="space-y-2">
-        {items.map((show) =>
-          renderListItem({
-            id: show.id,
-            name: show.title,
-            imageUrl: show.posterUrl,
-            subtitle: `${show.seasonCount} season${show.seasonCount !== 1 ? 's' : ''} • ${show.episodeCount} episodes`,
-            detailUrl: `/tvshow/${show.id}`,
-            mediaType: 'tv',
-            badges: [show.network, show.status].filter(Boolean) as string[],
-            externalId: show.tmdbId,
-            downloadedEpisodeCount: show.downloadedEpisodeCount,
-          })
-        )}
-      </div>
-    )
-  }
-
-  const renderBooksContent = () => {
-    const items = getFilteredBooks()
+  const renderBooksContent = (items: LibraryBook[]) => {
     if (items.length === 0) return renderEmptyState()
     if (files) return <LibraryFiles items={items} />
 
@@ -1504,7 +1523,8 @@ export default function Library() {
     )
   }
 
-  const renderMissingContent = () => {
+  const renderMissingContent = (items: MissingItem[]) => {
+    if (items.length === 0 && hasActiveFilters) return renderEmptyState()
     if (missingItems.length === 0) {
       return (
         <div className="flex flex-col items-center justify-center py-12 text-center">
@@ -1603,7 +1623,7 @@ export default function Library() {
       setSearchAllInProgress(true)
       let grabbed = 0
       let failed = 0
-      for (const item of [...missingItems]) {
+      for (const item of items) {
         const success = await handleSearch(item)
         if (success) grabbed++
         else failed++
@@ -1646,18 +1666,18 @@ export default function Library() {
             variant="outline"
             size="sm"
             onClick={handleSearchAll}
-            disabled={searchAllInProgress || missingItems.length === 0}
+            disabled={searchAllInProgress || items.length === 0}
           >
             {searchAllInProgress ? (
               <Spinner className="h-4 w-4" />
             ) : (
               <HugeiconsIcon icon={Search01Icon} className="h-4 w-4" />
             )}
-            Search All
+            {query ? 'Search Matches' : 'Search All'}
           </Button>
         </div>
         <div className="space-y-2">
-          {missingItems.map((item) => {
+          {items.map((item) => {
             const isSearching = searchingItems.has(item.id)
             return (
               <div
@@ -1709,17 +1729,18 @@ export default function Library() {
   }
 
   const renderContent = () => {
-    switch (activeTab) {
+    switch (library.type) {
+      case 'songs':
+        return library.items.length ? <LibraryFiles items={library.items} /> : renderEmptyState()
       case 'music':
-        return renderMusicContent()
+        return renderMusicContent(library.items)
       case 'movies':
-        return renderMoviesContent()
       case 'tv':
-        return renderTvContent()
+        return renderVideosContent(library.items)
       case 'books':
-        return renderBooksContent()
+        return renderBooksContent(library.items)
       case 'missing':
-        return renderMissingContent()
+        return renderMissingContent(library.items)
     }
   }
 
@@ -1737,40 +1758,12 @@ export default function Library() {
     </div>
   )
 
-  const getSortOptions = () => {
-    const base = [
-      { value: 'name', label: 'Name' },
-      { value: 'recent', label: 'Recently Added' },
-    ]
-
-    if (files) return base
-    switch (activeTab) {
-      case 'music':
-        return [...base, { value: 'count', label: 'Album Count' }]
-      case 'movies':
-        return [...base, { value: 'year', label: 'Year' }]
-      case 'tv':
-        return [
-          ...base,
-          { value: 'year', label: 'Year' },
-          { value: 'count', label: 'Episode Count' },
-        ]
-      case 'books':
-        return [...base, { value: 'year', label: 'Year' }]
-      case 'missing':
-        return base
-      default:
-        return base
-    }
-  }
-
   const config = {
     ...MEDIA_TYPE_CONFIG[activeTab],
     ...(files && { countLabel: 'files' }),
     ...(activeTab === 'music' &&
       files && { addUrl: '/search?mode=music&type=track', itemLabel: 'song' }),
   }
-  const currentItems = getCurrentItems()
   const totalCount = getTotalCount()
 
   return (
@@ -1790,7 +1783,7 @@ export default function Library() {
       <div className="space-y-6">
         {/* Media type tabs - only show enabled types */}
         <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as MediaType)}>
-          <div className="flex flex-col lg:flex-row gap-4 items-start lg:items-center justify-between">
+          <div className="flex flex-col lg:flex-row lg:flex-wrap gap-4 items-start lg:items-center justify-between">
             <TabsList className="max-w-full justify-start overflow-x-auto">
               {enabledMediaTypes.map((type) => {
                 const typeConfig = MEDIA_TYPE_CONFIG[type]
@@ -1811,35 +1804,23 @@ export default function Library() {
             <div className="flex items-center gap-2 flex-wrap">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="outline" aria-label="Sort">
+                  <Button variant="outline" aria-label={`Sort by ${library.sort}`}>
                     <HugeiconsIcon icon={SortingIcon} className="h-4 w-4" />
-                    <span>Sort</span>
+                    <span>{sortBy ? library.sort : 'Sort'}</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  {getSortOptions().map((option) => (
-                    <DropdownMenuItem
-                      key={option.value}
-                      onClick={() => setSortBy(option.value as SortBy)}
-                      className="justify-between gap-4"
-                    >
-                      <span>{option.label}</span>
-                      {sortBy === option.value && (
-                        <>
-                          <span className="sr-only">Current sort</span>
-                          <HugeiconsIcon
-                            icon={Tick02Icon}
-                            className="h-4 w-4 text-primary"
-                            aria-hidden="true"
-                          />
-                        </>
-                      )}
-                    </DropdownMenuItem>
-                  ))}
+                  <DropdownMenuRadioGroup value={library.sort} onValueChange={setSortBy}>
+                    {library.options.map((option) => (
+                      <DropdownMenuRadioItem key={option} value={option} closeOnClick>
+                        {option}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              {!files && (
+              {!files && activeTab !== 'missing' && (
                 <div className="flex items-center rounded-md border border-border">
                   <Button
                     variant={viewMode === 'grid' ? 'secondary' : 'ghost'}
@@ -1929,6 +1910,24 @@ export default function Library() {
                 className="pl-9"
               />
             </div>
+            {(genres.length > 0 || genre) && (
+              <Select
+                value={genre}
+                onValueChange={(value) => setGenre(typeof value === 'string' ? value : '')}
+              >
+                <SelectTrigger aria-label="Filter by genre" className="sm:w-44">
+                  <SelectValue className="block truncate">{genre || 'All genres'}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="">All genres</SelectItem>
+                  {genres.map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {value}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            )}
             {!files && activeTab !== 'missing' && activeTab !== 'music' && (
               <div className="flex items-center gap-2 flex-wrap">
                 {(['all', 'downloaded', 'requested', 'missing'] as StatusFilter[]).map((filter) => (
@@ -1937,7 +1936,7 @@ export default function Library() {
                     variant={statusFilter === filter ? 'default' : 'outline'}
                     aria-pressed={statusFilter === filter}
                     onClick={() => setStatusFilter(filter)}
-                    className="capitalize"
+                    className="capitalize max-sm:px-2 max-sm:text-xs"
                   >
                     {filter}
                   </Button>
@@ -1968,7 +1967,7 @@ export default function Library() {
         {/* Stats bar */}
         {!loading && !loadError && totalCount > 0 && (
           <div className="text-xs text-muted-foreground text-center">
-            Showing <span className="readout">{currentItems.length}</span> of{' '}
+            Showing <span className="readout">{library.items.length}</span> of{' '}
             <span className="readout">{totalCount}</span> {config.countLabel}
           </div>
         )}

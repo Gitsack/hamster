@@ -54,6 +54,8 @@ export default class TvShowsController {
         tmdbId: show.tmdbId,
         title: show.title,
         year: show.year,
+        rating: show.rating,
+        genres: show.genres,
         overview: show.overview,
         posterUrl: show.posterUrl,
         status: show.status,
@@ -64,7 +66,7 @@ export default class TvShowsController {
         downloadedEpisodeCount: Number(show.$extras.downloaded_episode_count),
         qualityProfile: show.qualityProfile?.name,
         rootFolder: show.rootFolder?.path,
-        addedAt: show.addedAt?.toISO(),
+        addedAt: show.addedAt?.toISO() ?? show.createdAt.toISO(),
       }))
     )
   }

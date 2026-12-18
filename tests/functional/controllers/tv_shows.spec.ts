@@ -101,6 +101,7 @@ test.group('TvShowsController', (group) => {
 
     const show = result.find((s: any) => s.id === show1.id) as Record<string, unknown>
     assert.isNotNull(show)
+    assert.equal(Date.parse(String(show.addedAt)), show1.createdAt.toMillis())
     assert.equal(show.title, 'TvShows Test Alpha')
     assert.equal(show.year, 2020)
     assert.equal(show.tmdbId, '88801')

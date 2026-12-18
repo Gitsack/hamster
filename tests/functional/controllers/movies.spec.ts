@@ -1,5 +1,7 @@
 import { test } from '@japa/runner'
 import Movie from '#models/movie'
+import MovieFile from '#models/movie_file'
+import { DateTime } from 'luxon'
 import RootFolder from '#models/root_folder'
 import MoviesController from '#controllers/movies_controller'
 import { MovieFactory } from '../../../database/factories/movie_factory.js'
@@ -78,6 +80,43 @@ test.group('MoviesController', (group) => {
     assert.equal(movie.tmdbId, '99901')
     assert.equal(movie.requested, true)
     assert.equal(movie.hasFile, false)
+    assert.equal(Date.parse(String(movie.addedAt)), movie1.createdAt.toMillis())
+    assert.isNull(movie.fileAddedAt)
+  })
+
+  test('index distinguishes adding a title from importing its file', async ({ assert }) => {
+    const addedAt = DateTime.utc(2024, 3, 10)
+    const dateAdded = addedAt.plus({ days: 5 })
+    const movie = await MovieFactory.create({
+      title: 'Movies Test Import',
+      hasFile: true,
+      genres: ['Drama'],
+    })
+    try {
+      await movie.merge({ addedAt, rating: 8.5, runtime: 123 }).save()
+      await MovieFile.create({
+        movieId: movie.id,
+        relativePath: 'import.mkv',
+        sizeBytes: 1234,
+        dateAdded,
+      })
+      let list: Record<string, unknown>[] = []
+      await new MoviesController().index({
+        response: {
+          json(data: Record<string, unknown>[]) {
+            list = data
+          },
+        },
+      } as never)
+      const row = list.find((item) => item.id === movie.id)!
+      assert.equal(Date.parse(String(row.addedAt)), addedAt.toMillis())
+      assert.equal(Date.parse(String(row.fileAddedAt)), dateAdded.toMillis())
+      assert.equal(row.rating, 8.5)
+      assert.equal(row.runtime, 123)
+      assert.deepEqual(row.genres, ['Drama'])
+    } finally {
+      await movie.delete()
+    }
   })
 
   // ---- show ----

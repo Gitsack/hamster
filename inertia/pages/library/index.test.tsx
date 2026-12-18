@@ -67,9 +67,9 @@ vi.mock('@/hooks/use_operation_tracker', () => ({
 }))
 
 // Mock media status badge
-vi.mock('@/components/library/media-status-badge', () => ({
+vi.mock('@/components/library/media-status-badge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/library/media-status-badge')>()),
   MediaStatusBadge: () => null,
-  getMediaItemStatus: () => ({ status: 'none', progress: 0 }),
 }))
 
 // Track fetch calls
@@ -126,7 +126,7 @@ function setupFetchMock(
     if (url === '/api/v1/books?library=1') return Promise.resolve(moviesResponse(books))
     return Promise.resolve(emptyOkResponse())
   })
-  global.fetch = fetchMock
+  vi.stubGlobal('fetch', fetchMock)
 }
 
 beforeEach(() => {
@@ -137,6 +137,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -435,6 +436,194 @@ describe('Library', () => {
   })
 
   describe('sort options', () => {
+    async function chooseSort(user: ReturnType<typeof userEvent.setup>, name: string) {
+      await user.click(screen.getByRole('button', { name: /^Sort by/ }))
+      await user.click(await screen.findByRole('menuitemradio', { name }))
+    }
+
+    const titles = () =>
+      screen.getAllByRole('heading', { level: 3 }).map((node) => node.textContent)
+
+    it('sorts by actual addition time, breaks ties naturally and puts unknown dates last', async () => {
+      const user = userEvent.setup()
+      setupFetchMock({
+        movies: [
+          { id: 'ff-1', title: 'Alpha', addedAt: '2025-03-02T00:45:00+02:00' },
+          { id: 'aa-2', title: 'Part 10', addedAt: '2025-03-01T23:00:00Z' },
+          { id: 'cc-3', title: 'Part 2', addedAt: '2025-03-01T23:00:00Z' },
+          { id: 'dd-4', title: 'Beta', addedAt: null },
+          { id: 'ee-5', title: 'Gamma', addedAt: 'invalid' },
+        ],
+      })
+      render(<Library />)
+      await screen.findByText('Alpha')
+      await chooseSort(user, 'Recently Added')
+      expect(titles()).toEqual(['Part 2', 'Part 10', 'Alpha', 'Beta', 'Gamma'])
+      expect(screen.getAllByText(/^Added /)).toHaveLength(3)
+      await user.click(screen.getByRole('button', { name: 'List view' }))
+      expect(titles()).toEqual(['Part 2', 'Part 10', 'Alpha', 'Beta', 'Gamma'])
+      await chooseSort(user, 'Oldest Added')
+      expect(titles()).toEqual(['Alpha', 'Part 2', 'Part 10', 'Beta', 'Gamma'])
+    })
+
+    it('can sort by import time, rating and runtime independently of title date', async () => {
+      const user = userEvent.setup()
+      setupFetchMock({
+        movies: [
+          {
+            id: 'a',
+            title: 'Alpha',
+            addedAt: '2025-01-03',
+            fileAddedAt: null,
+            runtime: 0,
+            rating: null,
+          },
+          {
+            id: 'b',
+            title: 'Beta',
+            addedAt: '2025-01-02',
+            fileAddedAt: '2025-02-02',
+            runtime: 90,
+            rating: 7,
+          },
+          {
+            id: 'c',
+            title: 'Gamma',
+            addedAt: '2025-01-01',
+            fileAddedAt: '2025-02-03',
+            runtime: 120,
+            rating: 9,
+          },
+        ],
+      })
+      render(<Library />)
+      await screen.findByText('Alpha')
+      await chooseSort(user, 'Recently Imported')
+      expect(titles()).toEqual(['Gamma', 'Beta', 'Alpha'])
+      expect(screen.getAllByText(/^Imported /)).toHaveLength(2)
+      await chooseSort(user, 'Shortest Runtime')
+      expect(titles()).toEqual(['Beta', 'Gamma', 'Alpha'])
+      await chooseSort(user, 'Highest Rated')
+      expect(titles()).toEqual(['Gamma', 'Beta', 'Alpha'])
+    })
+
+    it('combines genre with search and status and clears all three together', async () => {
+      const user = userEvent.setup()
+      setupFetchMock({
+        movies: [
+          { id: 'a', title: 'Alpha', genres: ['Drama', 'Crime'], hasFile: true },
+          { id: 'b', title: 'Beta', genres: ['Drama'], requested: true },
+          { id: 'c', title: 'Gamma', genres: ['Crime'], hasFile: true },
+        ],
+      })
+      render(<Library />)
+      await user.click(await screen.findByLabelText('Filter by genre'))
+      await user.click(await screen.findByRole('option', { name: 'Drama' }))
+      expect(titles()).toEqual(['Alpha', 'Beta'])
+      await user.click(screen.getByRole('button', { name: /downloaded/i }))
+      expect(titles()).toEqual(['Alpha'])
+      await user.type(screen.getByLabelText('Filter movies'), 'Beta')
+      await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+      expect(titles()).toEqual(['Alpha', 'Beta', 'Gamma'])
+    })
+
+    it('orders TV and artists by added date and recognizes downloaded episodes', async () => {
+      const user = userEvent.setup()
+      const entries = [
+        {
+          id: 'z',
+          title: 'Alpha',
+          name: 'Alpha',
+          addedAt: '2024-01-01',
+          seasonCount: 1,
+          downloadedEpisodeCount: 0,
+        },
+        {
+          id: 'a',
+          title: 'Beta',
+          name: 'Beta',
+          addedAt: '2025-01-01',
+          seasonCount: 1,
+          downloadedEpisodeCount: 1,
+        },
+      ]
+      setupFetchMock({ enabledTypes: ['tv', 'music'], tvShows: entries, artists: entries })
+      render(<Library />)
+      await screen.findByText('Alpha')
+      await chooseSort(user, 'Recently Added')
+      expect(titles()).toEqual(['Beta', 'Alpha'])
+      await user.click(screen.getByRole('button', { name: /downloaded/i }))
+      expect(titles()).toEqual(['Beta'])
+      await user.click(screen.getByRole('tab', { name: 'Music' }))
+      await screen.findByText('Alpha')
+      await chooseSort(user, 'Recently Added')
+      expect(titles()).toEqual(['Beta', 'Alpha'])
+    })
+
+    it('sorts book titles and their files using their respective timestamps', async () => {
+      const user = userEvent.setup()
+      setupFetchMock({
+        enabledTypes: ['books'],
+        books: [
+          {
+            id: 1,
+            title: 'Alpha',
+            addedAt: '2024-01-01',
+            file: { id: 'a', path: 'a.epub', size: 10, addedAt: '2025-02-01' },
+          },
+          {
+            id: 2,
+            title: 'Beta',
+            addedAt: '2024-02-01',
+            file: { id: 'b', path: 'b.epub', size: 20, addedAt: '2025-01-01' },
+          },
+        ],
+      })
+      render(<Library />)
+      await screen.findByText('Alpha')
+      await chooseSort(user, 'Recently Added')
+      expect(titles()).toEqual(['Beta', 'Alpha'])
+      await user.click(screen.getByRole('button', { name: 'Files' }))
+      await screen.findByText('a.epub')
+      await chooseSort(user, 'File Size')
+      const fileNames = () => screen.getAllByText(/^[ab]\.epub$/).map((node) => node.textContent)
+      expect(fileNames()).toEqual(['b.epub', 'a.epub'])
+      await chooseSort(user, 'Recently Added')
+      expect(fileNames()).toEqual(['a.epub', 'b.epub'])
+    })
+
+    it('searches only visible matches on the Missing tab', async () => {
+      const user = userEvent.setup()
+      window.history.replaceState({}, '', '/?tab=missing')
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url === '/api/v1/settings') return settingsResponse(['movies'])
+        if (url === '/api/v1/queue') return queueResponse()
+        if (url === '/api/v1/movies/requested?limit=100') {
+          return {
+            ok: true,
+            json: async () => ({
+              data: [
+                { id: 'one', title: 'Alpha' },
+                { id: 'two', title: 'Beta' },
+              ],
+            }),
+          }
+        }
+        return { ok: true, json: async () => ({ data: [] }) }
+      })
+      render(<Library />)
+      await screen.findByText('Alpha')
+      await chooseSort(user, 'Name (Z–A)')
+      expect(screen.getAllByRole('button', { name: /Search releases/ })[0]).toHaveAccessibleName(
+        'Search releases for Beta'
+      )
+      await user.type(screen.getByLabelText('Filter missing'), 'Alpha')
+      expect(screen.queryByText('Beta')).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Search Matches' }))
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/movies/one/search', { method: 'POST' })
+      expect(fetchMock).not.toHaveBeenCalledWith('/api/v1/movies/two/search', { method: 'POST' })
+    })
+
     it('shows sort dropdown button', async () => {
       render(<Library />)
       // The sort button has text "Sort"

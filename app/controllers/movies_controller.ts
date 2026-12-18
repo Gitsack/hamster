@@ -44,6 +44,11 @@ export default class MoviesController {
         tmdbId: movie.tmdbId,
         title: movie.title,
         year: movie.year,
+        rating: movie.rating,
+        genres: movie.genres,
+        runtime: movie.runtime,
+        fileAddedAt:
+          movie.movieFile?.dateAdded?.toISO() ?? movie.movieFile?.createdAt.toISO() ?? null,
         overview: movie.overview,
         posterUrl: movie.posterUrl,
         status: movie.status,
@@ -52,7 +57,7 @@ export default class MoviesController {
         hasFile: movie.hasFile,
         qualityProfile: movie.qualityProfile?.name,
         rootFolder: movie.rootFolder?.path,
-        addedAt: movie.addedAt?.toISO(),
+        addedAt: movie.addedAt?.toISO() ?? movie.createdAt.toISO(),
       }))
     )
   }
