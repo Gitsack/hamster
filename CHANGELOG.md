@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.46.0](https://github.com/Gitsack/hamster/compare/hamster-v1.45.3...hamster-v1.46.0) (2026-12-18)
+
+
+### Features
+
+* **library:** remember each user's sort order per view ([7b4f2d2](https://github.com/Gitsack/hamster/commit/7b4f2d208198bee854ccadee602667b2f60f8978))
+
 ## [1.45.3](https://github.com/Gitsack/hamster/compare/hamster-v1.45.2...hamster-v1.45.3) (2026-12-18)
 
 
