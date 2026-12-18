@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.45.3](https://github.com/Gitsack/hamster/compare/hamster-v1.45.2...hamster-v1.45.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **library:** sort by actual added dates and expand sorting and filters ([aa67fc3](https://github.com/Gitsack/hamster/commit/aa67fc337d5359246603963ce01d0e7be8c87f71))
+
 ## [1.45.2](https://github.com/Gitsack/hamster/compare/hamster-v1.45.1...hamster-v1.45.2) (2026-12-17)
 
 
