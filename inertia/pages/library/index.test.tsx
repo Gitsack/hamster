@@ -6,11 +6,12 @@ const playAlbum = vi.fn()
 vi.mock('@/contexts/audio_player_context', () => ({ useAudioPlayer: () => ({ playAlbum }) }))
 
 // Mock Inertia
-vi.mock('@inertiajs/react', () => ({
+vi.mock('@inertiajs/react', async () => ({
   Head: ({ title }: { title: string }) => <title>{title}</title>,
-  router: { visit: vi.fn() },
+  router: { visit: vi.fn(), replace: vi.fn() },
   Link: ({ children, href }: any) => <a href={href}>{children}</a>,
-  usePage: () => ({ props: {} }),
+  usePage: () => ({ props: { user: { id: 'member' } } }),
+  useRemember: (await import('react')).useState,
 }))
 
 // Mock layout
@@ -444,6 +445,35 @@ describe('Library', () => {
     const titles = () =>
       screen.getAllByRole('heading', { level: 3 }).map((node) => node.textContent)
 
+    it('loads account sorts and remembers changes independently across tabs', async () => {
+      const user = userEvent.setup()
+      const entries = [
+        { id: 'a', title: 'Alpha', year: 2000 },
+        { id: 'b', title: 'Beta', year: 2020 },
+      ]
+      setupFetchMock({ enabledTypes: ['movies', 'tv'], movies: entries, tvShows: entries })
+      render(<Library librarySorts={{ movies: 'Newest Year', tv: 'Oldest Year' }} />)
+      await screen.findByText('Alpha')
+      expect(titles()).toEqual(['Beta', 'Alpha'])
+      expect(fetchMock).not.toHaveBeenCalledWith('/api/v1/user/library-sort', expect.anything())
+      await chooseSort(user, 'Name (A–Z)')
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/user/library-sort',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ view: 'movies', sort: 'Name (A–Z)' }),
+        })
+      )
+      fetchMock.mockClear()
+      await user.click(screen.getByRole('tab', { name: 'TV Shows' }))
+      await screen.findByText('Alpha')
+      expect(screen.getByRole('button', { name: 'Sort by Oldest Year' })).toBeInTheDocument()
+      await user.click(screen.getByRole('tab', { name: 'Movies' }))
+      await screen.findByText('Alpha')
+      expect(titles()).toEqual(['Alpha', 'Beta'])
+      expect(fetchMock).not.toHaveBeenCalledWith('/api/v1/user/library-sort', expect.anything())
+    })
+
     it('sorts by actual addition time, breaks ties naturally and puts unknown dates last', async () => {
       const user = userEvent.setup()
       setupFetchMock({
@@ -587,6 +617,18 @@ describe('Library', () => {
       await screen.findByText('a.epub')
       await chooseSort(user, 'File Size')
       const fileNames = () => screen.getAllByText(/^[ab]\.epub$/).map((node) => node.textContent)
+      expect(fileNames()).toEqual(['b.epub', 'a.epub'])
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/user/library-sort',
+        expect.objectContaining({
+          body: JSON.stringify({ view: 'books-files', sort: 'File Size' }),
+        })
+      )
+      await user.click(screen.getByRole('button', { name: 'Titles' }))
+      await screen.findByText('Alpha')
+      expect(titles()).toEqual(['Beta', 'Alpha'])
+      await user.click(screen.getByRole('button', { name: 'Files' }))
+      await screen.findByText('a.epub')
       expect(fileNames()).toEqual(['b.epub', 'a.epub'])
       await chooseSort(user, 'Recently Added')
       expect(fileNames()).toEqual(['a.epub', 'b.epub'])

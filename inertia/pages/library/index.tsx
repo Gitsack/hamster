@@ -6,7 +6,7 @@ import {
   type SongFile,
   type BookEntry,
 } from '@/components/library/library-files'
-import { Head, Link, router } from '@inertiajs/react'
+import { Head, Link, router, usePage, useRemember } from '@inertiajs/react'
 import { AppLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -53,7 +53,7 @@ import {
   FolderSearchIcon,
 } from '@hugeicons/core-free-icons'
 import { Spinner } from '@/components/ui/spinner'
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { toast } from 'sonner'
 import { useOperationTrackerContext } from '@/hooks/use_operation_tracker'
 import {
@@ -215,7 +215,7 @@ const MEDIA_TYPE_CONFIG: Record<
   },
 }
 
-export default function Library() {
+export default function Library({ librarySorts = {} }: { librarySorts?: Record<string, string> }) {
   const [enabledMediaTypes, setEnabledMediaTypes] = useState<MediaType[]>(['movies'])
   const [songs, setSongs] = useState<SongFile[]>([])
   const [fileViews, setFileViews] = useState({ music: false, books: false })
@@ -238,7 +238,9 @@ export default function Library() {
   const [viewMode, setViewMode] = useState<ViewMode>('grid')
   const [searchQuery, setSearchQuery] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
-  const [sortBy, setSortBy] = useState('')
+  const { user } = usePage<{ user: { id: string } }>().props
+  const [sorts, setSorts] = useRemember(librarySorts, `library.sorts.${user.id}`)
+  const pendingSave = useRef(Promise.resolve())
   const [genre, setGenre] = useState('')
   // Read initial tab from URL (validate against known types to prevent crashes)
   const initialTab = (() => {
@@ -251,6 +253,26 @@ export default function Library() {
   const [activeTab, setActiveTabState] = useState<MediaType>(initialTab)
 
   const files = (activeTab === 'music' || activeTab === 'books') && fileViews[activeTab]
+  const view = files ? `${activeTab}-files` : activeTab
+  const sortBy = sorts[view] ?? ''
+  const changeSort = (sort: string) => {
+    setSorts((prev) => ({ ...prev, [view]: sort }))
+    // Keep rapid selections in order even when a previous save is still in flight.
+    pendingSave.current = pendingSave.current
+      .then(async () => {
+        const response = await fetch('/api/v1/user/library-sort', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+          body: JSON.stringify({ view, sort }),
+          keepalive: true,
+        })
+        if (!response.ok) throw new Error('Save failed')
+      })
+      .catch(() => {
+        toast.error('Could not save your library sort order')
+      })
+  }
+
   useEffect(() => {
     setFileViews({
       music: localStorage.getItem('library.music') === 'files',
@@ -261,19 +283,21 @@ export default function Library() {
     setFileViews((prev) => ({ ...prev, [tab]: showFiles }))
     localStorage.setItem('library.' + tab, showFiles ? 'files' : 'titles')
     setStatusFilter('all')
-    setSortBy('')
   }
 
   // Sync active tab to URL and reset filters
   const setActiveTab = useCallback((tab: MediaType) => {
     setActiveTabState(tab)
     setGenre('')
-    setSortBy('')
     setSearchQuery('')
     setStatusFilter('all')
     const url = new URL(window.location.href)
     url.searchParams.set('tab', tab)
-    window.history.replaceState({}, '', url.toString())
+    router.replace({
+      url: url.pathname + url.search + url.hash,
+      preserveState: true,
+      preserveScroll: true,
+    })
   }, [])
 
   // Delete dialog state
@@ -1810,7 +1834,7 @@ export default function Library() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuRadioGroup value={library.sort} onValueChange={setSortBy}>
+                  <DropdownMenuRadioGroup value={library.sort} onValueChange={changeSort}>
                     {library.options.map((option) => (
                       <DropdownMenuRadioItem key={option} value={option} closeOnClick>
                         {option}

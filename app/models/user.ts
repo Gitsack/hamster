@@ -29,7 +29,7 @@ export default class User extends compose(BaseModel, AuthFinder) {
   declare isAdmin: boolean
 
   @column()
-  declare preferences: Record<string, unknown>
+  declare preferences: Record<string, unknown> & { librarySorts?: Record<string, string> }
 
   @column.dateTime({ autoCreate: true })
   declare createdAt: DateTime

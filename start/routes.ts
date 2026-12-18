@@ -106,7 +106,13 @@ router
     router.get('/dashboard', [DashboardController, 'index']).as('dashboard')
 
     // Library
-    router.on('/library').renderInertia('library/index', {}).as('library')
+    router
+      .get('/library', ({ auth, inertia }) =>
+        inertia.render('library/index', {
+          librarySorts: auth.user!.preferences?.librarySorts ?? {},
+        })
+      )
+      .as('library')
     router.on('/library/add').renderInertia('library/add', {}).as('library.add')
     // Music
     router.on('/artist/:id').renderInertia('library/artist/[id]', {}).as('artist')
@@ -483,6 +489,7 @@ router
 
     // User profile
     router.put('/user/profile', [UserController, 'updateProfile'])
+    router.put('/user/library-sort', [UserController, 'updateLibrarySort'])
     router.put('/user/password', [UserController, 'changePassword'])
 
     // Import Lists
