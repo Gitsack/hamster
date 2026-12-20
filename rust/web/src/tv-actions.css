@@ -1,0 +1,110 @@
+dialog.episode-editor {
+  margin: auto;
+  inset: 0;
+  width: min(620px, 96vw);
+  max-height: 90dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--ink);
+  padding: 20px;
+  box-shadow: 0 12px 64px #0002;
+}
+.episode-editor::backdrop {
+  background: #0006;
+}
+.episode-editor header,
+.episode-editor li,
+.episode-controls,
+.episode-editor .episode-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.episode-editor header {
+  justify-content: space-between;
+  margin-bottom: 16px;
+  padding: 0;
+  position: static;
+  height: auto;
+}
+.episode-editor h2,
+.episode-editor li div {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.episode-editor header button {
+  flex: none;
+}
+.episode-editor form,
+.episode-editor label,
+.episode-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.episode-editor label {
+  gap: 5px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.episode-fields {
+  grid-template-columns: 1fr 1fr;
+}
+.episode-editor textarea {
+  background: var(--bg);
+  color: var(--ink);
+  resize: vertical;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  padding: 10px;
+  font: inherit;
+  width: 100%;
+}
+.episode-editor p {
+  font-size: 13px;
+  margin: 12px 0;
+}
+.episode-editor form p {
+  margin: 0;
+}
+.episode-editor [role='alert'] {
+  color: var(--red);
+}
+.episode-editor [role='status'] {
+  color: var(--green);
+}
+.episode-controls {
+  flex-wrap: wrap;
+}
+.episode-controls select {
+  flex: auto;
+}
+.episode-editor ul {
+  padding: 0;
+  list-style: none;
+}
+.episode-editor li {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.episode-editor li span {
+  color: var(--dim);
+  font: 13px var(--mono);
+  min-width: 3ch;
+}
+.episode-editor li div {
+  flex: 1;
+}
+.episode-editor li small {
+  display: block;
+  color: var(--dim);
+}
+.episode-editor li button {
+  height: 32px;
+}
+.episode-editor li [aria-pressed='true'] {
+  color: var(--accent);
+}

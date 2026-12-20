@@ -14,6 +14,7 @@ type Release = {
   seriesPosition?: number | string | null
 }
 type Episode = {
+  episodeFileId?: string | null
   episodeNumber: number
   title: string | null
   airDate?: string | null
@@ -135,6 +136,26 @@ export function asItem(section: Section, row: RecordData): LibraryItem {
   return item
 }
 
+function playable(
+  type: 'episode' | 'movie' | 'stream' | 'book',
+  id?: string | null,
+  duration?: number
+) {
+  if (!id) return {}
+  const file = encodeURIComponent(id)
+  const kind = type === 'stream' ? 'tracks' : type + 's'
+  const downloadUrl = '/api/v1/files/' + kind + '/' + file + '/download'
+  if (type === 'book') return { downloadUrl }
+  return {
+    downloadUrl,
+    media: {
+      src: '/api/v1/playback/' + type + '/' + file,
+      kind: type === 'stream' ? ('audio' as const) : ('video' as const),
+      duration,
+    },
+  }
+}
+
 export function asDetail(section: Section, data: RecordData, item?: LibraryItem): ItemDetail {
   const facts: NonNullable<ItemDetail['facts']> = []
   function fact(label: string, value: unknown) {
@@ -151,6 +172,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
           group: season.seasonNumber === 0 ? 'Specials' : 'Season ' + season.seasonNumber,
           meta: join(ep.airDate?.slice(0, 10), ep.runtime ? ep.runtime + ' min' : null),
           available: ep.hasFile,
+          ...playable('episode', ep.episodeFileId),
         })
     }
   }
@@ -163,6 +185,11 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
         group: 'Disc ' + (track.discNumber || 1),
         meta: join(lengthLabel(track.durationMs), files.get(track.trackFileId ?? '')?.format),
         available: track.hasFile,
+        ...playable(
+          'stream',
+          track.trackFileId,
+          track.durationMs ? track.durationMs / 1000 : undefined
+        ),
       })
     }
   }
@@ -195,6 +222,11 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
   const base = item ?? detail
   return {
     ...base,
+    ...(section === 'movies'
+      ? playable('movie', data.movieFile?.id)
+      : section === 'books'
+        ? playable('book', (data.bookFile ?? data.file)?.id)
+        : {}),
     overview: detail.overview ?? base.overview,
     monitored: data.monitored ?? base.monitored,
     rating: detail.rating ?? base.rating,

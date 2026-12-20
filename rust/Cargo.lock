@@ -193,7 +193,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
+ "js-sys",
  "num-traits",
+ "serde",
+ "wasm-bindgen",
  "windows-link",
 ]
 
@@ -275,6 +278,27 @@ checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
  "typenum",
+]
+
+[[package]]
+name = "csv"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52cd9d68cf7efc6ddfaaee42e7288d3a99d613d4b50f76ce9827ae0c6e14f938"
+dependencies = [
+ "csv-core",
+ "itoa",
+ "ryu",
+ "serde_core",
+]
+
+[[package]]
+name = "csv-core"
+version = "0.1.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "704a3c26996a80471189265814dbc2c257598b96b8a7feae2d31ace646bb9782"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
@@ -362,6 +386,12 @@ dependencies = [
  "parking",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "fastrand"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "find-msvc-tools"
@@ -516,6 +546,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-account"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "hamster-admin"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "hamster-auth"
 version = "0.1.0"
 dependencies = [
@@ -557,6 +616,95 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-discovery"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-formats"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "regex",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-imports"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "hamster-integrations",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-integrations"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "reqwest",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-jobs"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "hamster-integrations",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-lists"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "csv",
+ "hamster-discovery",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "hamster-movies"
 version = "0.1.0"
 dependencies = [
@@ -585,6 +733,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-playback"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "hamster-catalog",
+ "hamster-transcode",
+ "percent-encoding",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-recommendations"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "hamster-discovery",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "hamster-scanner"
 version = "0.1.0"
 dependencies = [
@@ -598,21 +782,101 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-search"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "hamster-auth",
+ "hamster-integrations",
+ "hamster-jobs",
+ "reqwest",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "hamster-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
+ "hamster-account",
+ "hamster-admin",
  "hamster-auth",
  "hamster-books",
+ "hamster-discovery",
+ "hamster-formats",
+ "hamster-imports",
+ "hamster-integrations",
+ "hamster-jobs",
+ "hamster-lists",
  "hamster-movies",
  "hamster-music",
+ "hamster-playback",
+ "hamster-recommendations",
  "hamster-scanner",
+ "hamster-search",
+ "hamster-system",
+ "hamster-tags",
  "hamster-tv",
+ "hamster-versions",
+ "hamster-watchlist",
+ "serde",
+ "serde_json",
  "sqlx",
  "tokio",
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-system"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "hamster-jobs",
+ "percent-encoding",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-tags"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-transcode"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
 ]
 
 [[package]]
@@ -622,9 +886,41 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-catalog",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-versions"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-playback",
+ "hamster-transcode",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-watchlist"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
  "tracing",
  "uuid",
 ]
@@ -1018,6 +1314,12 @@ dependencies = [
  "pkg-config",
  "vcpkg",
 ]
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "litemap"
@@ -1464,6 +1766,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -1472,6 +1775,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -1508,6 +1812,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rsa"
 version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1532,6 +1845,19 @@ name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
+
+[[package]]
+name = "rustix"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+dependencies = [
+ "bitflags",
+ "errno",
+ "libc",
+ "linux-raw-sys",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "rustls"
@@ -2034,6 +2360,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.4",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

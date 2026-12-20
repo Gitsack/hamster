@@ -1,0 +1,113 @@
+.integration-view {
+  width: min(100%, 860px);
+  margin-inline: auto;
+}
+.integration-view nav,
+.integration-actions,
+.integration-row,
+.integration-view .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.integration-view nav {
+  margin-block: 16px;
+  overflow: auto;
+}
+.integration-view nav button {
+  border: 0;
+  color: var(--dim);
+}
+.integration-view nav [aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--tray);
+}
+.integration-row {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.integration-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.integration-row span,
+.integration-actions p,
+.integration-actions .remove {
+  margin-right: auto;
+}
+.integration-row small {
+  display: block;
+  color: var(--dim);
+  margin-top: 3px;
+}
+.integration-view .integration-name {
+  flex: 1;
+  text-align: left;
+  justify-content: space-between;
+  border: 0;
+  height: auto;
+  padding: 6px 6px 6px 0;
+}
+.integration-view fieldset,
+.integration-events {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.integration-view fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.integration-view label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.integration-view .full {
+  grid-column: 1/-1;
+}
+.integration-view .check {
+  align-self: end;
+  height: 36px;
+}
+.integration-view input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+.integration-events {
+  gap: 4px;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  padding-block: 12px;
+  border-top: 1px solid var(--line);
+}
+.integration-actions {
+  margin-block: 16px;
+  justify-content: flex-end;
+}
+.integration-view .remove,
+.integration-view .fail {
+  color: var(--red);
+}
+.integration-view .ok,
+.integration-view [role='status'] {
+  color: var(--green);
+}
+.integration-view h2 {
+  margin-block: 24px 12px;
+}
+@media (max-width: 570px) {
+  .integration-view fieldset {
+    grid-template-columns: 1fr;
+  }
+  .integration-row button {
+    padding-inline: 7px;
+  }
+  .integration-view nav {
+    gap: 0;
+  }
+  .integration-view nav button {
+    padding-inline: 8px;
+  }
+}

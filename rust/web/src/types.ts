@@ -1,7 +1,10 @@
+import type { ReactNode } from 'react'
+export type Media = { src: string; kind: 'audio' | 'video'; duration?: number }
+type Playable = { media?: Media; downloadUrl?: string }
 export const sections = ['movies', 'tvshows', 'albums', 'artists', 'books', 'authors'] as const
 export type Section = (typeof sections)[number]
 export type Target = { section: Section; id: string }
-export type DetailRow = {
+export type DetailRow = Playable & {
   title: string
   meta?: string
   group?: string
@@ -29,17 +32,19 @@ export type LibraryItem = {
   hasFile: boolean
   addedAt: string
 }
-export type ItemDetail = LibraryItem & {
-  rows?: DetailRow[]
-  facts?: { label: string; value: string }[]
-  backdropUrl: string | null
-  movieFile: {
-    path: string
-    size: number | string
-    quality: unknown
-    summary: string | null
-  } | null
-}
+export type ItemDetail = LibraryItem &
+  Playable & {
+    rows?: DetailRow[]
+    facts?: { label: string; value: string }[]
+    backdropUrl: string | null
+    movieFile: {
+      id?: string
+      path: string
+      size: number | string
+      quality: unknown
+      summary: string | null
+    } | null
+  }
 export type ScanPreview = {
   files: {
     path: string
@@ -53,6 +58,12 @@ export type ScanPreview = {
   failures: number
 }
 export type Props = {
+  api?: import('./api').Api
+  enabled?: Section[]
+  writable?: boolean
+  checkSession?: () => Promise<void>
+  tools?: ReactNode
+  actions?: (item: ItemDetail, section: Section) => ReactNode
   section: Section
   selectedId?: string
   navigate: (section: Section, id?: string) => void

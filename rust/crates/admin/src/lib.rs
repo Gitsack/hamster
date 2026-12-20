@@ -1,0 +1,426 @@
+//! Settings management. The server applies the administrator and write-mode guards.
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::get,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+mod accounts;
+mod connections;
+mod filesystem;
+type Error = (StatusCode, Json<Value>);
+type Reply = Result<Json<Value>, Error>;
+fn bad(message: &str) -> Error {
+    (StatusCode::BAD_REQUEST, Json(json!({"error":message})))
+}
+fn conflict() -> Error {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({"error":"Already exists or still referenced by another record"})),
+    )
+}
+fn missing() -> Error {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error":"Record not found"})),
+    )
+}
+fn db(e: sqlx::Error) -> Error {
+    if let Some(err) = e.as_database_error() {
+        if err.is_unique_violation() || err.is_foreign_key_violation() {
+            return conflict();
+        }
+        if err.is_check_violation() {
+            return bad("Invalid setting");
+        }
+    }
+    tracing::error!(code=?e.as_database_error().and_then(|e|e.code()),"settings query failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Settings unavailable"})),
+    )
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Resource {
+    Folder,
+    Profile,
+    Indexer,
+    Client,
+}
+use Resource::*;
+impl Resource {
+    fn table(self) -> &'static str {
+        match self {
+            Folder => "root_folders",
+            Profile => "quality_profiles",
+            Indexer => "indexers",
+            Client => "download_clients",
+        }
+    }
+    fn fields(self) -> &'static str {
+        match self {
+            Folder => "'path',path,'mediaType',media_type",
+            Profile => {
+                "'items',items,'cutoff',cutoff,'upgradeAllowed',upgrade_allowed,'mediaType',media_type"
+            }
+            Indexer => {
+                "'type',type,'priority',priority,'enabled',enabled,'url',settings->>'baseUrl','categories',settings->'categories'"
+            }
+            Client => {
+                "'type',type,'priority',priority,'enabled',enabled,'host',settings->>'host','port',settings->'port','useSsl',settings->'useSsl','username',settings->>'username','category',settings->>'category'"
+            }
+        }
+    }
+}
+pub fn router() -> Router<PgPool> {
+    let mut r = Router::new()
+        .merge(accounts::router())
+        .merge(filesystem::router())
+        .route("/settings", get(settings).put(update_settings));
+    for (path, resource) in [
+        ("/rootfolders", Folder),
+        ("/qualityprofiles", Profile),
+        ("/indexers", Indexer),
+        ("/downloadclients", Client),
+    ] {
+        r = r.merge(
+            Router::new()
+                .route(path, get(index).post(create))
+                .route(
+                    &format!("{path}/{{id}}"),
+                    get(show).put(update).delete(remove),
+                )
+                .layer(Extension(resource)),
+        );
+    }
+    r
+}
+async fn load(pool: &PgPool, r: Resource, id: Option<Uuid>) -> Result<Vec<Value>, Error> {
+    // Only static identifiers and explicit response fields. Never serialize credentials.
+    let sql = format!(
+        "SELECT jsonb_build_object('id',id,'name',name,{}) FROM {} WHERE ($1::uuid IS NULL OR id=$1) ORDER BY {}name,id",
+        r.fields(),
+        r.table(),
+        if matches!(r, Indexer | Client) {
+            "priority,"
+        } else {
+            ""
+        }
+    );
+    let mut rows = sqlx::query_scalar::<_, Value>(&sql)
+        .bind(id)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+    for item in &mut rows {
+        if r == Indexer
+            && item["url"]
+                .as_str()
+                .is_some_and(|s| !connections::safe_url(s))
+        {
+            item["url"] = Value::Null;
+        }
+        if r == Client
+            && item["host"]
+                .as_str()
+                .is_some_and(|s| !connections::safe_host(s))
+        {
+            item["host"] = Value::Null;
+        }
+        if let Some(s) = item["items"].as_str() {
+            item["items"] = serde_json::from_str(s).unwrap_or(json!([]));
+        }
+    }
+    Ok(rows)
+}
+async fn index(State(pool): State<PgPool>, Extension(r): Extension<Resource>) -> Reply {
+    Ok(Json(Value::Array(load(&pool, r, None).await?)))
+}
+async fn show(
+    State(pool): State<PgPool>,
+    Extension(r): Extension<Resource>,
+    Path(id): Path<Uuid>,
+) -> Reply {
+    load(&pool, r, Some(id))
+        .await?
+        .pop()
+        .map(Json)
+        .ok_or_else(missing)
+}
+async fn create(
+    State(pool): State<PgPool>,
+    Extension(r): Extension<Resource>,
+    Json(body): Json<Value>,
+) -> Reply {
+    save(pool, r, None, body).await
+}
+async fn update(
+    State(pool): State<PgPool>,
+    Extension(r): Extension<Resource>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> Reply {
+    save(pool, r, Some(id), body).await
+}
+
+const MEDIA: [&str; 4] = ["music", "movies", "tv", "books"];
+fn media(body: &Value) -> Result<Option<&str>, Error> {
+    match body.get("mediaType") {
+        Some(Value::String(s)) if MEDIA.contains(&s.as_str()) => Ok(Some(s)),
+        None | Some(Value::Null) => Ok(None),
+        _ => Err(bad("Unknown media type")),
+    }
+}
+async fn save(pool: PgPool, r: Resource, id: Option<Uuid>, body: Value) -> Reply {
+    let name = body["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 255)
+        .ok_or_else(|| bad("Enter a name"))?;
+    let mut tx = pool.begin().await.map_err(db)?;
+    if let Some(key) = id {
+        lock(&mut tx, r, key).await?;
+    }
+    let key = id.unwrap_or_else(Uuid::new_v4);
+    match r {
+        Folder => {
+            let path = body["path"]
+                .as_str()
+                .ok_or_else(|| bad("Enter a folder path"))?;
+            let old: Option<String> =
+                sqlx::query_scalar("SELECT path FROM root_folders WHERE id=$1")
+                    .bind(id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(db)?;
+            let path = if old.as_deref() == Some(path) {
+                path.to_owned()
+            } else {
+                if id.is_some() {
+                    ensure_unused(&mut tx, r, key).await?
+                }
+                filesystem::directory(path).await?
+            };
+            let sql = if id.is_some() {
+                "UPDATE root_folders SET name=$2,path=$3,media_type=$4,updated_at=now() WHERE id=$1"
+            } else {
+                "INSERT INTO root_folders(id,name,path,media_type,created_at) VALUES($1,$2,$3,$4,now())"
+            };
+            sqlx::query(sql)
+                .bind(key)
+                .bind(name)
+                .bind(path)
+                .bind(media(&body)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        Profile => {
+            let cutoff = body["cutoff"]
+                .as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(|| bad("Enter a cutoff"))?;
+            let items = body["items"]
+                .as_array()
+                .ok_or_else(|| bad("Choose qualities"))?;
+            if items
+                .iter()
+                .any(|i| !i["id"].is_i64() || !i["name"].is_string() || !i["allowed"].is_boolean())
+            {
+                return Err(bad("Invalid quality"));
+            }
+            let sql = if id.is_some() {
+                "UPDATE quality_profiles SET name=$2,media_type=$3,cutoff=$4,items=$5,upgrade_allowed=$6,updated_at=now() WHERE id=$1"
+            } else {
+                "INSERT INTO quality_profiles(id,name,media_type,cutoff,items,upgrade_allowed,created_at) VALUES($1,$2,$3,$4,$5,$6,now())"
+            };
+            sqlx::query(sql)
+                .bind(key)
+                .bind(name)
+                .bind(media(&body)?)
+                .bind(cutoff)
+                .bind(&body["items"])
+                .bind(body["upgradeAllowed"].as_bool().unwrap_or(true))
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+        }
+        Client | Indexer => connections::store(&mut tx, r, key, id.is_some(), name, &body).await?,
+    }
+    tx.commit().await.map_err(db)?;
+    Ok(Json(json!({"id":key})))
+}
+async fn lock(c: &mut PgConnection, r: Resource, id: Uuid) -> Result<(), Error> {
+    sqlx::query(&format!(
+        "SELECT id FROM {} WHERE id=$1 FOR UPDATE",
+        r.table()
+    ))
+    .bind(id)
+    .fetch_optional(c)
+    .await
+    .map_err(db)?
+    .ok_or_else(missing)?;
+    Ok(())
+}
+// Reject every incoming reference, including ON DELETE CASCADE and SET NULL.
+// The row lock prevents new references while checking and deleting.
+async fn ensure_unused(c: &mut PgConnection, r: Resource, id: Uuid) -> Result<(), Error> {
+    let checks=sqlx::query_scalar::<_,String>("SELECT format('SELECT EXISTS(SELECT 1 FROM %s WHERE %I=$1)',f.conrelid::regclass,a.attname)
+        FROM pg_constraint f JOIN pg_attribute a ON a.attrelid=f.conrelid AND a.attnum=f.conkey[1]
+        WHERE f.contype='f' AND f.confrelid=to_regclass($1)").bind(r.table()).fetch_all(&mut *c).await.map_err(db)?;
+    for sql in checks {
+        if sqlx::query_scalar::<_, bool>(&sql)
+            .bind(id)
+            .fetch_one(&mut *c)
+            .await
+            .map_err(db)?
+        {
+            return Err(conflict());
+        }
+    }
+    Ok(())
+}
+async fn remove(
+    State(pool): State<PgPool>,
+    Extension(r): Extension<Resource>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, Error> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    lock(&mut tx, r, id).await?;
+    ensure_unused(&mut tx, r, id).await?;
+    sqlx::query(&format!("DELETE FROM {} WHERE id=$1", r.table()))
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+pub async fn enabled_media(pool: &PgPool) -> Result<Value, StatusCode> {
+    let mut value = sqlx::query_scalar::<_, Value>(
+        "SELECT value FROM app_settings WHERE key='enabledMediaTypes'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .unwrap_or(json!(MEDIA));
+    if let Some(s) = value.as_str() {
+        value = serde_json::from_str(s).unwrap_or(json!(["movies"]))
+    }
+    Ok(value)
+}
+async fn settings(State(pool): State<PgPool>) -> Reply {
+    let value = enabled_media(&pool)
+        .await
+        .map_err(|status| (status, Json(json!({"error":"Settings unavailable"}))))?;
+    Ok(Json(json!({"enabledMediaTypes":value})))
+}
+#[derive(Deserialize)]
+struct General {
+    #[serde(rename = "enabledMediaTypes")]
+    enabled: Vec<String>,
+}
+async fn update_settings(State(pool): State<PgPool>, Json(g): Json<General>) -> Reply {
+    if g.enabled.is_empty() || g.enabled.iter().any(|s| !MEDIA.contains(&s.as_str())) {
+        return Err(bad("Select at least one supported media type"));
+    }
+    sqlx::query("INSERT INTO app_settings(key,value,created_at) VALUES('enabledMediaTypes',$1,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()")
+        .bind(json!(g.enabled)).execute(&pool).await.map_err(db)?;
+    Ok(Json(json!({"enabledMediaTypes":g.enabled})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn settings_crud() -> Result<(), sqlx::Error> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await?;
+        sqlx::raw_sql("SET search_path=pg_temp,pg_catalog;
+            CREATE TEMP TABLE root_folders (LIKE public.root_folders INCLUDING DEFAULTS);
+            CREATE TEMP TABLE quality_profiles (LIKE public.quality_profiles INCLUDING DEFAULTS);
+            CREATE TEMP TABLE download_clients (LIKE public.download_clients INCLUDING DEFAULTS);
+            CREATE TEMP TABLE indexers (LIKE public.indexers INCLUDING DEFAULTS);
+            CREATE TEMP TABLE app_settings (LIKE public.app_settings INCLUDING DEFAULTS INCLUDING INDEXES);
+            ALTER TABLE indexers ADD PRIMARY KEY(id);
+            CREATE TEMP TABLE link (ref uuid REFERENCES indexers(id) ON DELETE CASCADE);
+            INSERT INTO root_folders(name,path,created_at) VALUES('Films','/movies',now())").execute(&pool).await?;
+        let root = load(&pool, Folder, None).await.unwrap().pop().unwrap();
+        let root_id = serde_json::from_value(root["id"].clone()).unwrap();
+        let _ = save(pool.clone(), Folder, Some(root_id), root)
+            .await
+            .unwrap();
+        for (resource, mut data) in [
+            (
+                Profile,
+                json!({"name":"Any","items":[],"cutoff":1,"mediaType":"music"}),
+            ),
+            (
+                Indexer,
+                json!({"name":"Indexer","url":"https://indexer","apiKey":"test-secret"}),
+            ),
+            (
+                Client,
+                json!({"name":"Download","host":"sab","port":8080,"type":"sabnzbd","password":"test-secret"}),
+            ),
+        ] {
+            let result = save(pool.clone(), resource, None, data.clone())
+                .await
+                .unwrap()
+                .0;
+            let key: Uuid = serde_json::from_value(result["id"].clone()).unwrap();
+            let row = load(&pool, resource, Some(key))
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert!(!row.to_string().contains("test-secret"));
+            data["name"] = json!("Renamed");
+            data["apiKey"] = json!("");
+            data["password"] = json!("");
+            let _ = save(pool.clone(), resource, Some(key), data.clone())
+                .await
+                .unwrap();
+            if resource == Indexer {
+                data["url"] = json!("https://other");
+                assert!(save(pool.clone(), resource, Some(key), data).await.is_err());
+                sqlx::query("INSERT INTO link VALUES($1)")
+                    .bind(key)
+                    .execute(&pool)
+                    .await?;
+                assert_eq!(
+                    remove(State(pool.clone()), Extension(resource), Path(key))
+                        .await
+                        .unwrap_err()
+                        .0,
+                    StatusCode::CONFLICT
+                );
+                sqlx::query("DELETE FROM link").execute(&pool).await?;
+            }
+            remove(State(pool.clone()), Extension(resource), Path(key))
+                .await
+                .unwrap();
+        }
+        let _ = update_settings(
+            State(pool.clone()),
+            Json(General {
+                enabled: vec!["tv".into()],
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            settings(State(pool)).await.unwrap().0["enabledMediaTypes"],
+            json!(["tv"])
+        );
+        Ok(())
+    }
+}

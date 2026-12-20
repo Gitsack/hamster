@@ -1,0 +1,22 @@
+WITH filtered AS (
+    SELECT * FROM history
+    WHERE (cardinality($1::text[]) = 0 OR event_type = ANY($1))
+    AND ($2::uuid IS NULL OR movie_id=$2)
+    AND ($3::uuid IS NULL OR tv_show_id=$3)
+    AND ($4::uuid IS NULL OR episode_id=$4)
+    AND ($5::uuid IS NULL OR album_id=$5)
+    AND ($6::uuid IS NULL OR book_id=$6)
+), page AS (
+    SELECT * FROM filtered ORDER BY created_at DESC, id LIMIT $7 OFFSET $8
+)
+SELECT (SELECT count(*) FROM filtered),coalesce(json_agg(json_build_object(
+    'id',h.id,'eventType',h.event_type,'sourceTitle',h.source_title,'quality',h.quality,'createdAt',h.created_at,
+    'downloadId',h.download_id,'data',h.data - 'downloadUrl' - 'guid' - 'apiKey',
+    'media',json_build_object('movieId',h.movie_id,'movieTitle',m.title,'tvShowId',h.tv_show_id,'tvShowTitle',s.title,
+        'episodeId',h.episode_id,'episodeTitle',e.title,'seasonNumber',e.season_number,'episodeNumber',e.episode_number,
+        'albumId',h.album_id,'albumTitle',a.title,'bookId',h.book_id,'bookTitle',b.title)
+) ORDER BY h.created_at DESC,h.id),'[]'::json)
+FROM page h
+LEFT JOIN movies m ON m.id=h.movie_id LEFT JOIN tv_shows s ON s.id=h.tv_show_id
+LEFT JOIN episodes e ON e.id=h.episode_id LEFT JOIN albums a ON a.id=h.album_id
+LEFT JOIN books b ON b.id=h.book_id

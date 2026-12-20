@@ -1,0 +1,141 @@
+.release-view {
+  width: min(100%, 860px);
+  margin-inline: auto;
+}
+.release-view form,
+.release-item,
+.release-confirm,
+.release-filters,
+.release-item span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.release-view form {
+  margin: 16px 0 24px;
+}
+.release-view input {
+  flex: 1;
+}
+.release-view > p {
+  margin-block: 12px;
+}
+.release-filters {
+  margin: 16px 0 12px;
+  flex-wrap: wrap;
+}
+.release-filters strong {
+  margin-right: auto;
+  font-size: 13px;
+}
+.release-item {
+  padding: 15px 0;
+  border-top: 1px solid var(--line);
+  justify-content: space-between;
+}
+.release-item > div:first-child {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.release-item strong {
+  font-weight: 550;
+}
+.release-item p,
+.release-item small {
+  color: var(--dim);
+  font-size: 12px;
+  margin-top: 3px;
+}
+.release-item span {
+  color: var(--green);
+  font-size: 13px;
+}
+.release-item > :last-child {
+  flex-shrink: 0;
+}
+.release-confirm select {
+  max-width: 155px;
+}
+.release-item button,
+.release-view select {
+  height: 32px;
+}
+@media (max-width: 720px) {
+  .release-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .release-confirm {
+    flex-wrap: wrap;
+  }
+  .release-filters strong {
+    width: 100%;
+  }
+}
+.release-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+.release-link input {
+  flex: none;
+  height: 16px;
+  accent-color: var(--accent);
+}
+.connections-panel {
+  width: min(100%, 860px);
+  margin: 28px auto 0;
+  border-top: 1px solid var(--line);
+  padding-block: 18px;
+}
+.connections-panel summary {
+  cursor: pointer;
+  font-size: 15px;
+  font-weight: 600;
+}
+.connections-panel form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin: 18px 0;
+}
+.connections-panel label {
+  display: grid;
+  gap: 6px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.connections-panel .connection-enable,
+.connections-panel .connection-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.connections-panel .connection-enable {
+  align-self: end;
+}
+.connections-panel input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+.connection-actions {
+  grid-column: 1/-1;
+}
+.connections-panel .test-connection {
+  grid-template-columns: 1fr auto;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.connections-panel p,
+.connections-panel ul {
+  font-size: 13px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .connections-panel form {
+    grid-template-columns: 1fr;
+  }
+}

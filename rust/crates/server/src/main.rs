@@ -1,6 +1,10 @@
+mod bootstrap;
+mod calendar;
+mod library;
+mod review;
 use axum::{
     Extension, Router,
-    extract::{DefaultBodyLimit, Request},
+    extract::{DefaultBodyLimit, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::Response,
@@ -22,9 +26,68 @@ async fn admin(
     Ok(next.run(request).await)
 }
 
-fn app(pool: PgPool, assets: PathBuf) -> Router {
+fn enabled(key: &str) -> bool {
+    matches!(env::var(key).as_deref(), Ok("1" | "true"))
+}
+
+async fn policy(
+    State(writable): State<bool>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if !req.method().is_safe() {
+        let path = req.uri().path();
+        if req.headers().contains_key(header::COOKIE)
+            && !req.headers().get("x-hamster").is_some_and(|v| v == "1")
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let preview = path == "/customformats/test"
+            || matches!(
+                path.split('/').collect::<Vec<_>>().as_slice(),
+                ["", "qualityprofiles", _, "test"]
+            );
+        if !writable && !preview && !matches!(path, "/login" | "/logout" | "/scan-preview") {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(next.run(req).await)
+}
+
+fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
     let protected = hamster_movies::router()
         .merge(hamster_tv::router())
+        .merge(hamster_recommendations::router())
+        .merge(hamster_tags::router())
+        .merge(hamster_watchlist::router())
+        .merge(calendar::router())
+        .merge(hamster_account::router())
+        .merge(hamster_playback::router())
+        .merge(hamster_jobs::router())
+        .merge(
+            hamster_admin::router()
+                .merge(hamster_imports::router())
+                .merge(hamster_formats::router())
+                .merge(hamster_integrations::router())
+                .merge(hamster_system::router())
+                .merge(hamster_discovery::router())
+                .merge(hamster_search::router())
+                .merge(library::router())
+                .merge(review::router())
+                .merge(hamster_versions::router())
+                .merge(hamster_tv::admin_router())
+                .merge(hamster_lists::router())
+                .route_layer(middleware::from_fn(admin)),
+        )
+        .route(
+            "/capabilities",
+            get(move |State(pool): State<PgPool>| async move {
+                let media = hamster_admin::enabled_media(&pool).await?;
+                Ok::<_, StatusCode>(axum::Json(
+                    serde_json::json!({"writable":writable,"jobs":jobs,"media":media}),
+                ))
+            }),
+        )
         .merge(hamster_books::router())
         .merge(hamster_music::router())
         .merge(hamster_scanner::router().route_layer(middleware::from_fn(admin)))
@@ -35,7 +98,8 @@ fn app(pool: PgPool, assets: PathBuf) -> Router {
     let api = hamster_auth::router()
         .merge(protected)
         .fallback(|| async { StatusCode::NOT_FOUND })
-        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(DefaultBodyLimit::max(256 * 1024))
+        .layer(middleware::from_fn_with_state(writable, policy))
         .layer(middleware::map_response(
             |mut response: Response| async move {
                 response.headers_mut().insert(
@@ -46,7 +110,7 @@ fn app(pool: PgPool, assets: PathBuf) -> Router {
             },
         ));
     Router::new()
-        .route("/health", get(|| async { "ok" }))
+        .route("/health", get(hamster_system::health))
         .nest("/api/v1", api)
         .fallback_service(ServeDir::new(assets))
         .with_state(pool)
@@ -61,10 +125,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let assets = env::var_os("WEB_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| "web/dist".into());
+    let args: Vec<_> = env::args().skip(1).collect();
+    if let [option, email] = args.as_slice()
+        && option == "--init"
+    {
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&env::var("DATABASE_URL")?)
+            .await?;
+        return bootstrap::init(&pool, email.trim()).await;
+    }
+    if !args.is_empty() {
+        return Err("Usage: hamster-server [--init EMAIL]".into());
+    }
+    let writable = enabled("HAMSTER_WRITABLE");
+    let jobs = writable && enabled("HAMSTER_JOBS");
     let pool = PgPoolOptions::new()
         .max_connections(8)
-        .after_connect(|conn, _| {
+        .after_connect(move |conn, _| {
             Box::pin(async move {
+                if writable {
+                    return Ok(());
+                }
                 sqlx::query("SET default_transaction_read_only = on")
                     .execute(conn)
                     .await?;
@@ -74,8 +156,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&env::var("DATABASE_URL")?)
         .await?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!("Hamster preview listening on {}", listener.local_addr()?);
-    axum::serve(listener, app(pool, assets))
+    if jobs {
+        tokio::spawn(hamster_jobs::run(pool.clone()));
+        if enabled("HAMSTER_AUTO_IMPORT") {
+            tokio::spawn(hamster_imports::run(pool.clone()));
+        }
+    }
+    tracing::info!(
+        writable,
+        jobs,
+        "Hamster preview listening on {}",
+        listener.local_addr()?
+    );
+    axum::serve(listener, app(pool, assets, writable, jobs))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

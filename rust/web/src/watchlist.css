@@ -1,0 +1,78 @@
+.watchlist {
+  margin-inline: auto;
+  max-width: 860px;
+}
+.watch-head,
+.watch-head > div,
+.watchlist li,
+.watchlist li > div:last-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.watch-head,
+.watchlist li {
+  justify-content: space-between;
+  gap: 12px;
+}
+.watch-head button {
+  border: 0;
+  color: var(--dim);
+  padding-inline: 10px;
+}
+.watch-head button[aria-pressed='true'] {
+  color: var(--ink);
+  background: var(--tray);
+}
+.watchlist > p {
+  margin: 18px 0;
+  font-size: 13px;
+}
+.watchlist [role='alert'] {
+  color: var(--red);
+}
+.watchlist ul {
+  padding: 0;
+  list-style: none;
+}
+.watchlist li {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.watchlist li > div:first-child {
+  min-width: 0;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+}
+.watchlist li p {
+  font-size: 13px;
+  margin-top: 3px;
+}
+.watchlist li button {
+  height: 32px;
+  padding: 0 10px;
+}
+.watch-blank {
+  background: var(--panel);
+  padding: 56px 16px;
+  text-align: center;
+  border-radius: 12px;
+}
+.watch-blank svg {
+  height: 24px;
+  width: 24px;
+  color: var(--accent);
+}
+.watch-blank h2 {
+  margin: 10px 0 6px;
+}
+@media (max-width: 600px) {
+  .watch-head input {
+    width: 100%;
+  }
+  .watch-head button {
+    padding-inline: 6px;
+    font-size: 12px;
+  }
+}

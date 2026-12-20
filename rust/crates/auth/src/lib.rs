@@ -1,4 +1,5 @@
-//! Read existing Hamster accounts without modifying Adonis sessions or the database.
+//! Session and catalog-key authentication for existing Hamster accounts.
+mod api_keys;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -60,6 +61,7 @@ pub fn router() -> Router<PgPool> {
         .route("/login", post(login).layer(DefaultBodyLimit::max(8192)))
         .route("/logout", post(logout))
         .route("/me", get(me))
+        .merge(api_keys::router())
 }
 
 // Adonis uses n (cost), not ln (log2 of cost). Support exactly the parameters in
@@ -74,7 +76,33 @@ fn parse_hash(phc: &str) -> Option<([u8; 16], [u8; 64])> {
     ))
 }
 
-fn verify(phc: Option<&str>, password: &str) -> bool {
+/// Write an Adonis-compatible scrypt PHC hash using the same parameters as login.
+pub async fn hash_password(password: String) -> Result<String, StatusCode> {
+    if password.chars().count() < 12 || password.len() > 1024 {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let permit = VERIFIERS
+        .try_acquire()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut salt = [0u8; 16];
+        getrandom::fill(&mut salt).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let params = scrypt::Params::new(14, 8, 1, 64).expect("fixed scrypt parameters");
+        let mut hash = [0; 64];
+        scrypt::scrypt(password.as_bytes(), &salt, &params, &mut hash)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok(format!(
+            "$scrypt$n=16384,r=8,p=1${}${}",
+            STANDARD_NO_PAD.encode(salt),
+            STANDARD_NO_PAD.encode(hash)
+        ))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+}
+
+pub fn verify(phc: Option<&str>, password: &str) -> bool {
     let parsed = phc.and_then(parse_hash);
     // Perform the same scrypt work even for unknown accounts.
     let (salt, expected) = parsed.unwrap_or(([0; 16], [0; 64]));
@@ -148,26 +176,50 @@ async fn login(
         is_admin,
     };
     Ok((
-        [(header::CACHE_CONTROL, "no-store")],
+        [
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::SET_COOKIE, cookie(&token, TTL.as_secs())),
+        ],
         Json(json!({ "user": user, "token": token })),
     )
         .into_response())
 }
 
+fn cookie(token: &str, max_age: u64) -> String {
+    let secure = if std::env::var("SECURE_COOKIES").as_deref() == Ok("true") {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!(
+        "hamster_session={token}; Max-Age={max_age}; Path=/api/v1; HttpOnly; SameSite=Strict{secure}"
+    )
+}
+
 fn key(headers: &HeaderMap) -> Result<Key, StatusCode> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|value| value.len() == 43)
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let token = if let Some(auth) = headers.get(header::AUTHORIZATION) {
+        auth.to_str().ok().and_then(|v| v.strip_prefix("Bearer "))
+    } else {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(';'))
+            .find_map(|s| s.trim().strip_prefix("hamster_session="))
+    }
+    .filter(|value| value.len() == 43)
+    .ok_or(StatusCode::UNAUTHORIZED)?;
     Ok(Sha256::digest(token).into())
 }
 
-async fn logout(headers: HeaderMap) -> Result<StatusCode, StatusCode> {
+async fn logout(headers: HeaderMap) -> Result<Response, StatusCode> {
     let key = key(&headers)?;
     SESSIONS.lock().expect("session lock").remove(&key);
-    Ok(StatusCode::NO_CONTENT)
+    Ok((
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, cookie("", 0))],
+    )
+        .into_response())
 }
 
 fn session(key: Key) -> Result<(Uuid, Key), StatusCode> {
@@ -209,7 +261,12 @@ async fn me(State(pool): State<PgPool>, headers: HeaderMap) -> Result<Json<User>
 }
 
 pub async fn require_user(State(pool): State<PgPool>, mut req: Request, next: Next) -> Response {
-    match authenticated(&pool, req.headers()).await {
+    let user = if req.headers().contains_key("x-api-key") {
+        api_keys::authenticate(&pool, req.method(), req.uri().path(), req.headers()).await
+    } else {
+        authenticated(&pool, req.headers()).await
+    };
+    match user {
         Ok(user) => {
             req.extensions_mut().insert(user);
             next.run(req).await
@@ -255,7 +312,10 @@ mod tests {
             if expired {
                 SESSIONS.lock().unwrap().get_mut(&k).unwrap().expires = Instant::now();
             } else {
-                assert_eq!(logout(headers).await.unwrap(), StatusCode::NO_CONTENT);
+                assert_eq!(
+                    logout(headers).await.unwrap().status(),
+                    StatusCode::NO_CONTENT
+                );
             }
             assert_eq!(session(k), Err(StatusCode::UNAUTHORIZED));
         }

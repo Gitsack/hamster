@@ -1,0 +1,360 @@
+//! Admin-only discovery and atomic additions. Provider requests always precede writes.
+mod providers;
+pub use providers::recommend;
+mod store;
+
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+type Error = (StatusCode, Json<Value>);
+fn problem(code: StatusCode, message: &str) -> Error {
+    (code, Json(json!({"error":message})))
+}
+fn bad(message: &str) -> Error {
+    problem(StatusCode::UNPROCESSABLE_ENTITY, message)
+}
+fn duplicate() -> Error {
+    problem(StatusCode::CONFLICT, "Already in your library.")
+}
+fn db(e: sqlx::Error) -> Error {
+    if e.as_database_error()
+        .is_some_and(|e| e.is_unique_violation())
+    {
+        return duplicate();
+    }
+    tracing::error!(%e,"discovery database error");
+    problem(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Could not save this title.",
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Movies,
+    Tvshows,
+    Books,
+    Albums,
+    Authors,
+    Artists,
+}
+use Kind::*;
+
+impl Kind {
+    fn media(self) -> &'static str {
+        match self {
+            Movies => "movies",
+            Tvshows => "tv",
+            Books | Authors => "books",
+            Artists | Albums => "music",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Search {
+    kind: Kind,
+    q: String,
+}
+
+#[derive(Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Metadata {
+    title: String,
+    year: Option<i32>,
+    creator: Option<String>,
+    creator_id: Option<String>,
+    provider_id: Option<String>,
+    image: Option<String>,
+    overview: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Addition {
+    kind: Kind,
+    root_folder_id: Uuid,
+    quality_profile_id: Option<Uuid>,
+    #[serde(flatten)]
+    data: Metadata,
+    #[serde(default)]
+    entries: Vec<String>,
+    number: Option<i32>,
+    #[serde(default)]
+    fetch_tracks: bool,
+}
+
+struct Group {
+    number: i32,
+    title: String,
+    entries: Vec<(i32, String)>,
+}
+
+impl Addition {
+    fn validate(&mut self) -> Result<(), Error> {
+        let d = &mut self.data;
+        d.title = d.title.trim().to_owned();
+        if let Some(name) = &mut d.creator {
+            *name = name.trim().to_owned()
+        }
+        let valid = |s: &str| {
+            !s.trim().is_empty() && s.chars().count() <= 255 && !s.chars().any(char::is_control)
+        };
+        if !valid(&d.title) || d.year.is_some_and(|y| !(1000..=9999).contains(&y)) {
+            return Err(bad("Enter a title and an optional four-digit year."));
+        }
+        if matches!(self.kind, Albums | Books) && !d.creator.as_deref().is_some_and(valid) {
+            return Err(bad("Enter an artist or author."));
+        }
+        for id in [&d.provider_id, &d.creator_id].into_iter().flatten() {
+            let ok = match self.kind {
+                Movies | Tvshows => id.parse::<u32>().is_ok_and(|n| n > 0),
+                Albums | Artists => Uuid::parse_str(id).is_ok(),
+                Books | Authors => {
+                    id.len() < 80
+                        && (id.starts_with("/works/OL") || id.starts_with("/authors/OL"))
+                        && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'/')
+                }
+            };
+            if !ok {
+                return Err(bad("Invalid provider identifier."));
+            }
+        }
+        if let Some(image) = &d.image
+            && (image.len() > 255
+                || ![
+                    "https://image.tmdb.org/",
+                    "https://covers.openlibrary.org/",
+                    "https://coverartarchive.org/",
+                ]
+                .iter()
+                .any(|base| image.starts_with(base)))
+        {
+            return Err(bad("Invalid cover URL."));
+        }
+        if self.entries.len() > 500
+            || !self.entries.iter().all(|s| valid(s))
+            || !(1..=999).contains(&self.number.unwrap_or(1))
+        {
+            return Err(bad(
+                "Enter up to 500 titles with at most 255 characters per line.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn router() -> Router<PgPool> {
+    Router::new()
+        .route("/discovery/search", get(search))
+        .route("/discovery", post(add))
+}
+
+async fn search(Query(s): Query<Search>) -> Result<Json<Vec<Metadata>>, Error> {
+    let q = s.q.trim();
+    if q.is_empty() || q.len() > 256 {
+        return Err(bad("Enter a short search term."));
+    }
+    providers::search(s.kind, q).await.map(Json)
+}
+
+async fn add(
+    State(pool): State<PgPool>,
+    Json(mut item): Json<Addition>,
+) -> Result<(StatusCode, Json<Value>), Error> {
+    item.validate()?;
+    let groups = if let (Tvshows, Some(id)) = (item.kind, item.data.provider_id.as_deref()) {
+        providers::seasons(id).await?
+    } else if item.kind == Albums && item.fetch_tracks && item.entries.is_empty() {
+        let id = item
+            .data
+            .provider_id
+            .as_deref()
+            .ok_or_else(|| bad("Select an album first."))?;
+        providers::tracks(id).await?
+    } else if matches!(item.kind, Tvshows | Albums) && !item.entries.is_empty() {
+        let number = item.number.unwrap_or(1);
+        vec![Group {
+            number,
+            title: format!("Season {number}"),
+            entries: std::mem::take(&mut item.entries)
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| (i as i32 + 1, s))
+                .collect(),
+        }]
+    } else {
+        Vec::new()
+    };
+    let mut tx = pool.begin().await.map_err(db)?;
+    let id = store::insert(&mut tx, &item, &groups).await?;
+    tx.commit().await.map_err(db)?;
+    Ok((StatusCode::CREATED, Json(json!({"id":id}))))
+}
+
+/// A provider list contains titles rather than complete episode guides. Reuse
+/// discovery validation and insertion inside the caller's transaction, without
+/// fetching network metadata while holding a database connection.
+pub struct ListVideo {
+    pub title: String,
+    pub year: Option<i32>,
+    pub imdb_id: Option<String>,
+    pub tmdb_id: Option<String>,
+}
+
+pub async fn import_video(
+    conn: &mut sqlx::PgConnection,
+    video: ListVideo,
+    is_show: bool,
+    root_folder_id: Uuid,
+    quality_profile_id: Option<Uuid>,
+) -> Result<bool, Error> {
+    let kind = if is_show { Tvshows } else { Movies };
+    let mut addition = Addition {
+        kind,
+        root_folder_id,
+        quality_profile_id,
+        data: Metadata {
+            title: video.title,
+            year: video.year,
+            provider_id: video.tmdb_id,
+            ..Default::default()
+        },
+        entries: Vec::new(),
+        number: None,
+        fetch_tracks: false,
+    };
+    addition.validate()?;
+    let table = if is_show { "tv_shows" } else { "movies" };
+    sqlx::query("SELECT pg_advisory_xact_lock(764812329)")
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    if let Some(imdb) = &video.imdb_id
+        && sqlx::query_scalar::<_, bool>(&format!(
+            "SELECT EXISTS(SELECT FROM {table} WHERE imdb_id=$1)"
+        ))
+        .bind(imdb)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db)?
+    {
+        return Ok(false);
+    }
+    let id = match store::insert(conn, &addition, &[]).await {
+        Err((StatusCode::CONFLICT, _)) => return Ok(false),
+        result => result?,
+    };
+    if let Some(imdb) = video.imdb_id {
+        sqlx::query(&format!("UPDATE {table} SET imdb_id=$1 WHERE id=$2"))
+            .bind(imdb)
+            .bind(id)
+            .execute(conn)
+            .await
+            .map_err(db)?;
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::PgPoolOptions;
+    #[test]
+    fn rejects_invalid_provider_ids_and_covers() {
+        for fields in [
+            json!({"providerId":"../1"}),
+            json!({"image":"file:///bad"}),
+            json!({"entries":[""]}),
+        ] {
+            let mut data = json!({"kind":"tvshows","title":"Test","rootFolderId":Uuid::nil()});
+            data.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            assert!(
+                serde_json::from_value::<Addition>(data)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn manual_additions_use_the_migrated_schema() -> Result<(), sqlx::Error> {
+        let db = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await?;
+        sqlx::query("SET search_path TO pg_temp, pg_catalog")
+            .execute(&db)
+            .await?;
+        for name in [
+            "root_folders",
+            "quality_profiles",
+            "movies",
+            "tv_shows",
+            "seasons",
+            "episodes",
+            "books",
+            "authors",
+            "albums",
+            "artists",
+            "tracks",
+        ] {
+            sqlx::query(&format!(
+                "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES)"
+            ))
+            .execute(&db)
+            .await?;
+        }
+        let root:Uuid=sqlx::query_scalar("INSERT INTO root_folders(name,path,created_at) VALUES('Library','/test',now()) RETURNING id").fetch_one(&db).await?;
+        for kind in [Movies, Tvshows, Artists, Albums, Authors, Books] {
+            let mut data = json!({"kind":kind,"rootFolderId":root,"title":"Test","year":2024,"creator":"Test"});
+            if matches!(kind, Tvshows | Albums) {
+                data["entries"] = json!(["Pilot", "Home"])
+            }
+            let (status, _) = add(
+                State(db.clone()),
+                Json(serde_json::from_value(data.clone()).unwrap()),
+            )
+            .await
+            .unwrap();
+            assert_eq!(status, StatusCode::CREATED);
+            assert_eq!(
+                add(
+                    State(db.clone()),
+                    Json(serde_json::from_value(data).unwrap())
+                )
+                .await
+                .unwrap_err()
+                .0,
+                StatusCode::CONFLICT
+            );
+        }
+        for (table, n) in [
+            ("episodes", 2),
+            ("tracks", 2),
+            ("artists", 1),
+            ("authors", 1),
+        ] {
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
+                    .fetch_one(&db)
+                    .await?,
+                n
+            );
+        }
+        db.close().await;
+        Ok(())
+    }
+}

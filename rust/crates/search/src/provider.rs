@@ -1,0 +1,284 @@
+use super::*;
+use reqwest::{Client, RequestBuilder, Url};
+
+pub struct Source {
+    pub id: Uuid,
+    pub name: String,
+    pub prowlarr: bool,
+    pub cfg: Value,
+}
+
+pub struct Hit {
+    pub title: String,
+    pub size: Option<i64>,
+    pub provider: String,
+    pub torrent: bool,
+    pub url: Option<Url>,
+}
+
+pub async fn sources(pool: &PgPool) -> Result<Vec<Source>, Error> {
+    let rows = sqlx::query_as::<_,(Uuid,String,bool,Value)>(
+        "SELECT id,name,false,settings FROM (
+            SELECT id,name,settings FROM indexers WHERE enabled AND supports_search AND type='newznab'
+            ORDER BY priority,id LIMIT 15
+        ) direct
+        UNION ALL
+        (SELECT id,'Prowlarr',true,jsonb_build_object('baseUrl',base_url,'apiKey',api_key,'categories',sync_categories)
+        FROM prowlarr_configs WHERE sync_enabled ORDER BY id LIMIT 1)"
+    ).fetch_all(pool).await.map_err(db)?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, prowlarr, cfg)| Source {
+            id,
+            name,
+            prowlarr,
+            cfg: decode(cfg),
+        })
+        .collect())
+}
+
+pub fn http() -> Result<Client, ()> {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| ())
+}
+
+pub async fn read(request: RequestBuilder, max: usize) -> Result<Vec<u8>, ()> {
+    let mut resp = request.send().await.map_err(|_| ())?;
+    if !resp.status().is_success() {
+        return Err(());
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| ())? {
+        if data.len() + chunk.len() > max {
+            return Err(());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+impl Source {
+    fn base(&self) -> Option<Url> {
+        let raw = self.cfg["baseUrl"].as_str()?.trim_end_matches('/');
+        let url = Url::parse(&format!("{raw}/")).ok()?;
+        (matches!(url.scheme(), "http" | "https")
+            && url.host().is_some()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none())
+        .then_some(url)
+    }
+
+    fn link(&self, raw: &str) -> Option<Url> {
+        if raw.is_empty() || raw.len() > 4096 {
+            return None;
+        }
+        let base = self.base()?;
+        let url = base.join(raw).ok()?;
+        // Never follow a result onto a different origin, including redirectors.
+        // Requests use a redirect-disabled client and an explicit base path.
+        (url.origin() == base.origin()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.path().starts_with(base.path())
+            && !url.path().contains('%')
+            && url.fragment().is_none())
+        .then_some(url)
+    }
+
+    pub async fn search(&self, query: &str) -> Result<Vec<Hit>, ()> {
+        let base = self.base().ok_or(())?;
+        let key = self.cfg["apiKey"].as_str().unwrap_or_default();
+        let http = http()?;
+        let request = if self.prowlarr {
+            let mut r = http
+                .get(base.join("api/v1/search").map_err(|_| ())?)
+                .header("X-Api-Key", key)
+                .query(&[("query", query), ("type", "search"), ("limit", "100")]);
+            if let Some(categories) = self.cfg["categories"].as_array() {
+                let cats = categories
+                    .iter()
+                    .filter_map(Value::as_u64)
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if !cats.is_empty() {
+                    r = r.query(&[("categories", cats)])
+                }
+            }
+            r
+        } else {
+            let url = if base.path().ends_with("/api/") {
+                base.as_str().trim_end_matches('/').to_owned()
+            } else {
+                format!("{base}api")
+            };
+            let mut r = http.get(url).query(&[
+                ("q", query),
+                ("t", "search"),
+                ("limit", "100"),
+                ("apikey", key),
+            ]);
+            if let Some(cats) = self.cfg["categories"].as_array() {
+                let cats = cats
+                    .iter()
+                    .filter_map(Value::as_u64)
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if !cats.is_empty() {
+                    r = r.query(&[("cat", cats)])
+                }
+            }
+            r
+        };
+        let body = read(request, 2_097_152).await?;
+        let mut hits = if self.prowlarr {
+            self.json(&body)?
+        } else {
+            self.xml(std::str::from_utf8(&body).map_err(|_| ())?)?
+        };
+        hits.retain(|hit| {
+            let title = hit.title.trim();
+            !title.is_empty()
+                && title.len() <= 500
+                && hit.provider.len() <= 255
+                && (key.is_empty() || (!title.contains(key) && !hit.provider.contains(key)))
+        });
+        Ok(hits)
+    }
+
+    fn json(&self, body: &[u8]) -> Result<Vec<Hit>, ()> {
+        let rows: Vec<Value> = serde_json::from_slice(body).map_err(|_| ())?;
+        Ok(rows
+            .iter()
+            .take(100)
+            .filter_map(|row| {
+                Some(Hit {
+                    title: row["title"].as_str()?.to_owned(),
+                    size: row["size"].as_i64(),
+                    provider: row["indexer"].as_str().unwrap_or(&self.name).into(),
+                    torrent: row["protocol"] == "torrent",
+                    url: row["downloadUrl"].as_str().and_then(|v| self.link(v)),
+                })
+            })
+            .collect())
+    }
+
+    fn xml(&self, body: &str) -> Result<Vec<Hit>, ()> {
+        let doc = roxmltree::Document::parse_with_options(
+            body,
+            roxmltree::ParsingOptions {
+                nodes_limit: 60000,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| ())?;
+        let channel = doc
+            .descendants()
+            .find(|n| n.has_tag_name("channel"))
+            .ok_or(())?;
+        Ok(channel
+            .children()
+            .filter(|n| n.has_tag_name("item"))
+            .take(100)
+            .filter_map(|item| {
+                let text = |tag: &str| item.children().find(|c| c.has_tag_name(tag))?.text();
+                let enclosure = item.children().find(|c| c.has_tag_name("enclosure"));
+                let size = enclosure
+                    .and_then(|e| e.attribute("length"))
+                    .or_else(|| text("size"))
+                    .or_else(|| {
+                        item.children()
+                            .find(|c| c.attribute("name") == Some("size"))?
+                            .attribute("value")
+                    });
+                let torrent = enclosure
+                    .and_then(|e| e.attribute("type"))
+                    .is_some_and(|s| s.contains("torrent"));
+                let url = enclosure
+                    .and_then(|e| e.attribute("url"))
+                    .or_else(|| text("link"))
+                    .and_then(|s| self.link(s));
+                Some(Hit {
+                    title: text("title")?.into(),
+                    size: size.and_then(|s| s.parse().ok()),
+                    provider: self.name.clone(),
+                    torrent,
+                    url,
+                })
+            })
+            .collect())
+    }
+
+    pub async fn download(&self, url: Url, torrent: bool) -> Result<Vec<u8>, ()> {
+        let url = self.link(url.as_str()).ok_or(())?;
+        let mut request = http()?.get(url);
+        if self.prowlarr {
+            request = request.header("X-Api-Key", self.cfg["apiKey"].as_str().ok_or(())?)
+        }
+        let data = read(request, 8_388_608).await?;
+        if torrent {
+            if !data.starts_with(b"d") || !data.ends_with(b"e") {
+                return Err(());
+            }
+        } else {
+            let xml = std::str::from_utf8(&data).map_err(|_| ())?;
+            // NZB 1.1 uses a public DOCTYPE. Never resolve external references
+            // or allow the descriptor to introduce entity declarations.
+            if xml.contains("<!ENTITY") {
+                return Err(());
+            }
+            let doc = roxmltree::Document::parse_with_options(
+                xml,
+                roxmltree::ParsingOptions {
+                    allow_dtd: true,
+                    entity_resolver: None,
+                    nodes_limit: 200000,
+                },
+            )
+            .map_err(|_| ())?;
+            if doc.root_element().tag_name().name() != "nzb" {
+                return Err(());
+            }
+        }
+        Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_links_outside_the_configured_origin_and_prefix() {
+        let src = Source {
+            id: Uuid::new_v4(),
+            name: "Index".into(),
+            prowlarr: true,
+            cfg: json!({"baseUrl":"https://index.invalid/sub"}),
+        };
+        for url in [
+            "https://index.invalid.evil/sub/a",
+            "//other.invalid/sub/d",
+            "file:///sub/x",
+            "https://u@Index.invalid/sub/x",
+            "/sub/../d",
+            "/sub/%2f..%2fother",
+            "/admin",
+        ] {
+            assert!(src.link(url).is_none(), "{url}");
+        }
+        let rows=src.json(br#"[{"title":"Test","downloadUrl":"/sub/release?id=1","protocol":"torrent","size":12}]"#).unwrap();
+        assert_eq!(
+            rows[0].url.as_ref().unwrap().as_str(),
+            "https://index.invalid/sub/release?id=1"
+        );
+        assert!(rows[0].torrent);
+        assert!(src.xml("<error code='100'/>").is_err());
+    }
+}

@@ -1,0 +1,51 @@
+.sys {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.sys h2 {
+  font-size: 15px;
+  letter-spacing: -0.01em;
+}
+.sys > h2,
+.sys-title:not(:first-child) {
+  margin-top: 16px;
+}
+.sys p:not([role='alert']),
+.sys small {
+  color: var(--dim);
+  font-size: 13px;
+}
+.sys-title,
+.sys-row,
+.sys-actions,
+.sys a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sys-title {
+  justify-content: space-between;
+}
+.sys-row {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 0 10px;
+}
+.sys-row small {
+  margin-inline-start: auto;
+}
+.sys a {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+}
+.sys summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.sys details[open] summary {
+  margin-bottom: 8px;
+}

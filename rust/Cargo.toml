@@ -15,3 +15,10 @@ hamster-auth = { path = "crates/auth" }
 
 [profile.dev]
 debug = "line-tables-only"
+
+# Keep password verification responsive in debug builds without reducing its cost.
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3

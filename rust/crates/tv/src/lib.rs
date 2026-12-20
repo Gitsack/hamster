@@ -1,4 +1,6 @@
-//! Read-only TV library. Mount behind the API auth middleware.
+//! TV library. Mount admin_router behind the admin and write gates.
+mod actions;
+pub use actions::admin_router;
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},

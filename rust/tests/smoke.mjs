@@ -1,9 +1,9 @@
-// Run from a checkout with npm ci, cargo build, and the original Adonis migrations
+// Run from a checkout with npm ci, cargo build, FFmpeg and ffprobe. Use Adonis migrations
 // applied to a dedicated local hamster_smoke database. No external API required.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -53,7 +53,32 @@ async function seed() {
     parallelization: 1,
     maxMemory: 33554432,
   }).make(password)
-  await writeFile(join(folder, filename), 'example')
+  // Exercise an actual codec change, including audio, with no external media.
+  execFileSync(
+    'ffmpeg',
+    [
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc2=s=160x90:r=10',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=440',
+      '-t',
+      '2',
+      '-c:v',
+      'mpeg4',
+      '-threads',
+      '1',
+      '-c:a',
+      'pcm_s16le',
+      join(folder, filename),
+    ],
+    { timeout: 15000 }
+  )
   await writeFile(join(folder, 'notes.txt'), 'ignore')
   await db.query(
     `INSERT INTO users (email, password, is_admin, created_at)
@@ -72,8 +97,8 @@ async function seed() {
   )
   await db.query(
     `INSERT INTO movie_files (movie_id, relative_path, size_bytes, created_at)
-     VALUES ($1, $2, 7, now())`,
-    [id, filename]
+     VALUES ($1, $2, $3, now())`,
+    [id, filename, (await readFile(join(folder, filename))).length]
   )
   await db.query("INSERT INTO tv_shows (id, title, created_at) VALUES ($1, 'Skyline', now())", [
     showId,
@@ -147,6 +172,70 @@ async function checkLibrary(token) {
   assert.equal(album.tracks[0].trackNumber, 1)
 }
 
+async function checkPlayback(fileId) {
+  const api = 'http://' + bind + '/api/v1'
+  const login = await fetch(api + '/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: reader, password }),
+    signal: AbortSignal.timeout(30000),
+  })
+  assert.equal(login.status, 200)
+  const session = login.headers.getSetCookie().find((value) => value.startsWith('hamster_session='))
+  assert.ok(session, 'Missing session cookie')
+  assert.match(session, /;\s*HttpOnly(?:;|$)/i)
+  const cookie = session.split(';')[0]
+  async function browser(path, status, method = 'GET', headers = {}) {
+    const response = await fetch(api + path, {
+      method,
+      headers: { cookie, ...headers },
+      signal: AbortSignal.timeout(30000),
+    })
+    assert.equal(response.status, status, method + ' ' + path + ' returned ' + response.status)
+    return response
+  }
+  assert.equal((await (await browser('/me', 200)).json()).email, reader)
+  const path = '/playback/movie/' + fileId
+  await request(path, 401)
+  const source = await readFile(join(folder, filename))
+  const head = await browser(path, 200, 'HEAD')
+  assert.equal(head.headers.get('accept-ranges'), 'bytes')
+  assert.equal(Number(head.headers.get('content-length')), source.length)
+  assert.equal(head.body, null)
+  const fragment = await browser(path, 206, 'GET', { Range: 'bytes=5-31' })
+  assert.equal(fragment.headers.get('content-range'), 'bytes 5-31/' + source.length)
+  assert.deepEqual(Buffer.from(await fragment.arrayBuffer()), source.subarray(5, 32))
+  await browser(path, 416, 'GET', { Range: 'bytes=' + source.length + '-' })
+  const direct = await browser(path, 200)
+  assert.deepEqual(Buffer.from(await direct.arrayBuffer()), source)
+
+  const converted = await browser(path + '?transcode=1&start=0.1', 200)
+  assert.match(converted.headers.get('content-type'), /^video\/mp4/)
+  const probe = execFileSync(
+    'ffprobe',
+    [
+      '-loglevel',
+      'error',
+      '-count_packets',
+      '-show_entries',
+      'stream=codec_name,nb_read_packets',
+      '-of',
+      'json',
+      'pipe:0',
+    ],
+    { input: Buffer.from(await converted.arrayBuffer()), timeout: 15000 }
+  )
+  const { streams } = JSON.parse(probe)
+  assert.deepEqual(streams.map((stream) => stream.codec_name).sort(), ['aac', 'h264'])
+  assert.ok(streams.every((stream) => Number(stream.nb_read_packets) > 0))
+
+  await browser('/logout', 403, 'POST')
+  await browser('/me', 200)
+  await browser('/logout', 204, 'POST', { 'X-Hamster': '1' })
+  await browser('/me', 401)
+  await browser(path, 401)
+}
+
 async function check() {
   await request('/movies', 401)
   await request('/login', 401, null, { email, password: 'wrong' })
@@ -164,10 +253,21 @@ async function check() {
   await request('/movies/' + randomUUID(), 404, member.token)
 
   await checkLibrary(member.token)
+  await checkPlayback(details.movieFile.id)
   const { token, user } = await request('/login', 200, null, { email, password })
   assert.equal(user.isAdmin, true)
   assert.equal(user.password, undefined)
   assert.deepEqual(await request('/me', 200, token), user)
+  assert.equal(
+    (
+      await fetch('http://' + bind + '/api/v1/movies/' + id, {
+        method: 'PUT',
+        headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ monitored: false }),
+      })
+    ).status,
+    403
+  )
   const roots = await request('/scan-roots', 200, token)
   assert.ok(roots.some((root) => root.id === id))
   await request('/scan-preview', 404, token, { rootFolderId: randomUUID() })
@@ -185,7 +285,7 @@ async function check() {
   await request('/logout', 204, token, {})
   await request('/me', 401, token)
   console.log(
-    'Passed Adonis scrypt, permissions, movie, TV, book and music libraries, local scan and logout'
+    'Passed Adonis scrypt, permissions, movie, TV, book and music libraries, local scan, Range playback, FFmpeg and cookie logout'
   )
 }
 
@@ -200,7 +300,15 @@ try {
   seeded = true
   server = spawn(binary, [], {
     stdio: 'inherit',
-    env: { ...process.env, BIND_ADDR: bind, TMDB_API_KEY: '' },
+    env: {
+      ...process.env,
+      HAMSTER_WRITABLE: 'false',
+      HAMSTER_JOBS: 'false',
+      HAMSTER_AUTO_IMPORT: 'false',
+      HAMSTER_NOTIFICATIONS: 'false',
+      BIND_ADDR: bind,
+      TMDB_API_KEY: '',
+    },
   })
   await new Promise((resolve, reject) => {
     server.once('spawn', resolve)

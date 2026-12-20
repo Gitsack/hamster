@@ -1,5 +1,7 @@
+import { Tools } from './Tools'
+import type { Api } from './api'
 import { createRoot } from 'react-dom/client'
-import { useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
 import { sections, type Section, type User, type ScanPreview } from './types'
@@ -19,72 +21,120 @@ function getRoute() {
 const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } })
 
 function Library() {
-  // Closing or reloading this tab discards its bearer token.
-  const [session, setSession] = useState<{ user: User; token: string } | null>(null)
+  const [user, setUser] = useState<User | null>(null)
+  const [loading, setLoading] = useState(true)
   function clearSession() {
     cache.clear()
-    setSession((current) => (current === session ? null : current))
+    setUser(null)
   }
-
-  async function request<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
-    const response = await fetch('/api/v1/' + path, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: {
-        ...(session && { Authorization: 'Bearer ' + session.token }),
-        ...(body && { 'Content-Type': 'application/json' }),
-      },
-      body: JSON.stringify(body),
-      signal,
-      redirect: 'error',
-    })
-    if (!response.ok) {
-      if (response.status === 401) {
-        if (session) clearSession()
+  const request: Api = useCallback(
+    async <T,>(path: string, body?: object, signal?: AbortSignal, method?: string): Promise<T> => {
+      const response = await fetch('/api/v1/' + path, {
+        method: method ?? (body === undefined ? 'GET' : 'POST'),
+        headers: { 'X-Hamster': '1', ...(body && { 'Content-Type': 'application/json' }) },
+        body: JSON.stringify(body),
+        signal,
+        redirect: 'error',
+        credentials: 'same-origin',
+      })
+      if (!response.ok) {
+        if (response.status === 401) {
+          if (!signal?.aborted && path !== 'login') clearSession()
+          throw new Error(
+            path === 'login' ? 'Invalid email or password.' : 'Your session expired. Sign in again.'
+          )
+        }
+        const problem = await response.json().catch(() => null)
         throw new Error(
-          session ? 'Your session expired. Sign in again.' : 'Invalid email or password.'
+          typeof problem?.error === 'string'
+            ? problem.error
+            : (problem?.error?.message ?? 'Request failed (' + response.status + ').')
         )
       }
-      const problem = await response.json().catch(() => null)
-      throw new Error(
-        typeof problem?.error === 'string'
-          ? problem.error
-          : 'Request failed (' + response.status + ').'
-      )
-    }
-    return response.status === 204 ? (undefined as T) : response.json()
-  }
+      return response.status === 204 ? (undefined as T) : response.json()
+    },
+    []
+  )
+  useEffect(() => {
+    const abort = new AbortController()
+    request<User>('me', undefined, abort.signal)
+      .then(setUser)
+      .catch(() => {})
+      .finally(() => setLoading(false))
+    return () => abort.abort()
+  }, [request])
+  const capabilities = useQuery({
+    queryKey: ['capabilities', user?.id],
+    enabled: !!user,
+    queryFn: ({ signal }) =>
+      request<{ writable: boolean; jobs: boolean; media: string[] }>(
+        'capabilities',
+        undefined,
+        signal
+      ),
+  })
+  const context = user
+    ? {
+        user,
+        request,
+        writable: capabilities.data?.writable ?? false,
+        jobs: capabilities.data?.jobs ?? false,
+        refresh: () => {
+          void cache.invalidateQueries({ queryKey: ['library'] })
+          void capabilities.refetch()
+        },
+      }
+    : null
   const hash = useSyncExternalStore(subscribe, getRoute)
   const [, part, id] = hash.split('/')
-  const section = sections.find((key) => key === part) ?? 'movies'
+  const tabs = {
+    movies: 'movies',
+    tvshows: 'tv',
+    albums: 'music',
+    books: 'books',
+    artists: 'music',
+    authors: 'books',
+  }
+  const enabled = sections.filter((key) => capabilities.data?.media?.includes(tabs[key]) ?? true)
+  const section =
+    sections.find((key) => key === part && (id || enabled.includes(key))) ??
+    enabled.find((key) => key !== 'artists' && key !== 'authors') ??
+    'movies'
   const selectedId = /^[a-f0-9-]{36}$/i.test(id ?? '') ? id : undefined
   const movies = useQuery({
-    queryKey: ['library', session?.user.id, section],
-    enabled: !!session,
+    queryKey: ['library', user?.id, section],
+    enabled: !!user,
     queryFn: async ({ signal }) => {
       const path = section === 'books' ? 'books?library=1' : section
       const result = await request<RecordData[]>(path, undefined, signal)
       return result.map((row) => asItem(section, row))
     },
   })
+  if (loading) return <p role="status">Opening library…</p>
   return (
     <App
+      enabled={enabled}
+      api={request}
+      writable={context?.writable}
+      checkSession={async () => {
+        await request('me')
+      }}
+      tools={context && <Tools context={context} />}
+      actions={(item, section) =>
+        context ? <Tools item={item} section={section} context={context} /> : null
+      }
       section={section}
       selectedId={selectedId}
       navigate={navigate}
-      key={session?.user.id ?? 'guest'}
-      user={session?.user ?? null}
+      key={user?.id ?? 'guest'}
+      user={user}
       login={async (email, password) =>
-        setSession(await request<{ user: User; token: string }>('login', { email, password }))
+        setUser((await request<{ user: User }>('login', { email, password })).user)
       }
       logout={async () => {
-        try {
-          await request('logout', {})
-        } catch {
-          /* Always end the local session. */
-        } finally {
-          history.replaceState(null, '', location.pathname)
-          clearSession()
-        }
+        await request('logout', {})
+        history.replaceState(null, '', location.pathname)
+        clearSession()
       }}
       movies={movies.data}
       error={movies.error?.message}
@@ -109,3 +159,4 @@ createRoot(document.getElementById('root')!).render(
     <Library />
   </QueryClientProvider>
 )
+import './polish.css'

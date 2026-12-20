@@ -5,7 +5,7 @@ WITH active AS (
 ), files AS (
     SELECT DISTINCT ON (episode_id) *
     FROM episode_files
-    WHERE $2::integer IS NOT NULL AND tv_show_id = $1
+    WHERE tv_show_id = $1
     ORDER BY episode_id, COALESCE(date_added, created_at) DESC, id
 )
 SELECT json_build_object(
@@ -20,9 +20,9 @@ SELECT json_build_object(
     'episodes', COALESCE(json_agg(json_build_object(
         'id', e.id, 'episodeNumber', e.episode_number, 'title', e.title, 'overview', e.overview,
         'airDate', e.air_date, 'runtime', e.runtime, 'stillUrl', e.still_url,
-        'requested', e.requested, 'hasFile', e.has_file, 'downloading', a.episode_id IS NOT NULL,
+        'episodeFileId', COALESCE(f.id,e.episode_file_id), 'requested', e.requested, 'hasFile', e.has_file, 'downloading', a.episode_id IS NOT NULL,
         'qualityAssessment', NULL,
-        'episodeFile', CASE WHEN f.id IS NOT NULL THEN json_build_object(
+        'episodeFile', CASE WHEN $2::integer IS NOT NULL AND f.id IS NOT NULL THEN json_build_object(
             'id', f.id, 'path', f.relative_path, 'size', f.size_bytes::text,
             'quality', f.quality, 'mediaInfo', f.media_info,
             'downloadUrl', '/api/v1/files/episodes/' || f.id::text || '/download'

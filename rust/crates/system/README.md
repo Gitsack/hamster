@@ -1,0 +1,28 @@
+# System administration
+
+The public health endpoint checks PostgreSQL with a three-second timeout. The System panel also checks that the server can open configured media directories. It never writes to those directories. Its storage check has a four-second deadline.
+
+The Rust download monitor runs when both `HAMSTER_WRITABLE=1` and `HAMSTER_JOBS=1` are set. Only enable one monitor for a database. Stop legacy polling before taking over a queue. The monitor polls enabled clients with tracked transfers every 30 seconds after each run. Administrators may pause polling until the process restarts, resume it or run a manual refresh. The Adonis task list is for reference only. Completed transfers enter the importing queue for review.
+
+## Database archives
+
+1. Set `BACKUP_PATH` to an existing absolute directory outside the web, media and download roots. Give only the service user and backup operators access. Keep the directory on persistent storage.
+2. Install a compatible PostgreSQL client on the server. Use a `pg_dump` major version at least as new as the PostgreSQL server. The database role must be able to read all application tables. Provide an explicit host, user and database in `DATABASE_URL`. Passwords with reserved characters should be URL-encoded.
+3. In writable mode open **Library tools → System → Create backup**. Only one backup can run at a time per process. Downloads serve only the Rust server's custom-format archives. Media files and environment configuration are separate. Manual archives remain until an operator removes them.
+4. Protect the archives as credentials. Store an encrypted copy separately. Test restores before relying on a backup.
+
+## Offline restore drill
+
+Use a trusted archive on an isolated PostgreSQL instance disconnected from the running app. The example uses a fresh database and the operator's configured PostgreSQL connection. Verify the destination host first and use a database name that does not exist. Stop on any error.
+
+```sh
+set -eu
+archive=./hamster-REPLACE-WITH-UUID.dump
+pg_restore --list "$archive"
+createdb --template=template0 hamster_restore_test
+pg_restore --exit-on-error --single-transaction --no-owner --no-acl \
+  --dbname=hamster_restore_test "$archive"
+psql --dbname=hamster_restore_test --command='SELECT count(*) FROM users'
+```
+
+Check table counts and application behavior with a separate read-only server. Do not start background jobs or connect external services during verification. The Rust API deliberately provides no restore, arbitrary path or deletion endpoint.

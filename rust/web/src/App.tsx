@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import {
   Fragment,
   useLayoutEffect,
@@ -35,6 +36,7 @@ import {
 import { HamsterIcon } from './HamsterIcon'
 import type { LibraryItem, ItemDetail, Props, ScanPreview, Section } from './types'
 import './app.css'
+import { Playback, MediaActions } from './Player'
 
 const sections = {
   movies: { label: 'Movies', singular: 'Movie', icon: Film },
@@ -51,23 +53,25 @@ function isCreator(section: Section) {
   return section === 'authors' || section === 'artists'
 }
 
-function LibraryNav({ section, navigate }: Navigation) {
+function LibraryNav({ section, navigate, enabled }: Navigation & Pick<Props, 'enabled'>) {
   const active = section === 'artists' ? 'albums' : section === 'authors' ? 'books' : section
   return (
     <nav aria-label="Library">
-      {(['movies', 'tvshows', 'albums', 'books'] as const).map((key) => {
-        const { label, icon: Icon } = sections[key]
-        return (
-          <button
-            key={key}
-            aria-current={active === key ? 'page' : undefined}
-            onClick={() => navigate(key)}
-          >
-            <Icon />
-            {key === 'albums' ? 'Music' : label}
-          </button>
-        )
-      })}
+      {(['movies', 'tvshows', 'albums', 'books'] as const)
+        .filter((key) => !enabled || enabled.includes(key))
+        .map((key) => {
+          const { label, icon: Icon } = sections[key]
+          return (
+            <button
+              key={key}
+              aria-current={active === key ? 'page' : undefined}
+              onClick={() => navigate(key)}
+            >
+              <Icon />
+              {key === 'albums' ? 'Music' : label}
+            </button>
+          )
+        })}
     </nav>
   )
 }
@@ -282,6 +286,7 @@ function Related({ item, navigate }: { item: ItemDetail; navigate: Props['naviga
             <span>{row.title}</span>
             {row.meta && <small>{row.meta}</small>}
             {target && <ChevronRight />}
+            {!target && <MediaActions item={item} row={row} />}
           </>
         )
         return (
@@ -305,9 +310,15 @@ function Details({
   id,
   movie,
   detail,
+  actions,
   section,
   navigate,
-}: Navigation & { id: string; movie?: LibraryItem; detail: Props['detail'] }) {
+}: Navigation & {
+  id: string
+  movie?: LibraryItem
+  detail: Props['detail']
+  actions?: Props['actions']
+}) {
   const [item, setItem] = useState<ItemDetail>()
   const [error, setError] = useState('')
   const [attempt, retry] = useState(0)
@@ -368,6 +379,8 @@ function Details({
           {!isCreator(section) && <Availability movie={data} />}
         </div>
       </div>
+      {item && <MediaActions item={item} />}
+      {item && actions?.(item, section)}
       {data.overview && <p className="synopsis">{data.overview}</p>}
       <dl>
         {facts.map(({ label, value }) => (
@@ -547,7 +560,7 @@ type View = {
   query: string
   genre: string
   group: keyof typeof groups
-  sort: keyof typeof sorts
+  sort?: keyof typeof sorts
   limit: number
   scroll: number
 }
@@ -558,12 +571,22 @@ function Collection({
   section,
   navigate,
   views,
-}: Navigation & { movies: LibraryItem[]; views: Views }) {
+  defaultSort,
+}: Navigation & { movies: LibraryItem[]; views: Views; defaultSort?: string }) {
   const saved = views[section]
   const [query, setQuery] = useState(saved?.query ?? '')
   const [genre, setGenre] = useState(saved?.genre ?? '')
   const [group, setGroup] = useState<keyof typeof groups>(saved?.group ?? 'All')
-  const [sort, setSort] = useState<keyof typeof sorts>(saved?.sort ?? 'Title A–Z')
+  const [override, setSort] = useState<keyof typeof sorts | undefined>(saved?.sort)
+  const sort =
+    override ??
+    (defaultSort === 'Recently Added'
+      ? 'Added recently'
+      : defaultSort === 'Highest Rated'
+        ? 'Top rated'
+        : defaultSort === 'Newest Year'
+          ? 'Release year'
+          : 'Title A–Z')
   const [list, setList] = useState(() => preference('view') === 'list')
   const [limit, setLimit] = useState(saved?.limit ?? 60)
   const { label, icon: Icon } = sections[section]
@@ -576,8 +599,8 @@ function Collection({
     }
   }, [section, views])
   useLayoutEffect(() => {
-    views[section] = { query, genre, group, sort, limit, scroll: window.scrollY }
-  }, [section, views, query, genre, group, sort, limit])
+    views[section] = { query, genre, group, sort: override, limit, scroll: window.scrollY }
+  }, [section, views, query, genre, group, override, limit])
   const search = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const focusSearch = (event: KeyboardEvent) => {
@@ -806,9 +829,21 @@ export default function App({
   section,
   navigate,
   selectedId,
+  checkSession,
+  tools,
+  enabled,
+  api,
+  actions,
 }: Props) {
   const [scanning, setScanning] = useState(false)
   const views = useRef<Views>({})
+  const profile = useQuery({
+    queryKey: ['profile', user?.id],
+    enabled: !!user && !!api,
+    queryFn: ({ signal }) =>
+      api!<{ librarySorts: Record<string, string> }>('user/profile', undefined, signal),
+  })
+  const viewKey = section === 'tvshows' ? 'tv' : section === 'artists' ? 'music' : section
   const selected = selectedId ? movies?.find((m) => m.id === selectedId) : undefined
   const [failure, setFailure] = useState('')
   useEffect(() => {
@@ -817,14 +852,19 @@ export default function App({
   }, [user?.id, section, selectedId])
   if (!user) return <Login login={login} error={error} />
   return (
-    <>
+    <Playback userId={user.id} checkSession={checkSession} closeDetails={() => navigate(section)}>
       <header>
         <div className="wrap">
           <Brand />
-          <LibraryNav section={section} navigate={navigate} />
+          <LibraryNav enabled={enabled} section={section} navigate={navigate} />
           <div className="actions">
             {section === 'movies' && user.isAdmin && (
-              <button className="primary" onClick={() => setScanning(true)}>
+              <button
+                className="primary scan-preview"
+                aria-label="Scan preview"
+                title="Scan preview"
+                onClick={() => setScanning(true)}
+              >
                 <FolderSearch />
                 Scan preview
               </button>
@@ -837,6 +877,7 @@ export default function App({
             >
               <RefreshCw />
             </button>
+            {tools}
             <Theme />
             <button
               className="icon"
@@ -863,6 +904,7 @@ export default function App({
             section={section}
             navigate={navigate}
             views={views.current}
+            defaultSort={profile.data?.librarySorts?.[viewKey]}
           />
         ) : (
           !error && <p role="status">Loading library…</p>
@@ -883,11 +925,12 @@ export default function App({
             id={selectedId}
             movie={selected}
             detail={detail}
+            actions={actions}
             section={section}
             navigate={navigate}
           />
         </Sheet>
       )}
-    </>
+    </Playback>
   )
 }

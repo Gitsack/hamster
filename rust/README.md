@@ -1,65 +1,80 @@
-# Hamster Rust preview
+# Hamster for Rust · alpha
 
-Run the read-only media library alongside Hamster 1.46.0. The regular app stays on its existing port and owns migrations, background tasks and writes. The preview serves a separate React app and API on port 3334. Use a disposable database copy or a dedicated read-only role with SELECT on users, movies, movie_files, tv_shows, seasons, episodes, episode_files, downloads, artists, albums, tracks, track_files, authors, books, book_files, root_folders and quality_profiles. SQLx also sets default_transaction_read_only on each connection.
+A standalone Rust server, PostgreSQL and a React client. The server serves the compiled client and API together. The original Adonis application remains in the parent directory for comparison and migration tests. Start with a new database or an isolated copy of a Hamster 1.46.0 database.
 
-## Run locally
+## Start a new library with Docker Compose
 
-Use stable Rust and Node 24. From this directory, set DATABASE_URL to a migrated PostgreSQL database with an existing user. No .env file is loaded.
+Run these commands in `rust/` with Bash and Docker Compose. Create a private environment file once, then keep it with your deployment. The example uses a dedicated PostgreSQL volume and local folders. It enables writes on that database. The web port binds to localhost only.
 
-```sh
+```bash
+umask 077
+mkdir -p local/media/{movies,tv,music,books} local/downloads local/backups
+( set -C; printf 'DB_SECRET=%s\nAPP_UID=%s\nAPP_GID=%s\n' "$(openssl rand -hex 32)" "$(id -u)" "$(id -g)" > .env ) || exit 1
+docker compose build app
+docker compose up -d --wait db
+read -rsp 'Administrator password (12+ characters) ' password
+printf '\n'
+printf '%s\n' "$password" | docker compose run --rm -T app --init admin@example.org
+unset password
+docker compose up -d app
+```
+
+Replace the example email with yours. Use an unprivileged user with access to the three local folders. Initialization refuses a populated public schema. After initialization, use `docker compose up -d` to restart. Keep the same database secret.
+
+1. Open [Hamster](http://127.0.0.1:3334) and sign in. Use **Library tools → Settings** to add a movie folder at `/media/movies`.
+2. Use **Discover** to add a title manually. Provider search is optional. Movie and TV lookups use `TMDB_API_KEY`.
+3. Place a finished file in `local/downloads`. In **Imports**, select the title and preview the copy. Confirm the destination, then open the movie to play it. For existing library files choose **Link in place**.
+4. Use **Overview** for cross-library search, **Watchlist** for saves and requests, and **Activity** to follow downloads. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
+
+## Native setup and migration checks
+
+Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg with ffprobe. Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
+
+```bash
 npm --prefix web ci
 npm --prefix web run build
-cargo run --locked -p hamster-server
+cargo build --locked -p hamster-server
+export DATABASE_URL='postgres://user:password@127.0.0.1:5432/hamster'
+./target/debug/hamster-server
 ```
 
-Open [the preview](http://127.0.0.1:3334) and sign in with an existing Hamster email and password. For frontend development run `npm --prefix web run dev` in another terminal. Vite proxies /api to the local Rust server. UI edits need no Rust rebuild. BIND_ADDR and WEB_DIR override the server defaults of 127.0.0.1:3334 and web/dist.
+The native server starts **read-only**. Use an existing migrated database with a SELECT-only role and mount media read-only at the same absolute paths. For a new empty database, pipe a password to `./target/debug/hamster-server --init admin@example.org` before starting. Export the write and directory settings below to manage it. Normal startup never runs migrations. Test restores on a separate host before switching over. Keep the original media and database available for rollback. Never point two workers at one queue.
 
-For Docker, set DATABASE_URL to an address reachable from the container and use the exact same absolute movie path as the database. The example uses /media/movies. The container runs as UID 65532, so grant read access without changing media ownership.
+| Setting | Default | Effect |
+| --- | --- | --- |
+| BIND_ADDR, WEB_DIR | 127.0.0.1:3334, web/dist | HTTP address and compiled assets |
+| HAMSTER_WRITABLE | false | Enable changes and manual jobs. Read-only mode also sets PostgreSQL sessions to read-only. |
+| HAMSTER_MEDIA_ROOT | unset | Absolute parent of trusted library directories |
+| HAMSTER_DOWNLOAD_ROOT | unset | Separate absolute path for finished downloads. Read-only access is sufficient. |
+| HAMSTER_JOBS | false | Poll enabled clients for tracked transfers when writable |
+| HAMSTER_AUTO_IMPORT | false | With jobs and writes enabled, import eligible existing and future single-file transfers |
+| HAMSTER_NOTIFICATIONS | false | Set to true to send configured grab, download and import events. Explicit tests can contact configured services in write mode. |
+| BACKUP_PATH | unset | Private directory for pg_dump archives outside web and media roots |
+| TMDB_API_KEY | unset | Enable TMDB lookups |
+| SECURE_COOKIES | false | Set to true behind HTTPS |
 
-```sh
-docker build -t hamster-preview .
-docker run --rm -p 127.0.0.1:3334:3334 -e DATABASE_URL \
-  -v /media/movies:/media/movies:ro hamster-preview
+Sessions expire after eight hours or on restart. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against Adonis.
+
+## Scope and compatibility
+
+The Rust client uses new endpoints where workflows changed. A raw API replacement for third-party clients is still in progress. The original route audit runs against a disposable server as a guest. A protected response confirms routing only. It cannot certify matching payloads or behavior.
+
+- Playback supports direct byte ranges and FFmpeg fallback. Progress and the music queue are browser-local. HLS, hardware configuration and subtitle management from the original application are outstanding.
+- Release search and client handoff require explicit selection. Format scoring is a preview. Legacy automatic searches, upgrade rules, scheduled maintenance and full rename workflows are outstanding.
+- The monitor covers SABnzbd, NZBGet, Transmission, Deluge and qBittorrent. NZBGet cancellation is disabled. See [import safeguards](crates/imports/README.md) for directory, album and ambiguous downloads. The importer keeps original files.
+- Notifications use supported HTTP providers. SMTP delivery, full account linking and every legacy list source are outstanding. Test connections with disposable services first.
+- See [backup and recovery](crates/system/README.md) for the offline restore procedure. Web restore and destructive media cleanup are unavailable.
+
+## Development and checks
+
+Run `npm --prefix web run dev` with the server running for Vite hot reload. Client changes don't invoke Cargo. The workspace separates domains into small crates. Debug builds use line tables and incremental compilation, with optimized scrypt and Salsa20. Run `bash scripts/bench.sh stable` with a warm registry to measure isolated clean builds and real incremental edits. Optional nightly and Cranelift comparisons use `bash scripts/bench.sh stable nightly cranelift` after installing the corresponding toolchains and backend.
+
+```bash
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+npm --prefix web test
+npm --prefix web run build
 ```
 
-## Scope
-
-- Login validates the existing Adonis scrypt format. The server keeps bearer sessions in memory for up to eight hours. Reloading the tab loses the client token. Logout revokes it. Account removal, password changes and administrator demotion are checked on requests. Registration, password reset and shared Adonis sessions are outside this preview. Keep the port local. External deployment needs TLS and request throttling.
-- Browse stored movie data, filter by availability and genre, sort, search with /, switch between posters and a list, and open details with local file metadata. The browser loads remote artwork from stored URLs. No new FFprobe inspection, cast lookup, trailer lookup, streaming offers or quality evaluation. The legacy download URL field is retained for comparison, but this server does not serve the file.
-- TV shows include seasons, specials and episode availability. A season endpoint adds stored file metadata. The music section links artists, albums and tracks. Books links library titles to authors and their full cached bibliographies. Album and TV filters distinguish partial collections. Use the browser Back button to return to a filtered view. Hash links such as `#/books/<uuid>` survive a reload and require sign-in again.
-- The API uses the existing /api/v1 route names. All media routes require a bearer token. A title can be accessible from its creator even if it is absent from the requested/owned library view. Data comes from PostgreSQL without fetching missing discographies or writing metadata. Artwork requiring the legacy playback server falls back to a title placeholder.
-- Administrators can preview a registered movie folder. The scan stops at 100 video files, 4096 entries, 12 levels or its time budget. Results can be partial. Paths must be mounted as stored. SERVICE_PATH_MAP is not used. If TMDB_API_KEY is set and matching is explicitly selected, up to four parsed titles and years go to TMDB. No files are moved or imported.
-- Playback, download clients, indexers, scheduler, settings and write operations still run in the original app. Stop the preview to return to the original app. No database rollback is necessary.
-
-## Verification
-
-Run `npm --prefix web test` with Node 24, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --locked --workspace`. The PostgreSQL test is skipped by default. For the full suite use an isolated local database named hamster_smoke. Set the original app's DB_* variables to that database, install the root npm dependencies, run the original Adonis migrations, then set DATABASE_URL to the same database. From rust/ run:
-
-```sh
-cargo build --locked
-TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked --workspace -- --include-ignored
-node tests/smoke.mjs
-```
-
-The smoke test writes temporary accounts and fixtures across all four media types, starts an isolated server, checks access control and removes its fixtures. See the Rust preview workflow for a complete environment.
-
-## Build measurements
-
-Run `bash scripts/bench.sh stable nightly cranelift` after installing the stable and nightly toolchains and `rustup component add rustc-codegen-cranelift-preview --toolchain nightly`. The script benchmarks a temporary copy with a separate empty target directory per mode and dependencies already downloaded. It does not change checkout files.
-
-| Linux x86-64, nine available CPUs | Clean debug | Server edit | Movie edit | Incremental movie check |
-| --- | ---: | ---: | ---: | ---: |
-| Stable 1.100.1 | 33.64 s | 0.93 s | 1.13 s | 0.37 s |
-| Nightly 2026-12-20 | 34.29 s | 1.05 s | 1.07 s | 0.43 s |
-| Same nightly with Cranelift | 30.94 s | 1.13 s | 1.18 s | 0.41 s |
-
-Edits are medians of three small string changes. Other measurements are single runs on a shared host with varying background load. These numbers characterize this preview only. Use stable by default and repeat on developer hardware as more modules land.
-
-After adding TV, music and books, a second stable run took 31.85 s for a clean debug build, 1.21 s for a server edit, 1.34 s for a movie edit and 0.66 s for an incremental movie check. Host load varied between runs. The difference does not establish a speedup or regression.
-
-## Remaining migration work
-
-1. Compare library JSON and permission behavior against Adonis on the same fixtures, including multiple versions and metadata edge cases. Keep the frontend independent of the legacy page rendering layer.
-2. Compare TV, music and book responses on production-sized fixtures, including remote enrichment, cover art and stale file flags. Measure query plans, memory and incremental builds before adding writes.
-3. Add range requests and playback with real media probes. Compare direct play, seeking, transcoder cancellation and cleanup with the existing server.
-4. Port imports, downloads and jobs with explicit ownership per queue. Enable writes for one implementation at a time after dry-run comparisons and restore tests. Keep Adonis available for rollback until parity is established.
+For PostgreSQL tests use only a disposable local database named `hamster_smoke`. Follow [the workflow](../.github/workflows/rust-preview.yml) to install the parent application's test dependencies, apply migrations, export DATABASE_URL and TEST_DATABASE_URL and build the server. The fresh test creates and drops a separate random database and needs CREATEDB. Use `SHOW_ROUTE_GAPS=1 node tests/fresh.mjs` to print missing method/path pairs. The schema snapshot comes from `scripts/schema.py`, run with pg_dump configured for an empty, freshly migrated test installation.

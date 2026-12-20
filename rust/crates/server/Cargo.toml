@@ -16,3 +16,22 @@ hamster-scanner = { path = "../scanner" }
 hamster-tv = { path = "../tv" }
 hamster-books = { path = "../books" }
 hamster-music = { path = "../music" }
+hamster-playback = { path = "../playback" }
+hamster-admin = { path = "../admin" }
+hamster-jobs = { path = "../jobs" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+hamster-imports = { path = "../imports" }
+hamster-discovery = { path = "../discovery" }
+hamster-search = { path = "../search" }
+hamster-account = { path = "../account" }
+chrono = { version = "0.4", features = ["serde"] }
+hamster-system = { path = "../system" }
+hamster-recommendations = { path = "../recommendations" }
+hamster-tags = { path = "../tags" }
+hamster-formats = { path = "../formats" }
+hamster-integrations = { path = "../integrations" }
+hamster-watchlist = { path = "../watchlist" }
+hamster-versions = { path = "../versions" }
+hamster-lists = { path = "../lists" }

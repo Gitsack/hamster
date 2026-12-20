@@ -1,0 +1,13 @@
+[package]
+name = "hamster-transcode"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+tokio-stream = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
