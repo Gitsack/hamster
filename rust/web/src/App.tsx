@@ -1,15 +1,14 @@
 import { sorted, views as viewNames } from './sort'
+import { useQuery } from '@tanstack/react-query'
+import { StreamingBadges } from './StreamingBadges'
+import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
+import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Fragment,
-  useLayoutEffect,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react'
-import {
+  ChevronsUpDown,
+  LibraryBig,
+  ArrowLeft,
+  Plus,
   ArrowDownWideNarrow,
   CheckCircle2,
   ChevronDown,
@@ -39,8 +38,16 @@ import {
 import { HamsterIcon } from './HamsterIcon'
 import type { LibraryItem, ItemDetail, Props, ScanPreview, Section } from './types'
 import './app.css'
-import { groups as toolGroups, pages, toolSlug, ToolPage, type Page } from './Tools'
+import './library.css'
+import { Sheet } from './Sheet'
+import Episodes from './Episodes'
+import { DetailHero } from './DetailHero'
+import SimilarTitles from './Related'
+import { settingsArea, settingsGroups, titleFor } from './Settings'
+import { ToolPage } from './Tools'
+import { pages, toolSlug, type Page } from './navigation'
 import './sidebar.css'
+import './tabs.css'
 import { Playback, MediaActions } from './Player'
 
 const sections = {
@@ -70,93 +77,178 @@ function LibraryNav({
   close: () => void
   logout: () => void
 }) {
-  const active = section === 'artists' ? 'albums' : section === 'authors' ? 'books' : section
-  function link(key: Page) {
+  const area = settingsArea(page)
+  const settings = user.isAdmin && (page === 'Settings' || !!area)
+  const returnTo = useRef('#/tools/overview')
+  useLayoutEffect(() => {
+    if (!settings) returnTo.current = location.hash || '#/tools/overview'
+  })
+  const first = enabled?.find((s) => s !== 'authors' && s !== 'artists') ?? 'movies'
+  const library = useRef('#/' + first)
+  useLayoutEffect(() => {
+    if (!page) library.current = '#/' + section
+    if (page === 'Tracks') library.current = '#/albums'
+  }, [page, section])
+  const [menu, setMenu] = useState(false)
+  const footer = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!menu) return
+    function dismiss(event: Event) {
+      if (!footer.current?.contains(event.target as Node)) setMenu(false)
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMenu(false)
+        footer.current?.querySelector('button')?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [menu])
+  function link(key: Page, active = page === key, label = titleFor(key)) {
     const Icon = pages[key]
     return (
       <a
         key={key}
         href={'#/tools/' + toolSlug(key)}
-        aria-current={page === key ? 'page' : undefined}
+        title={label}
+        aria-current={active ? 'page' : undefined}
         onClick={close}
       >
         <Icon />
-        {key}
+        <span>{label}</span>
       </a>
     )
   }
   return (
     <>
       <div className="sidebar-top">
-        <Brand />
+        <a href="#/tools/overview" className="nav-brand" onClick={close}>
+          <HamsterIcon />
+          <span>
+            Hamster<small>Media Library</small>
+          </span>
+        </a>
         <button className="icon drawer-close" aria-label="Close navigation" onClick={close}>
           <X />
         </button>
       </div>
-      <nav aria-label="Library">
-        {link('Overview')}
-        {link('For you')}
-        {link('Watchlist')}
-        {link('Calendar')}
-        {link('Activity')}
-        {link('Missing')}
-        <h2>Library</h2>
+      {settings ? (
+        <nav key="settings" aria-label="Settings">
+          <a className="nav-return" href={returnTo.current} onClick={close}>
+            <ArrowLeft />
+            Back to Hamster
+          </a>
+          {link('Settings', page === 'Settings', 'Overview')}
+          {settingsGroups.map((group) => (
+            <Fragment key={group.name}>
+              <h2>{group.name}</h2>
+              {group.items.map((item) => link(item.page, area?.page === item.page))}
+            </Fragment>
+          ))}
+        </nav>
+      ) : (
+        <nav key="main" aria-label="Main">
+          {link('Overview', page === 'Overview' || page === 'For you')}
+          <a
+            href={
+              enabled?.includes(library.current.slice(2) as Section)
+                ? library.current
+                : '#/' + first
+            }
+            onClick={close}
+            aria-current={!page || page === 'Tracks' || page === 'Missing' ? 'page' : undefined}
+          >
+            <LibraryBig />
+            Library
+          </a>
+          {link('Watchlist')}
+          {link('Calendar')}
+          {link('Discover', page === 'Discover' || page === 'Releases')}
+          {link('Activity', page === 'Activity' || page === 'Review' || page === 'Imports')}
+          {user.isAdmin && <div className="nav-settings">{link('Settings')}</div>}
+        </nav>
+      )}
+      <div className="sidebar-foot" ref={footer}>
+        <button
+          className="account-trigger"
+          aria-expanded={menu}
+          onClick={() => setMenu(!menu)}
+          aria-label="User menu"
+        >
+          <span className="avatar">{(user.fullName || user.email).slice(0, 1).toUpperCase()}</span>
+          <span>
+            {user.fullName || user.email}
+            <small>{user.fullName ? user.email : user.isAdmin ? 'Administrator' : 'Member'}</small>
+          </span>
+          <ChevronsUpDown />
+        </button>
+        {menu && (
+          <div className="account-popover">
+            <a
+              href="#/tools/account"
+              onClick={() => {
+                setMenu(false)
+                close()
+              }}
+            >
+              <UserRound />
+              Profile
+            </a>
+            <Theme choices />
+            <button
+              onClick={() => {
+                setMenu(false)
+                close()
+                logout()
+              }}
+            >
+              <LogOut />
+              Sign out
+            </button>
+          </div>
+        )}
+      </div>
+    </>
+  )
+}
+
+function LibraryTabs({ section, enabled, page }: Pick<Props, 'section' | 'enabled' | 'page'>) {
+  const active =
+    page === 'Missing'
+      ? 'missing'
+      : page === 'Tracks' || section === 'artists'
+        ? 'albums'
+        : section === 'authors'
+          ? 'books'
+          : section
+  return (
+    <div className="library-toolbar">
+      <nav className="section-tabs media-tabs" aria-label="Library">
         {(['movies', 'tvshows', 'albums', 'books'] as const)
           .filter((key) => !enabled || enabled.includes(key))
           .map((key) => {
-            const { label, icon: Icon } = sections[key]
+            const { icon: Icon, label } = sections[key]
             return (
-              <a
-                key={key}
-                href={'#/' + key}
-                onClick={close}
-                aria-current={!page && active === key ? 'page' : undefined}
-              >
+              <a key={key} href={'#/' + key} aria-current={active === key ? 'page' : undefined}>
                 <Icon />
                 {key === 'albums' ? 'Music' : label}
               </a>
             )
           })}
-        {(!enabled || enabled.includes('albums')) && link('Tracks')}
-        {user.isAdmin && (
-          <>
-            <h2>Manage</h2>
-            {toolGroups.Manage.map(link)}
-            <details open={!!page && toolGroups.Server.includes(page)}>
-              <summary>
-                <Monitor />
-                Server
-                <ChevronDown />
-              </summary>
-              {toolGroups.Server.map(link)}
-            </details>
-          </>
-        )}
-      </nav>
-      <div className="sidebar-foot">
-        <a
-          aria-label="Account"
-          title={user.email}
-          href="#/tools/account"
-          onClick={close}
-          aria-current={page === 'Account' ? 'page' : undefined}
-        >
-          <span className="avatar">{(user.fullName || user.email).slice(0, 1).toUpperCase()}</span>
-          <span>
-            {user.fullName || user.email}
-            <small>Account</small>
-          </span>
+        <a href="#/tools/missing" aria-current={active === 'missing' ? 'page' : undefined}>
+          <CircleDashed />
+          Missing
         </a>
-        <button
-          className="icon"
-          aria-label={'Sign out ' + user.email}
-          title="Sign out"
-          onClick={logout}
-        >
-          <LogOut />
-        </button>
-      </div>
-    </>
+      </nav>
+    </div>
   )
 }
 
@@ -168,7 +260,7 @@ function Heading({ section, navigate }: Navigation) {
         ? ['books', 'authors']
         : [section]
   return (
-    <div className="heading">
+    <div className={choices.length > 1 ? 'heading subtabs' : 'heading'}>
       {choices.map((key) =>
         key === section ? (
           <h1 key={key}>{sections[key].label}</h1>
@@ -178,6 +270,7 @@ function Heading({ section, navigate }: Navigation) {
           </button>
         )
       )}
+      {section === 'albums' || section === 'artists' ? <a href="#/tools/tracks">Tracks</a> : null}
     </div>
   )
 }
@@ -205,18 +298,44 @@ function Brand() {
   )
 }
 
-function Theme() {
+function Theme({ choices = false }: { choices?: boolean }) {
   const modes = ['system', 'light', 'dark']
   const [mode, setMode] = useState(() => preference('theme') || modes[0])
   useEffect(() => {
     document.documentElement.dataset.theme = mode
     preference('theme', mode)
   }, [mode])
+  useEffect(() => {
+    function sync() {
+      setMode(preference('theme') || 'system')
+    }
+    window.addEventListener('hamster-theme', sync)
+    return () => window.removeEventListener('hamster-theme', sync)
+  }, [])
+  function choose(value: string) {
+    preference('theme', value)
+    setMode(value)
+    window.dispatchEvent(new Event('hamster-theme'))
+  }
+  if (choices)
+    return (
+      <div className="theme-choices" role="group" aria-label="Theme">
+        {modes.map((value, i) => {
+          const Icon = [Monitor, Sun, Moon][i]
+          return (
+            <button key={value} aria-pressed={value === mode} onClick={() => choose(value)}>
+              <Icon />
+              {value}
+            </button>
+          )
+        })}
+      </div>
+    )
   const Icon = mode === 'system' ? Monitor : mode === 'dark' ? Moon : Sun
   const next = modes[(modes.indexOf(mode) + 1) % modes.length]
   const label = 'Theme: ' + mode + '. Switch to ' + next
   return (
-    <button aria-label={label} title={label} className="icon" onClick={() => setMode(next)}>
+    <button aria-label={label} title={label} className="icon" onClick={() => choose(next)}>
       <Icon />
     </button>
   )
@@ -264,47 +383,6 @@ function Login({ login, error }: Pick<Props, 'login' | 'error'>) {
   )
 }
 
-function Sheet({
-  title,
-  children,
-  close,
-}: {
-  title: string
-  children: ReactNode
-  close: () => void
-}) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
-    const element = dialog.current!
-    element.showModal()
-    return () => element.close()
-  }, [])
-  return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="sheet-title"
-      onCancel={(e) => {
-        if (e.target === e.currentTarget) close()
-      }}
-      onClick={(e) => {
-        if (
-          e.target === e.currentTarget &&
-          e.clientX < e.currentTarget.getBoundingClientRect().left
-        )
-          close()
-      }}
-    >
-      <div className="sheet-head line">
-        <h2 id="sheet-title">{title}</h2>
-        <button className="icon" aria-label="Close" onClick={close}>
-          <X />
-        </button>
-      </div>
-      <div className="sheet-body">{children}</div>
-    </dialog>
-  )
-}
-
 function Poster({ movie, section }: { movie: LibraryItem; section: Section }) {
   const Icon = sections[section].icon
   const [failed, setFailed] = useState('')
@@ -317,6 +395,9 @@ function Poster({ movie, section }: { movie: LibraryItem; section: Section }) {
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
+          onLoad={(e) => {
+            if (e.currentTarget.naturalWidth <= 2) setFailed(movie.posterUrl!)
+          }}
           onError={() => setFailed(movie.posterUrl!)}
         />
       ) : (
@@ -337,7 +418,13 @@ function duration(minutes: number | null) {
 }
 
 function Availability({ movie }: { movie: LibraryItem }) {
-  const label = movie.partial ? 'Partial' : movie.hasFile ? 'Available' : 'Missing'
+  const label = movie.partial
+    ? 'Partial'
+    : movie.hasFile
+      ? 'Available'
+      : movie.requested
+        ? 'Requested'
+        : 'Missing'
   const Icon = movie.partial ? CircleDot : movie.hasFile ? CheckCircle2 : CircleDashed
   return (
     <span
@@ -352,43 +439,129 @@ function Availability({ movie }: { movie: LibraryItem }) {
   )
 }
 
-function Related({ item, navigate }: { item: ItemDetail; navigate: Props['navigate'] }) {
-  if (!item.rows?.length) return null
+function searchWords(value: string) {
+  return value.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/ß/g, 'ss')
+}
+
+function Related({ item, navigate, section }: Navigation & { item: ItemDetail }) {
+  const [group, setGroup] = useState('')
+  const [query, setQuery] = useState('')
+  const [available, setAvailable] = useState(false)
+  const [limit, setLimit] = useState(40)
+  const all = item.rows ?? []
+  if (!all.length) return null
+  const groups = [...new Set(all.map((row) => row.group).filter(Boolean))]
+  const words = searchWords(query.trim()).split(/\s+/)
+  const matches = all.filter((row) => {
+    if ((group && row.group !== group) || (available && !row.available)) return false
+    if (!query) return true
+    const haystack = searchWords([row.title, row.meta, row.group].join(' '))
+    return words.every((word) => haystack.includes(word))
+  })
+  const title = section === 'albums' ? 'Tracks' : section === 'artists' ? 'Albums' : 'Books'
   return (
-    <ul className="related">
-      {item.rows.map((row, index) => {
-        const target = row.target
-        const content = (
-          <>
-            {row.available !== undefined && (
-              <span
-                className={row.available ? 'complete' : 'missing'}
-                role="img"
-                aria-label={row.available ? 'Available' : 'Missing'}
-              >
-                {row.available ? <CheckCircle2 /> : <CircleDashed />}
+    <section className="work-list" aria-label={title}>
+      <div className="work-heading">
+        <h2>
+          {title}{' '}
+          <small>
+            {matches.length === all.length ? all.length : matches.length + ' of ' + all.length}
+          </small>
+        </h2>
+        {groups.length > 1 && (
+          <select
+            aria-label="Disc"
+            value={group}
+            onChange={(event) => {
+              setGroup(event.target.value)
+              setLimit(40)
+            }}
+          >
+            <option value="">All discs</option>
+            {groups.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        )}
+      </div>
+      {all.length > 8 && (
+        <div className="work-search">
+          <input
+            type="search"
+            aria-label={'Search ' + title.toLowerCase()}
+            placeholder={'Search ' + title.toLowerCase()}
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value)
+              setLimit(40)
+            }}
+          />
+          <button
+            aria-pressed={available}
+            onClick={() => {
+              setAvailable(!available)
+              setLimit(40)
+            }}
+          >
+            <CheckCircle2 />
+            On disk
+          </button>
+        </div>
+      )}
+      {!matches.length && <p>No matching {title.toLowerCase()}.</p>}
+      <ul className="related">
+        {matches.slice(0, limit).map((row, index) => {
+          const target = row.target
+          const content = (
+            <>
+              {row.available !== undefined && (
+                <span
+                  className={row.downloading ? 'partial' : row.available ? 'complete' : 'missing'}
+                  role="img"
+                  aria-label={
+                    row.downloading ? 'Downloading' : row.available ? 'Available' : 'Missing'
+                  }
+                >
+                  {row.downloading ? (
+                    <CircleDot />
+                  ) : row.available ? (
+                    <CheckCircle2 />
+                  ) : (
+                    <CircleDashed />
+                  )}
+                </span>
+              )}
+              <span className="work-title">
+                {target && <CatalogCover section={target.section} src={row.artwork} />}
+                <span>{row.title}</span>
               </span>
-            )}
-            <span>{row.title}</span>
-            {row.meta && <small>{row.meta}</small>}
-            {target && <ChevronRight />}
-            {!target && <MediaActions item={item} row={row} />}
-          </>
-        )
-        return (
-          <li key={index}>
-            {row.group && item.rows?.[index - 1]?.group !== row.group && <h4>{row.group}</h4>}
-            {target ? (
-              <button className="entry" onClick={() => navigate(target.section, target.id)}>
-                {content}
-              </button>
-            ) : (
-              <div className="entry">{content}</div>
-            )}
-          </li>
-        )
-      })}
-    </ul>
+              {row.meta && <small>{row.meta}</small>}
+              {target && <ChevronRight />}
+              {!target && <MediaActions item={item} row={row} />}
+            </>
+          )
+          return (
+            <li key={target?.id ?? row.group + '-' + row.title + '-' + index}>
+              {!group && row.group && matches[index - 1]?.group !== row.group && (
+                <h4>{row.group}</h4>
+              )}
+              {target ? (
+                <button className="entry" onClick={() => navigate(target.section, target.id)}>
+                  {content}
+                </button>
+              ) : (
+                <div className="entry">{content}</div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      {matches.length > limit && (
+        <button className="more" onClick={() => setLimit(limit + 40)}>
+          Show more ({matches.length - limit} remaining)
+        </button>
+      )}
+    </section>
   )
 }
 
@@ -396,12 +569,16 @@ function Details({
   id,
   movie,
   detail,
+  request,
   actions,
+  writable,
   section,
   navigate,
 }: Navigation & {
+  writable?: boolean
   id: string
   movie?: LibraryItem
+  request?: Props['api']
   detail: Props['detail']
   actions?: Props['actions']
 }) {
@@ -433,7 +610,6 @@ function Details({
     )
   const file = item?.movieFile
   const creator = data.creator
-  const meta = [data.year, duration(data.runtime), data.progress].filter(Boolean).join(' · ')
   const facts = [...(item?.facts ?? [])]
   if (isCreator(section) || section === 'movies' || section === 'tvshows')
     facts.push({ label: 'Monitored', value: data.monitored ? 'Yes' : 'No' })
@@ -442,59 +618,72 @@ function Details({
     facts.push({ label: 'Added', value: new Date(data.addedAt).toLocaleDateString() })
   return (
     <>
-      <div className="feature">
-        <Poster movie={data} section={section} />
-        <div>
-          <h3>{data.title}</h3>
-          {creator ? (
+      <DetailHero
+        section={section}
+        title={data.title}
+        image={data.posterUrl}
+        subtitle={
+          creator ? (
             <button className="byline" onClick={() => navigate(creator.section, creator.id)}>
               {creator.title}
               <ChevronRight />
             </button>
           ) : (
-            data.subtitle && <p>{data.subtitle}</p>
-          )}
-          {meta && <p className="meta">{meta}</p>}
-          {data.genres.length > 0 && <p>{data.genres.join(', ')}</p>}
-          {Number(data.rating) > 0 && (
-            <p className="rating">
-              <Star />
-              {Number(data.rating).toFixed(1)} / 10
-            </p>
-          )}
-          {!isCreator(section) && <Availability movie={data} />}
-        </div>
-      </div>
-      {item && <MediaActions item={item} />}
-      {item && actions?.(item, section)}
-      {data.overview && <p className="synopsis">{data.overview}</p>}
-      <dl>
+            data.subtitle
+          )
+        }
+        year={data.year}
+        runtime={data.runtime}
+        progress={data.progress}
+        status={!isCreator(section) && <Availability movie={data} />}
+        rating={data.rating}
+        genres={data.genres}
+        overview={data.overview}
+        request={request}
+        tmdbId={data.tmdbId}
+        contents={
+          item &&
+          (section === 'tvshows' ? (
+            <Episodes item={item} />
+          ) : (
+            <Related item={item} section={section} navigate={navigate} />
+          ))
+        }
+      >
+        {item && <MediaActions item={item} />}
+        {item && actions?.(item, section)}
+      </DetailHero>
+      <dl className="library-facts">
         {facts.map(({ label, value }) => (
-          <Fragment key={label}>
+          <div key={label} className={label === 'File' ? 'library-path' : undefined}>
             <dt>{label}</dt>
             <dd>{value}</dd>
-          </Fragment>
+          </div>
         ))}
         {file && (
           <>
-            <dt>File</dt>
-            <dd>{file.path}</dd>
+            <div className="library-path">
+              <dt>File</dt>
+              <dd>{file.path}</dd>
+            </div>
             {file.size != null && (
-              <>
+              <div>
                 <dt>Size</dt>
                 <dd>{(Number(file.size) / 1024 ** 3).toFixed(2)} GiB</dd>
-              </>
+              </div>
             )}
             {file.summary && (
-              <>
+              <div>
                 <dt>Quality</dt>
                 <dd>{file.summary}</dd>
-              </>
+              </div>
             )}
           </>
         )}
       </dl>
-      {item && <Related item={item} navigate={navigate} />}
+      {request && item?.tmdbId && (section === 'movies' || section === 'tvshows') && (
+        <SimilarTitles request={request} writable={!!writable} item={item} section={section} />
+      )}
       {error ? (
         <p role="alert">
           {error} <button onClick={() => retry(attempt + 1)}>Retry</button>
@@ -624,8 +813,135 @@ function Scan({ roots, scan }: Pick<Props, 'roots' | 'scan'>) {
   )
 }
 
+const queueFields = {
+  movies: 'movieId',
+  tvshows: 'tvShowId',
+  albums: 'albumId',
+  artists: 'artistId',
+  books: 'bookId',
+} as const
+type Transfer = { progress: number; status: string } & Partial<
+  Record<(typeof queueFields)[keyof typeof queueFields], string>
+>
+
+function useTransfers(section: Section, context: Props['context']) {
+  const { data } = useQuery({
+    queryKey: ['dashboard-queue', context?.user.id],
+    queryFn: ({ signal }) => context!.request<Transfer[]>('queue', undefined, signal),
+    enabled: !!context && section !== 'authors',
+    refetchInterval: 15000,
+  })
+  return useMemo(() => {
+    const map = new Map<string, Transfer>()
+    if (section !== 'authors')
+      for (const entry of data ?? []) {
+        const id = entry[queueFields[section]]
+        if (id && !map.has(id)) map.set(id, entry)
+      }
+    return map
+  }, [section, data])
+}
+
+function sortDetail(movie: LibraryItem, sort: string, files: boolean) {
+  if (files && movie.file)
+    return [
+      movie.file.format?.toUpperCase(),
+      (Number(movie.file.size) / 1048576).toFixed(1) + ' MiB',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  const imported = sort === 'Recently Imported'
+  if (imported || sort === 'Recently Added' || sort === 'Oldest Added') {
+    const date = Date.parse((imported ? movie.fileAddedAt : movie.addedAt) ?? '')
+    if (Number.isFinite(date))
+      return (imported ? 'Imported ' : 'Added ') + new Date(date).toLocaleDateString()
+  }
+}
+
+function LibraryCard({
+  movie,
+  section,
+  sort,
+  files,
+  navigate,
+  transfer,
+  request,
+}: Navigation & {
+  movie: LibraryItem
+  sort: string
+  files: boolean
+  transfer?: Transfer
+  request: Props['api']
+}) {
+  const creator = isCreator(section)
+  const subtitle = creator
+    ? movie.progress
+    : [
+        movie.subtitle,
+        movie.year,
+        duration(movie.runtime),
+        movie.seasonCount
+          ? movie.seasonCount + ' season' + (movie.seasonCount === 1 ? '' : 's')
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+  const extra = sortDetail(movie, sort, files)
+  return (
+    <button className="movie" onClick={() => navigate(section, movie.id)}>
+      <Poster movie={movie} section={section} />
+      <span className="library-caption">
+        <strong title={movie.title}>{movie.title}</strong>
+        <span className="library-subtitle">{subtitle || '—'}</span>
+        {extra && (
+          <span className="library-sort-value" title={files ? movie.file?.path : extra}>
+            {extra}
+          </span>
+        )}
+        {request && !!movie.tmdbId && (section === 'movies' || section === 'tvshows') && (
+          <span className="library-offers">
+            <StreamingBadges
+              request={request}
+              kind={section === 'movies' ? 'movie' : 'tv'}
+              id={String(movie.tmdbId)}
+              title={movie.title}
+            />
+          </span>
+        )}
+      </span>
+      <span className="genres">
+        {movie.genres.join(', ') || movie.seriesName || (creator ? movie.subtitle : movie.status)}
+      </span>
+      <span className="library-score">
+        {Number(movie.rating) > 0 && (
+          <span className="score">
+            <Star />
+            {Number(movie.rating).toFixed(1)}
+          </span>
+        )}
+        {movie.progress && !creator && <span>{movie.progress}</span>}
+      </span>
+      {transfer ? (
+        <span className="library-transfer">
+          <span>
+            {transfer.status === 'downloading'
+              ? Math.round(transfer.progress) + '%'
+              : transfer.status}
+          </span>
+          <progress aria-label="Download progress" max={100} value={transfer.progress} />
+        </span>
+      ) : creator ? (
+        <span className="library-follow">{movie.monitored ? 'Following' : ''}</span>
+      ) : (
+        <Availability movie={movie} />
+      )}
+    </button>
+  )
+}
+
 const groups = {
   All: () => true,
+  Downloading: (movie: LibraryItem, transfers: Map<string, Transfer>) => transfers.has(movie.id),
   Available: (movie: LibraryItem) => movie.hasFile && !movie.partial,
   Partial: (movie: LibraryItem) => !!movie.partial,
   Missing: (movie: LibraryItem) => !movie.hasFile && !movie.partial,
@@ -650,6 +966,7 @@ function Collection({
   views,
   context,
 }: Navigation & { movies: LibraryItem[]; views: Views; context?: Props['context'] }) {
+  const transfers = useTransfers(section, context)
   const saved = views[section]
   const [query, setQuery] = useState(saved?.query ?? '')
   const [genre, setGenre] = useState(saved?.genre ?? '')
@@ -699,45 +1016,52 @@ function Collection({
     () => Array.from(new Set(movies.flatMap((m) => m.genres))).sort(),
     [movies]
   )
-  const matches = useMemo(
-    () =>
-      movies.filter(
-        (m) =>
-          (!files || m.file) &&
-          (!genre || m.genres.includes(genre)) &&
-          [
-            m.title,
-            m.subtitle,
-            m.creator?.title,
-            m.seriesName,
-            m.file?.path,
-            m.file?.format,
-            m.year,
-            ...m.genres,
-          ]
-            .join(' ')
-            .toLowerCase()
-            .includes(query.trim().toLowerCase())
-      ),
-    [movies, genre, query, files]
-  )
+  const matches = useMemo(() => {
+    const words = searchWords(query.trim()).split(/\s+/)
+    return movies.filter((m) => {
+      if ((files && !m.file) || (genre && !m.genres.includes(genre))) return false
+      if (!query) return true
+      const haystack = searchWords(
+        [
+          m.title,
+          m.subtitle,
+          m.creator?.title,
+          m.seriesName,
+          m.file?.path,
+          m.file?.format,
+          m.year,
+          ...m.genres,
+        ].join(' ')
+      )
+      return words.every((word) => haystack.includes(word))
+    })
+  }, [movies, genre, query, files])
   const visible = useMemo(
-    () => sorted(matches.filter(groups[group]), sort, files),
-    [matches, group, sort, files]
+    () =>
+      sorted(
+        matches.filter((movie) => groups[group](movie, transfers)),
+        sort,
+        files
+      ),
+    [matches, group, sort, files, transfers]
   )
   const tabs = useMemo(() => {
     const keys: Array<keyof typeof groups> = creator
       ? ['All', 'Monitored', 'Unmonitored']
       : ['All', 'Available', 'Missing', 'Requested']
     if (section === 'tvshows' || section === 'albums') keys.splice(2, 0, 'Partial')
-    return keys.map((name) => ({ name, count: matches.filter(groups[name]).length }))
-  }, [matches, section, creator])
+    if (transfers.size || group === 'Downloading') keys.push('Downloading')
+    return keys.map((name) => ({
+      name,
+      count: matches.filter((movie) => groups[name](movie, transfers)).length,
+    }))
+  }, [matches, section, creator, transfers, group])
   function chooseView(value: boolean) {
     setList(value)
     preference('view', value ? 'list' : 'grid')
   }
   return (
-    <>
+    <div className="library-collection">
       <div className="toolbar">
         <Heading section={section} navigate={navigate} />
         <label className="search">
@@ -758,6 +1082,7 @@ function Collection({
         <div className="controls">
           {section === 'books' && (
             <button
+              className="library-files"
               aria-pressed={files}
               onClick={() => {
                 setFiles(!files)
@@ -823,7 +1148,7 @@ function Collection({
         </div>
       </div>
       {sortError && <p role="alert">{sortError}</p>}
-      <div className="tabs">
+      <div className="tabs subtabs" role="group" aria-label="Filter library">
         {tabs.map(({ name, count }) => (
           <button
             key={name}
@@ -845,46 +1170,16 @@ function Collection({
         <>
           <div data-section={section} className={list ? 'list' : 'grid'}>
             {visible.slice(0, limit).map((movie) => (
-              <button className="movie" key={movie.id} onClick={() => navigate(section, movie.id)}>
-                <Poster movie={movie} section={section} />
-                <strong title={movie.title}>{movie.title}</strong>
-                <span className="year">
-                  {(creator && movie.progress) ||
-                    movie.subtitle ||
-                    movie.creator?.title ||
-                    movie.year ||
-                    '—'}
-                </span>
-                <span className="runtime" title={files ? movie.file?.path : undefined}>
-                  {files && movie.file
-                    ? movie.file.format +
-                      ' · ' +
-                      (Number(movie.file.size) / 1048576).toFixed(1) +
-                      ' MB'
-                    : movie.subtitle && movie.year
-                      ? movie.year
-                      : duration(movie.runtime)}
-                </span>
-                <span className="genres">{movie.genres.join(', ')}</span>
-                <span className="score" title={movie.progress}>
-                  {movie.progress && !creator ? (
-                    <>
-                      <span className="sr">{movie.progress}</span>
-                      <span aria-hidden="true">
-                        {movie.progress.replace(/ (tracks|episodes)$/, '').replace(' / ', '/')}
-                      </span>
-                    </>
-                  ) : (
-                    Number(movie.rating) > 0 && (
-                      <>
-                        <Star />
-                        {Number(movie.rating).toFixed(1)}
-                      </>
-                    )
-                  )}
-                </span>
-                {!creator && <Availability movie={movie} />}
-              </button>
+              <LibraryCard
+                key={movie.id}
+                movie={movie}
+                section={section}
+                sort={sort}
+                files={files}
+                navigate={navigate}
+                transfer={transfers.get(movie.id)}
+                request={context?.request}
+              />
             ))}
           </div>
           {limit < visible.length && (
@@ -903,6 +1198,10 @@ function Collection({
                 setGroup('All')
                 setGenre('')
                 setQuery('')
+                if (files && !movies.some((movie) => movie.file)) {
+                  setFiles(false)
+                  preference('library.books', 'titles')
+                }
               }}
             >
               Clear filters
@@ -912,7 +1211,7 @@ function Collection({
           )}
         </div>
       )}
-    </>
+    </div>
   )
 }
 
@@ -971,7 +1270,11 @@ export default function App({
     />
   )
   return (
-    <Playback userId={user.id} checkSession={checkSession} closeDetails={() => navigate(section)}>
+    <Playback
+      userId={user.id}
+      checkSession={checkSession}
+      closeDetails={selectedId ? () => navigate(section) : undefined}
+    >
       <div className="shell" data-collapsed={collapsed}>
         <aside className="sidebar desktop-sidebar">{navigation}</aside>
         <dialog
@@ -1016,7 +1319,7 @@ export default function App({
               >
                 <PanelLeft />
               </button>
-              <span className="page-title">{page ?? 'Library'}</span>
+              <span className="page-title">{page ? titleFor(page) : 'Library'}</span>
               <div className="actions">
                 <small className="mode">
                   {!context?.writable
@@ -1027,7 +1330,7 @@ export default function App({
                 </small>
                 {!page && section === 'movies' && user.isAdmin && (
                   <button
-                    className="primary scan-preview"
+                    className="scan-preview"
                     aria-label="Scan preview"
                     title="Scan preview"
                     onClick={() => setScanning(true)}
@@ -1046,6 +1349,15 @@ export default function App({
                     <RefreshCw />
                   </button>
                 )}
+                {user.isAdmin && (!page || page === 'Tracks' || page === 'Missing') && (
+                  <a
+                    className="library-add"
+                    href={'#/tools/discover/' + (page === 'Tracks' ? 'tracks' : section)}
+                  >
+                    <Plus />
+                    {page === 'Tracks' ? 'Find song' : 'Add'}
+                  </a>
+                )}
                 <Theme />
               </div>
             </div>
@@ -1056,6 +1368,16 @@ export default function App({
               <p role="alert">
                 {error} <button onClick={refresh}>Retry</button>
               </p>
+            )}
+            {(!page || page === 'Missing' || page === 'Tracks') && (
+              <LibraryTabs section={section} enabled={enabled} page={page} />
+            )}
+            {page === 'Tracks' && (
+              <div className="heading tracks-heading subtabs">
+                <a href="#/albums">Albums</a>
+                <a href="#/artists">Artists</a>
+                <h1>Tracks</h1>
+              </div>
             )}
             {page && context ? (
               <ToolPage key={page} page={page} context={context} />
@@ -1086,6 +1408,8 @@ export default function App({
           close={() => navigate(section)}
         >
           <Details
+            request={api}
+            writable={context?.writable}
             id={selectedId}
             movie={selected}
             detail={detail}

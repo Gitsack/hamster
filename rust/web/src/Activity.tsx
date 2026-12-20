@@ -1,6 +1,18 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { RefreshCw, Pause, Play, X, Inbox } from 'lucide-react'
+import {
+  RefreshCw,
+  Pause,
+  Play,
+  X,
+  Inbox,
+  FolderSearch,
+  Disc3,
+  BookOpen,
+  Download,
+  Film,
+  Tv,
+} from 'lucide-react'
 import type { Api } from './api'
 import type { User } from './types'
 import './activity.css'
@@ -30,7 +42,22 @@ type Entry = {
   errorMessage?: string
   sourceTitle?: string
   eventType?: string
-  media?: { movieTitle?: string; albumTitle?: string; tvShowTitle?: string; bookTitle?: string }
+  coverUrl?: string
+  quality?: string
+  data?: { error?: string; indexer?: string; filesImported?: number }
+  media?: {
+    movieTitle?: string
+    albumTitle?: string
+    tvShowTitle?: string
+    bookTitle?: string
+    movieId?: string
+    tvShowId?: string
+    albumId?: string
+    bookId?: string
+    seasonNumber?: number
+    episodeNumber?: number
+    episodeTitle?: string
+  }
   createdAt?: string
   completedAt?: string
   updatedAt?: string
@@ -40,9 +67,136 @@ type Tab = 'Queue' | 'Importing' | 'Failed' | 'Completed' | 'History'
 const tabs: Tab[] = ['Queue', 'Importing', 'Failed', 'Completed', 'History']
 const commands = ['sabnzbd', 'nzbget', 'transmission', 'qbittorrent', 'deluge']
 
+const eventFilters = [
+  { id: 'all', label: 'All events', events: '' },
+  { id: 'grabbed', label: 'Grabbed', events: 'grabbed' },
+  { id: 'downloaded', label: 'Downloaded', events: 'download_completed' },
+  { id: 'imported', label: 'Imported', events: 'import_completed' },
+  { id: 'failures', label: 'Failures', events: 'download_failed,import_failed' },
+  { id: 'deleted', label: 'Deleted', events: 'deleted' },
+  { id: 'renamed', label: 'Renamed', events: 'renamed' },
+]
+const activityPath = '#/tools/activity'
+const historyPath = activityPath + '/history'
+const queueViews = ['Queue', 'Importing', 'Failed', 'Completed'] as const
+function queueHref(view: (typeof queueViews)[number]) {
+  return view === 'Queue' ? activityPath : activityPath + '/' + view.toLowerCase()
+}
+
+export function ActivityNavigation({
+  user,
+  tab,
+  counts,
+}: {
+  user: User
+  tab: 'Queue' | 'Imports' | 'History'
+  counts?: Counts
+}) {
+  const review = location.hash.startsWith('#/tools/review')
+  const alert = counts && counts.failed + counts.stuckImporting
+  const queue = counts && counts.active + counts.importing + counts.failed
+  return (
+    <>
+      <nav className="section-tabs activity-nav" aria-label="Activity">
+        <a href={activityPath} aria-current={tab === 'Queue' ? 'page' : undefined}>
+          Queue
+          {!!queue && <span data-alert={!!alert}>{queue}</span>}
+        </a>
+        {user.isAdmin && (
+          <a href="#/tools/imports" aria-current={tab === 'Imports' ? 'page' : undefined}>
+            Imports
+            {!!counts?.unmatchedPending && <span>{counts.unmatchedPending}</span>}
+          </a>
+        )}
+        <a href={historyPath} aria-current={tab === 'History' ? 'page' : undefined}>
+          History
+        </a>
+      </nav>
+      {tab === 'Imports' && user.isAdmin && (
+        <nav className="subtabs activity-switch" aria-label="Import tools">
+          <a href="#/tools/imports" aria-current={!review ? 'page' : undefined}>
+            Import files
+          </a>
+          <a href="#/tools/review" aria-current={review ? 'page' : undefined}>
+            Review
+          </a>
+        </nav>
+      )}
+    </>
+  )
+}
+
+function mediaTarget(media: Entry['media']) {
+  if (media?.tvShowId) {
+    const code =
+      media.seasonNumber != null && media.episodeNumber != null
+        ? 'S' +
+          String(media.seasonNumber).padStart(2, '0') +
+          'E' +
+          String(media.episodeNumber).padStart(2, '0')
+        : null
+    return {
+      href: '#/tvshows/' + media.tvShowId,
+      title: [media.tvShowTitle, code, media.episodeTitle].filter(Boolean).join(' · '),
+      icon: Tv,
+    }
+  }
+  if (media?.movieId)
+    return { href: '#/movies/' + media.movieId, title: media.movieTitle, icon: Film }
+  if (media?.bookId)
+    return { href: '#/books/' + media.bookId, title: media.bookTitle, icon: BookOpen }
+  if (media?.albumId)
+    return { href: '#/albums/' + media.albumId, title: media.albumTitle, icon: Disc3 }
+}
+
+function ActivityArt({ row }: { row: Entry }) {
+  const [failed, setFailed] = useState(false)
+  const Icon = mediaTarget(row.media)?.icon ?? Download
+  return (
+    <div className="activity-art" data-square={!!row.media?.albumId} aria-hidden="true">
+      {row.coverUrl && !failed ? (
+        <img
+          src={row.coverUrl}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          alt=""
+          onError={() => setFailed(true)}
+          onLoad={(e) => {
+            if (e.currentTarget.naturalWidth <= 2) setFailed(true)
+          }}
+        />
+      ) : (
+        <Icon />
+      )}
+    </div>
+  )
+}
+
+function eta(s?: number) {
+  if (!s || s < 0) return null
+  if (s < 60) return s + 's'
+  if (s < 3600) return Math.floor(s / 60) + 'm'
+  return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'
+}
+
+const eventLabels: Record<string, string> = {
+  download_completed: 'Downloaded',
+  download_failed: 'Download failed',
+  import_completed: 'Imported',
+  import_failed: 'Import failed',
+}
+function historyDetail(row: Entry) {
+  const data = row.data
+  if (row.eventType === 'grabbed' && typeof data?.indexer === 'string') return data.indexer
+  if (row.eventType === 'import_completed' && typeof data?.filesImported === 'number')
+    return data.filesImported + (data.filesImported === 1 ? ' file' : ' files')
+}
+
 function size(value?: string) {
   if (value == null) return ''
   const n = Number(value)
+  if (n < 1024) return n + ' B'
+  if (n < 1024 ** 2) return Math.round(n / 1024) + ' KB'
   return n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : (n / 1024 ** 2).toFixed(1) + ' MB'
 }
 function path(tab: Tab, page: number, severity: string) {
@@ -56,20 +210,37 @@ function date(value?: string) {
     : ''
 }
 export default function Activity({ request, writable, user }: Props) {
-  const [tab, setTab] = useState<Tab>(
-    () => tabs.find((tab) => location.hash.endsWith('/' + tab.toLowerCase())) ?? 'Queue'
-  )
-  const [page, setPage] = useState(1)
-  const [severity, setSeverity] = useState('all')
+  const [route, params] = location.hash.split('?')
+  const tab = tabs.find((tab) => route.endsWith('/' + tab.toLowerCase())) ?? 'Queue'
+  const query = new URLSearchParams(params)
+  const filter = eventFilters.find((f) => f.id === query.get('event')) ?? eventFilters[0]
+  const severity =
+    ['all', 'attention', 'routine', 'archived'].find((s) => s === query.get('severity')) ?? 'all'
+  const page = Math.max(1, Math.min(100000, Number.parseInt(query.get('page') ?? '', 10) || 1))
+  const setPage = (next: number) => {
+    query.set('page', String(next))
+    location.hash = route + '?' + query.toString()
+  }
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  useEffect(() => setNotice(''), [route])
   const manage = writable && user.isAdmin
   const counts = useQuery({
     queryKey: ['activityCounts', user.id],
     queryFn: ({ signal }) => request<Counts>('activity/counts', undefined, signal),
     refetchInterval: 15000,
   })
-  const url = path(tab, page, severity)
+  const summary = useQuery({
+    enabled: tab === 'History',
+    queryKey: ['activity-summary', user.id],
+    queryFn: ({ signal }) =>
+      request<{ summary: Record<string, number> }>('history/summary?days=7', undefined, signal),
+  })
+  const failures =
+    (summary.data?.summary.download_failed ?? 0) + (summary.data?.summary.import_failed ?? 0)
+  const url =
+    path(tab, page, severity) +
+    (tab === 'History' && filter.events ? '&eventType=' + filter.events : '')
   const rows = useQuery({
     queryKey: ['activity', user.id, url],
     queryFn: async ({ signal }): Promise<Page> => {
@@ -100,37 +271,72 @@ export default function Activity({ request, writable, user }: Props) {
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not update the queue.')
     } finally {
-      await Promise.all([rows.refetch(), counts.refetch()])
+      await Promise.all([rows.refetch(), counts.refetch(), tab === 'History' && summary.refetch()])
       setBusy(false)
     }
   }
   return (
     <section className="activity-panel">
+      <ActivityNavigation
+        tab={tab === 'History' ? 'History' : 'Queue'}
+        user={user}
+        counts={stats}
+      />
       <div className="activity-controls">
-        <div className="activity-tabs">
-          {tabs.map((label) => (
-            <button
-              key={label}
-              aria-pressed={tab === label}
-              onClick={() => {
-                setTab(label)
-                setPage(1)
-                setNotice('')
-              }}
+        {tab === 'History' ? (
+          <div className="activity-filter">
+            <select
+              aria-label="Filter events"
+              value={filter.id}
+              onChange={(e) => (location.hash = historyPath + '?event=' + e.target.value)}
             >
-              {label}
-              {badges?.[label] != null && <span>{badges[label]}</span>}
-            </button>
-          ))}
-        </div>
-        <button disabled={busy} onClick={() => change(manage ? 'queue/refresh' : undefined)}>
+              {eventFilters.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+            {summary.data && (
+              <span>
+                Last 7 days · <b>{summary.data.summary.grabbed ?? 0}</b> grabbed ·{' '}
+                <b>{summary.data.summary.import_completed ?? 0}</b> imported ·{' '}
+                <a href={historyPath + '?event=failures'} data-alert={!!failures}>
+                  {failures} failed
+                </a>
+              </span>
+            )}
+          </div>
+        ) : (
+          <nav className="subtabs activity-switch" aria-label="Queue view">
+            {queueViews.map((view) => (
+              <a key={view} href={queueHref(view)} aria-current={tab === view ? 'page' : undefined}>
+                {view === 'Queue' ? 'Active' : view}
+                {!!badges?.[view] && (
+                  <span data-alert={view === 'Failed' && !!stats?.failed}>{badges[view]}</span>
+                )}
+              </a>
+            ))}
+          </nav>
+        )}
+        <button
+          disabled={busy}
+          onClick={() => change(manage && tab !== 'History' ? 'queue/refresh' : undefined)}
+        >
           <RefreshCw />
-          {manage ? 'Sync clients' : 'Refresh'}
+          {manage && tab !== 'History' ? 'Sync clients' : 'Refresh'}
         </button>
       </div>
-      {stats && stats.stuckImporting > 0 && (
+      {user.isAdmin && !!stats?.unmatchedPending && tab === 'Queue' && (
+        <a className="activity-warning" href="#/tools/review">
+          <FolderSearch />
+          {stats.unmatchedPending} unmatched {stats.unmatchedPending === 1 ? 'file' : 'files'} to
+          review
+        </a>
+      )}
+      {stats && stats.stuckImporting > 0 && (tab === 'Queue' || tab === 'Importing') && (
         <p className="activity-warning">
-          {stats.stuckImporting} imports have had no updates for ten minutes.
+          {stats.stuckImporting} {stats.stuckImporting === 1 ? 'import has' : 'imports have'} had no
+          updates for ten minutes.
         </p>
       )}
       {tab === 'Queue' && user.isAdmin && (
@@ -147,10 +353,7 @@ export default function Activity({ request, writable, user }: Props) {
             Failure type{' '}
             <select
               value={severity}
-              onChange={(e) => {
-                setSeverity(e.target.value)
-                setPage(1)
-              }}
+              onChange={(e) => (location.hash = route + '?severity=' + e.target.value)}
             >
               <option value="all">All failures</option>
               <option value="attention">Needs attention</option>
@@ -184,6 +387,9 @@ export default function Activity({ request, writable, user }: Props) {
           )}
         </div>
       )}
+      {tab === 'History' && summary.error && (
+        <p role="alert">Couldn’t load the seven-day summary.</p>
+      )}
       {(notice || rows.error || counts.error) && (
         <p role="alert">{notice || rows.error?.message || counts.error?.message}</p>
       )}
@@ -194,7 +400,9 @@ export default function Activity({ request, writable, user }: Props) {
           {tab === 'Queue'
             ? 'No active downloads'
             : tab === 'History'
-              ? 'No events yet'
+              ? filter.id === 'all'
+                ? 'No events yet'
+                : 'No matching events'
               : 'No ' + tab.toLowerCase() + ' downloads'}
         </div>
       )}
@@ -202,47 +410,53 @@ export default function Activity({ request, writable, user }: Props) {
         const active = tab === 'Queue'
         const paused = row.status === 'paused'
         const canChange = active && manage && row.clientType && commands.includes(row.clientType)
-        const title =
-          row.title ||
-          row.sourceTitle ||
-          row.media?.movieTitle ||
-          row.media?.tvShowTitle ||
-          row.media?.albumTitle ||
-          row.media?.bookTitle ||
-          'Library event'
-        const label = (
-          row.stuck ? 'Needs attention' : row.eventType || row.status || ''
-        ).replaceAll('_', ' ')
+        const target = mediaTarget(row.media)
+        const source = row.title || row.sourceTitle
+        const title = target?.title || source || 'Library event'
+        const status = row.eventType || row.status || ''
+        const label = row.stuck
+          ? 'Needs attention'
+          : (eventLabels[status] ?? status.replaceAll('_', ' '))
         const pct = Math.min(100, Math.max(0, Number(row.progress) || 0))
+        const alert = row.severity === 'error' || row.stuck || status.endsWith('_failed')
+        const failure =
+          row.errorMessage || (alert && typeof row.data?.error === 'string' ? row.data.error : null)
+        const metadata = [
+          row.downloadClient,
+          row.quality,
+          historyDetail(row),
+          size(row.size),
+          active && row.remaining != null ? size(row.remaining) + ' left' : null,
+          active && !paused && eta(row.eta),
+          !active && date(row.completedAt || row.updatedAt || row.createdAt),
+        ]
+          .filter(Boolean)
+          .join(' · ')
         return (
-          <article className="activity-row" key={row.id}>
+          <article className="activity-row activity-transfer" key={row.id}>
+            <ActivityArt row={row} />
             <div className="activity-main">
-              <strong>{title}</strong>
-              <small>
-                {[
-                  row.downloadClient,
-                  size(row.size),
-                  active && row.remaining != null ? size(row.remaining) + ' left' : null,
-                  active && row.eta ? Math.ceil(row.eta / 60) + ' min' : null,
-                  !active && date(row.completedAt || row.updatedAt || row.createdAt),
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </small>
+              <strong>{target?.title ? <a href={target.href}>{title}</a> : title}</strong>
+              {metadata && <small>{metadata}</small>}
               {active && <progress value={pct} max={100} aria-label={title} />}
-              {row.errorMessage && <p>{row.errorMessage}</p>}
+              {failure && <p className="activity-error">{failure}</p>}
+              {source && source !== title && (
+                <details>
+                  <summary>Source</summary>
+                  <p>{source}</p>
+                </details>
+              )}
             </div>
             <span
               className="activity-state"
-              data-alert={
-                row.severity === 'error' || row.stuck || row.eventType?.endsWith('_failed')
-              }
+              data-alert={alert}
+              data-finished={status === 'completed' || status.endsWith('_completed')}
             >
               {label}
               {active && ' · ' + Math.round(pct) + '%'}
             </span>
             {canChange && (
-              <div>
+              <div className="activity-actions">
                 <button
                   className="icon"
                   disabled={busy}
@@ -277,7 +491,7 @@ export default function Activity({ request, writable, user }: Props) {
             Previous
           </button>
           <span>
-            {page} / {meta.lastPage}
+            {page} / {meta.lastPage} · {meta.total.toLocaleString()} total
           </span>
           <button disabled={page >= meta.lastPage} onClick={() => setPage(page + 1)}>
             Next
@@ -381,9 +595,14 @@ function Maintenance({
       <summary>Requests and queue checks</summary>
       {data && (
         <p>
-          {data.counts.enabledClients} enabled clients · Monitor{' '}
-          {data.monitor.paused ? 'paused' : data.monitor.enabled ? 'on' : 'off'} ·{' '}
-          {data.counts.untracked} untracked · {data.counts.missingOutput} missing output paths
+          Monitor {data.monitor.paused ? 'paused' : data.monitor.enabled ? 'on' : 'off'}
+          {' · '}
+          {data.counts.enabledClients} {data.counts.enabledClients === 1 ? 'client' : 'clients'}{' '}
+          enabled
+          {' · '}
+          {data.counts.untracked} untracked
+          {' · '}
+          {data.counts.missingOutput} missing output paths
         </p>
       )}
       {status && (

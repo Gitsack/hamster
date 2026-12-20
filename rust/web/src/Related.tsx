@@ -1,11 +1,23 @@
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
+import { DetailStrip } from './DetailStrip'
+import { CatalogCover } from './CatalogCover'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
 import type { Section, ItemDetail } from './types'
 import './related.css'
+import { StreamingBadges, useStreamLinks, offers } from './StreamingBadges'
 
-type Link = { logoUrl?: string; name: string; url: string; offer: string }
-type Extra = { key: string | null; cast: { name: string; character?: string; photo?: string }[] }
+type Extra = {
+  genres?: string[]
+  backdropUrl?: string
+  overview?: string
+  rating?: number
+  runtime?: number
+  seasons?: number
+  episodes?: number
+  key: string | null
+  cast: { name: string; character?: string; photo?: string }[]
+}
 type Title = {
   tmdbId: string
   title: string
@@ -16,43 +28,26 @@ type Title = {
 }
 type Data = { tmdbId: number | null; results: Title[] }
 type Settings = { ids: number[]; region: string }
-type Service = { id: number; name: string }
+type Service = { id: number; name: string; logoUrl?: string }
 type Client = { request: Api; writable: boolean }
 type Video = { kind: string; id: string; title?: string | null }
-const offers: Record<string, string> = {
-  flatrate: 'Subscription',
-  free: 'Free',
-  ads: 'With ads',
-  buy: 'Buy',
-  rent: 'Rent',
-}
-
 export function useVideoDetails(
   { request, kind, id, title }: { request: Api } & Video,
   enabled = true
 ) {
-  const extras = useQuery({
-    enabled,
+  const extras = useExtras(request, kind, id, enabled)
+  const links = useStreamLinks({ request, kind, id, title }, enabled)
+  return { extras, links }
+}
+
+export function useExtras(request: Api | undefined, kind: string, id: string, enabled = true) {
+  return useQuery({
+    enabled: enabled && !!request && !!id,
     queryKey: ['video-extras', kind, id],
-    queryFn: ({ signal }) => request<Extra>('for-you/extras/' + kind + '/' + id, undefined, signal),
+    queryFn: ({ signal }) =>
+      request!<Extra>('for-you/extras/' + kind + '/' + id, undefined, signal),
     staleTime: 3600000,
   })
-  const links = useQuery({
-    enabled,
-    queryKey: ['streaming-links', kind, id, title],
-    queryFn: ({ signal }) =>
-      request<{ links: Link[]; configured: boolean }>(
-        'watch-providers/links?type=' +
-          kind +
-          '&tmdbId=' +
-          id +
-          '&title=' +
-          encodeURIComponent(title ?? ''),
-        undefined,
-        signal
-      ),
-  })
-  return { extras, links }
 }
 
 export function VideoDetails(props: { request: Api } & Video) {
@@ -72,7 +67,7 @@ export function VideoDetails(props: { request: Api } & Video) {
       )}
       {!!extras.data?.cast.length && <p>{extras.data.cast.map((c) => c.name).join(' · ')}</p>}
       {links.error && <small role="alert">{links.error.message}</small>}
-      {links.data && !links.data.configured && <small>Choose streaming services in For you.</small>}
+      {links.data && !links.data.configured && <small>Choose streaming services in Profile.</small>}
       {links.data?.configured && !links.data.links.length && (
         <small>No offers on your selected services.</small>
       )}
@@ -92,7 +87,19 @@ export default function Related({
   item,
   section,
 }: Client & { item: ItemDetail; section: Section }) {
-  const [expanded, setExpanded] = useState(false)
+  const ref = useRef<HTMLElement>(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (!ref.current) return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) {
+        setVisible(true)
+        observer.disconnect()
+      }
+    })
+    observer.observe(ref.current)
+    return () => observer.disconnect()
+  }, [])
   const cache = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -101,7 +108,7 @@ export default function Related({
   const path = section + '/' + item.id + '/similar'
   const query = useQuery({
     queryKey: ['similar', path],
-    enabled: supported && expanded,
+    enabled: supported && visible,
     queryFn: ({ signal }) => request<Data>(path, undefined, signal),
   })
   if (!supported) return null
@@ -133,34 +140,25 @@ export default function Related({
     }
   }
   return (
-    <div className="similar-panel">
-      <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        Similar titles &amp; streaming {expanded ? '−' : '+'}
-      </button>
-      {expanded && (
-        <>
-          {query.isPending && <small>Checking TMDB…</small>}
-          {(query.error || error) && <p role="alert">{query.error?.message || error}</p>}
-          {query.data && !query.data.tmdbId && (
-            <small>Link this title to TMDB to see related titles.</small>
-          )}
-          {query.data?.tmdbId && (
-            <VideoDetails
-              request={request}
-              kind={kind}
-              id={String(query.data.tmdbId)}
-              title={item.title}
-            />
-          )}
-          {query.data?.results.map((r) => (
-            <div key={r.tmdbId} className="similar-entry">
+    <section className="similar-panel" ref={ref}>
+      {visible && query.isPending && <small>Finding similar titles…</small>}
+      {error && <p role="alert">{error}</p>}
+      {!!query.data?.results.length && (
+        <DetailStrip title="Similar titles" variant="similar">
+          {query.data.results.map((r) => (
+            <li key={r.tmdbId} className="similar-entry">
               <a
                 target="_blank"
                 rel="noreferrer"
                 href={'https://www.themoviedb.org/' + kind + '/' + r.tmdbId}
               >
-                {r.title} {r.year ?? ''}
+                <CatalogCover section={section} src={r.posterUrl} />
+                <strong>{r.title}</strong>
               </a>
+              <small>
+                {r.year}{' '}
+                <StreamingBadges request={request} kind={kind} id={r.tmdbId} title={r.title} />
+              </small>
               {r.inLibrary ? (
                 <small>In library</small>
               ) : r.saved ? (
@@ -172,16 +170,20 @@ export default function Related({
                   </button>
                 )
               )}
-            </div>
+            </li>
           ))}
-        </>
+        </DetailStrip>
       )}
-    </div>
+    </section>
   )
 }
 
-export function Services({ request, writable }: Client) {
-  const [expanded, setExpanded] = useState(false)
+export function Services({
+  request,
+  writable,
+  expandedByDefault = false,
+}: Client & { expandedByDefault?: boolean }) {
+  const [expanded, setExpanded] = useState(expandedByDefault)
   const settings = useQuery({
     queryKey: ['streaming-settings'],
     enabled: expanded,
@@ -189,9 +191,11 @@ export function Services({ request, writable }: Client) {
   })
   return (
     <div className="service-panel">
-      <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-        Streaming services {expanded ? '−' : '+'}
-      </button>
+      {!expandedByDefault && (
+        <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          Streaming services {expanded ? '−' : '+'}
+        </button>
+      )}
       {expanded && settings.error && <p role="alert">{settings.error.message}</p>}
       {expanded && settings.data && (
         <ProviderForm request={request} writable={writable} initial={settings.data} />
@@ -221,6 +225,7 @@ function ProviderForm({ request, writable, initial }: Client & { initial: Settin
       await request('user/watch-providers', { ids: chosen, region }, undefined, 'PUT')
       cache.setQueryData(['streaming-settings'], { ids: chosen, region })
       await cache.invalidateQueries({ queryKey: ['streaming-links'] })
+      await cache.invalidateQueries({ queryKey: ['streaming-providers'] })
       setMessage('Saved')
     } catch (e) {
       setMessage((e as Error).message)

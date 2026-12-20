@@ -62,10 +62,9 @@ async fn tmdb(
     path: &str,
     q: Option<&str>,
 ) -> Result<Value, Error> {
-    let key = tmdb_key(pool)
-        .await
-        .map_err(db)?
-        .ok_or_else(|| bad("Add a TMDB API key in Settings → Libraries or set TMDB_API_KEY."))?;
+    let key = tmdb_key(pool).await.map_err(db)?.ok_or_else(|| {
+        bad("Add a TMDB API key in Settings → Media → Libraries or set TMDB_API_KEY.")
+    })?;
     let mut req = c
         .get(format!("https://api.themoviedb.org/3/{path}"))
         .query(&[("api_key", key)]);

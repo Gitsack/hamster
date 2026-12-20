@@ -81,6 +81,16 @@ test('artist discography keeps release IDs and availability separate from artist
 test('legacy dashboard, media and library bookmarks open the corresponding view', () => {
   const id = '00000000-0000-0000-0000-000000000001'
   assert.equal(legacyRoute('/dashboard', ''), 'tools/overview')
+  assert.equal(legacyRoute('/settings/download-clients', ''), 'tools/download-clients')
+  assert.equal(legacyRoute('/settings/profile', ''), 'tools/account')
+  assert.equal(
+    legacyRoute('/activity/history', '?event=failures'),
+    'tools/activity/history?event=failures'
+  )
+  assert.equal(
+    legacyRoute('/search', '?mode=music&type=album&q=Simon%20%26%20Garfunkel'),
+    'tools/discover/albums?q=Simon%20%26%20Garfunkel'
+  )
   assert.equal(legacyRoute('/tvshow/' + id, ''), 'tvshows/' + id)
   assert.equal(legacyRoute('/library', '?tab=missing'), 'tools/missing')
   assert.equal(legacyRoute('/library', '?tab=music&view=files'), 'tools/tracks')

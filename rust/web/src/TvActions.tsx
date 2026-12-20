@@ -24,7 +24,7 @@ export default function TvActions(props: Props) {
   if (!props.writable) return null
   return (
     <>
-      <button onClick={() => setOpen(true)}>
+      <button aria-haspopup="dialog" onClick={() => setOpen(true)}>
         <ListVideo />
         Manage episodes
       </button>

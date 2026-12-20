@@ -107,23 +107,15 @@ function summary(row: Data) {
         : row.type)
   )
 }
-export default function Admin({ request, writable }: Props) {
-  const [page, setPage] = useState<Page>('rootfolders')
+export default function Admin({ request, writable, sections }: Props & { sections: Page[] }) {
   return (
-    <section className="settings-view">
-      <div className="settings-title">
-        <h1>Settings</h1>
-        {!writable && <span>Read only</span>}
-      </div>
-      <nav aria-label="Settings">
-        {(Object.keys(tabs) as Page[]).map((t) => (
-          <button key={t} aria-current={page === t ? 'page' : undefined} onClick={() => setPage(t)}>
-            {tabs[t]}
-          </button>
-        ))}
-      </nav>
-      <Panel key={page} page={page} request={request} writable={writable} />
-    </section>
+    <div className="settings-view">
+      {sections.map((page) => (
+        <section key={page}>
+          <Panel page={page} request={request} writable={writable} />
+        </section>
+      ))}
+    </div>
   )
 }
 

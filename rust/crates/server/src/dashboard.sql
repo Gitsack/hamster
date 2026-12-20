@@ -37,7 +37,8 @@ WITH shelves AS (
     ORDER BY imported DESC LIMIT 12
 ), additions AS (
     SELECT i.*,coalesce(m.title,t.title,a.title,b.title) AS title,
-        coalesce(m.poster_url,t.poster_url,a.image_url,b.cover_url) AS art
+        coalesce(m.poster_url,t.poster_url,a.image_url,b.cover_url) AS art,
+        coalesce(m.tmdb_id,t.tmdb_id) AS "tmdbId"
     FROM imports i
     LEFT JOIN movies m ON i.section='movies' AND m.id=i.id
     LEFT JOIN tv_shows t ON i.section='tvshows' AND t.id=i.id

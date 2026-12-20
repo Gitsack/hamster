@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { Api } from './api'
 import type { User } from './types'
 import './account.css'
+import { Services } from './Related'
 import { sortOptions } from './sort'
 
 type Props = { user: User; request: Api; writable: boolean }
@@ -36,7 +37,7 @@ export default function Account({ request, writable, user }: Props) {
   if (!profile.data) return <p>Loading account…</p>
   return (
     <section className="account-panel">
-      <h1>Account</h1>
+      <h1>Profile</h1>
       <p>
         {user.email} · {user.isAdmin ? 'Administrator' : 'Member'}
         {writable ? '' : ' · Read only'}
@@ -47,6 +48,7 @@ export default function Account({ request, writable, user }: Props) {
         profile={profile.data}
         refresh={() => profile.refetch()}
       />
+      <Services request={request} writable={writable} />
       {writable && <Household request={request} user={user} />}
       <ApiKeys request={request} writable={writable} user={user} />
       {writable && <PasswordForm request={request} />}

@@ -1,3 +1,4 @@
+import { StreamingBadges } from './StreamingBadges'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { BookOpen, ChevronRight, Disc3, Film, Tv } from 'lucide-react'
@@ -12,7 +13,14 @@ const shelves = {
   books: { icon: BookOpen, noun: 'book', detail: 'author' },
 }
 type Shelf = keyof typeof shelves
-type Addition = { section: Shelf; id: string; title: string; art: string | null; imported: string }
+type Addition = {
+  tmdbId?: string
+  section: Shelf
+  id: string
+  title: string
+  art: string | null
+  imported: string
+}
 type Dashboard = {
   shelves: Record<Shelf, { owned: number; wanted: number; creators: number }>
   recent: Addition[]
@@ -35,7 +43,7 @@ function age(date: string) {
   return new Date(date).toLocaleDateString()
 }
 
-function Recent({ item }: { item: Addition }) {
+function Recent({ item, request }: { item: Addition; request: Context['request'] }) {
   const [failed, setFailed] = useState(false)
   const Icon = shelves[item.section].icon
   return (
@@ -56,6 +64,14 @@ function Recent({ item }: { item: Addition }) {
           <Icon />
         )}
       </span>
+      {item.tmdbId && (
+        <StreamingBadges
+          request={request}
+          kind={item.section === 'movies' ? 'movie' : 'tv'}
+          title={item.title}
+          id={String(item.tmdbId)}
+        />
+      )}
       <strong>{item.title}</strong>
       <time dateTime={item.imported}>{age(item.imported)}</time>
     </a>
@@ -167,12 +183,12 @@ function Services({ context, summary }: { context: Context; summary?: Dashboard 
       {summary && (
         <>
           {user.isAdmin && !summary.clients && (
-            <a href="#/tools/settings" className="attention">
+            <a href="#/tools/download-clients" className="attention">
               No download client enabled
             </a>
           )}
           {user.isAdmin && !summary.indexers && (
-            <a href="#/tools/settings" className="attention">
+            <a href="#/tools/indexers" className="attention">
               No indexer enabled
             </a>
           )}
@@ -266,7 +282,7 @@ export default function Home({ context }: { context: Context }) {
           </div>
           <div className="home-recent">
             {recent.map((item) => (
-              <Recent key={item.section + item.id} item={item} />
+              <Recent key={item.section + item.id} item={item} request={request} />
             ))}
           </div>
         </section>

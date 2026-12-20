@@ -1,6 +1,11 @@
 use super::*;
 use hamster_discovery::video_lookup;
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant},
+};
+use tokio::sync::{Mutex, OnceCell};
 
 pub(super) fn router() -> Router<PgPool> {
     Router::new()
@@ -101,8 +106,46 @@ async fn options(
     Ok(Json(json!({"region":code,"providers":providers})))
 }
 
-fn filter(data: &Value, pick: &Selection) -> Vec<Value> {
-    let entries = &data["results"][&pick.region];
+// Cards and detail panels often open together. Share just the public regional
+// provider data, applying the signed-in user's service selection on each read.
+type OfferCache = HashMap<(String, u32, String), (Instant, Arc<OnceCell<Value>>)>;
+static OFFERS: LazyLock<Mutex<OfferCache>> = LazyLock::new(Default::default);
+
+async fn available(
+    pool: &PgPool,
+    kind: &str,
+    id: u32,
+    pick: &Selection,
+) -> Result<Vec<Value>, Error> {
+    let slot = {
+        let mut cache = OFFERS.lock().await;
+        let key = (kind.to_owned(), id, pick.region.clone());
+        cache.retain(|_, (time, _)| time.elapsed() < Duration::from_secs(900));
+        if cache.len() >= 256
+            && !cache.contains_key(&key)
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.0)
+                .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+        cache
+            .entry(key)
+            .or_insert_with(|| (Instant::now(), Arc::default()))
+            .1
+            .clone()
+    };
+    let entries = slot
+        .get_or_try_init(|| async {
+            let data = video_lookup(pool, kind, id, "watch").await?;
+            Ok::<_, Error>(data["results"][&pick.region].clone())
+        })
+        .await?;
+    Ok(filter(entries, pick))
+}
+
+fn filter(entries: &Value, pick: &Selection) -> Vec<Value> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for mode in ["flatrate", "free", "ads", "rent", "buy"] {
@@ -143,8 +186,7 @@ async fn links(
     if pick.ids.is_empty() {
         return Ok(Json(json!({"links":[],"configured":false})));
     }
-    let data = video_lookup(&pool, &q.kind, q.id, "watch").await?;
-    let mut providers = filter(&data, &pick);
+    let mut providers = available(&pool, &q.kind, q.id, &pick).await?;
     let url = format!(
         "https://www.themoviedb.org/{}/{}/watch?locale={}",
         q.kind, q.id, pick.region
@@ -190,8 +232,7 @@ async fn batch(
         }
         tokio::time::timeout(std::time::Duration::from_secs(22), async {
             for id in ids {
-                let data = video_lookup(&pool, &q.kind, id, "watch").await?;
-                let rows = filter(&data, &pick);
+                let rows = available(&pool, &q.kind, id, &pick).await?;
                 if !rows.is_empty() {
                     providers[id.to_string()] = json!(rows);
                 }
@@ -216,7 +257,7 @@ mod tests {
         let p = json!({"provider_id":1,"provider_name":"Example","logo_path":"/one.png"});
         let data = json!({"results":{"AT":{"flatrate":[p,{"provider_id":2,"provider_name":"Other"}],"rent":[p]}}});
         let selected = filter(
-            &data,
+            &data["results"]["AT"],
             &Selection {
                 region: "AT".into(),
                 ids: vec![1],
@@ -226,7 +267,7 @@ mod tests {
         assert_eq!(selected[0]["offer"], "flatrate");
         assert!(
             filter(
-                &data,
+                &data["results"]["US"],
                 &Selection {
                     region: "US".into(),
                     ids: vec![1]

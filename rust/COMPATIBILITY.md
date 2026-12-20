@@ -8,11 +8,16 @@ The original dashboard, status panel, For You deck and library sort options in `
 
 | Area | Rust behavior |
 | --- | --- |
-| Overview | Start matching, queue progress, library counts, service warnings and a row of recent imports. Search and collection filters live in the library. |
+| Dashboard | Start matching, queue progress, library counts, service warnings and a row of recent imports. Search and collection filters live in the library. |
+| Navigation | Dashboard, Library, Watchlist, Calendar, Search and Activity are the six main destinations. Settings opens a separate grouped sidebar. Use the user menu for Profile, theme and sign out. |
+| Streaming | Choose services and a region in Profile or Settings → Discovery. Movie and TV entries look up visible titles in batches. Details show service links where available. The server caches regional availability for up to 15 minutes and filters it for each account. |
+| Calendar and Activity | Calendar has month and agenda views, day details and iCal export. Activity groups queue progress, imports, review and history. |
+| Search | Administrators have provider search and direct indexer search. Members can search the shared library. Genre discovery and some indexer metadata from 1.x remain unavailable. |
+| Details | Search results and suggestions open a details sheet. Download options and Add to library are separate actions. TV shows open one season at a time with search across seasons. Use the three-dot menu in a library sheet for files, metadata and episode management. |
 | For you | Uses existing recommendation pools and preferences. Swipe left to skip, right to request, or use ↑ to save. Undo a skip or save. Opening a streaming offer changes the next skip on that title to a save. Customize picks changes the media mix and mode. |
 | Video cards | Starting a match looks up TMDB details and streaming offers for the current and next picks. Inline trailers use YouTube’s privacy-enhanced player. Reduced motion and data saver use manual playback. The deck works without a video. |
 | Requests | Members submit personal requests for review. Administrators add to the library using saved defaults. TV requests select season one. Download searches remain separate. |
-| Library | Saved sort choices, book files, track files and a combined Missing page. Common dashboard, library and item bookmarks redirect into the new client. |
+| Library | Saved sort choices, book files, track files and a combined Missing page. Common dashboard, library, item, settings, activity and search bookmarks redirect into the new client. |
 
 Refresh explicitly rebuilds the selected feeds and can send a recent saved or requested TMDB ID to personalize suggestions. The original background refill, multi-source ranking and full service health monitor remain different. Read-only mode provides list browsing.
 

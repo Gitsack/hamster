@@ -18,8 +18,7 @@ dialog.workspace[open] {
   flex-direction: column;
 }
 .ws-head,
-.item-actions,
-.item-tools {
+.item-actions {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -49,85 +48,101 @@ dialog.workspace[open] {
   flex: 1;
   overscroll-behavior: contain;
 }
-.item-actions,
-.item-tools {
+.item-actions {
   flex-wrap: wrap;
   min-width: 0;
 }
-.item-actions:empty,
-.item-tools[hidden] {
+.item-actions:empty {
   display: none;
 }
-.media-buttons + .item-actions,
-.sheet-body .item-actions + .similar-panel {
-  margin-top: -14px;
+.media-buttons + .item-actions {
+  margin-top: -8px;
 }
-.sheet-body .item-actions + .similar-panel {
-  margin-bottom: 0;
-}
-.item-actions button[aria-pressed='true'],
-.item-manage[aria-expanded='true'] {
+.item-actions button[aria-pressed='true'] {
   color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
-.item-actions .item-manage {
-  color: var(--dim);
+.item-actions .more-actions {
   margin-left: auto;
-  border-color: transparent;
-}
-.item-actions .item-manage[aria-expanded='true'] {
-  background: var(--tray);
-  color: var(--ink);
-}
-.item-manage[aria-expanded='true'] svg {
-  transform: rotate(180deg);
+  padding-inline: 8px;
 }
 .item-tools {
-  flex: 1 1 100%;
-  padding: 12px;
-  background: var(--panel);
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(252px, calc(100vw - 32px));
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--ink);
+  padding: 5px;
+  box-shadow:
+    0 12px 40px #0003,
+    0 2px 6px #0001;
+  overscroll-behavior: contain;
+}
+.item-tools:has(.rename-plan) {
+  width: min(540px, calc(100vw - 48px));
+}
+.item-actions:has(:popover-open) .more-actions {
+  color: var(--accent);
+  background: var(--tray);
 }
 .item-tools .item-tags {
-  flex: 1 1 100%;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+.item-tools > p {
+  padding: 8px;
+}
+.item-actions:has(:popover-open) > p[role='alert'] {
+  display: none;
+}
+.item-tools > button {
+  width: 100%;
+  justify-content: flex-start;
+  border-color: transparent;
+  padding-inline: 8px;
+  color: var(--ink);
+  background: transparent;
+}
+.item-tools > button:hover,
+.item-tools > button:focus-visible {
+  color: var(--ink);
+  background: var(--tray);
+}
+.item-tools .item-tags {
+  flex: 1 1 auto;
+  min-width: 0;
   margin: 0;
 }
 .item-tools .item-tags select {
+  max-width: min(100%, 160px);
   width: auto;
 }
-.item-tools > p {
+.item-tools > p,
+.item-actions > p {
   flex-basis: 100%;
   font-size: 13px;
 }
-.item-tools .version-disclosure {
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-}
-.item-tools .version-disclosure summary {
-  padding-block: 5px;
-}
 @media (max-width: 440px) {
-  .item-actions,
-  .item-tools {
+  .item-actions {
     gap: 6px;
   }
   .item-actions > button,
   .item-tools > button {
-    gap: 5px;
-    padding-inline: 8px;
-  }
-  .item-actions > button:not(.item-manage) svg {
-    display: none;
-  }
-}
-@media (max-width: 365px) {
-  .item-actions > button,
-  .item-tools > button {
-    font-size: 12px;
+    gap: 6px;
     padding-inline: 7px;
+    font-size: 12px;
   }
 }
-
+dialog.release-dialog {
+  width: min(940px, 96vw);
+}
+dialog.workspace .ws-head {
+  border-bottom: 1px solid var(--line);
+  padding-block: 12px;
+}
 @media (max-width: 600px) {
   dialog.workspace {
     width: 100%;
@@ -139,48 +154,4 @@ dialog.workspace[open] {
   .ws-body {
     padding: 14px;
   }
-}
-.calendar-filter,
-.calendar-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.calendar-filter {
-  flex-wrap: wrap;
-  margin-bottom: 20px;
-}
-.calendar-filter label,
-.calendar-filter a {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.calendar-filter a {
-  color: var(--accent);
-  margin-left: auto;
-}
-.calendar-filter button:not(.icon) {
-  padding: 7px 12px;
-}
-.calendar-row {
-  width: 100%;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  text-align: left;
-  padding: 13px 6px;
-}
-.calendar-row small {
-  margin-left: auto;
-  color: var(--dim);
-  text-transform: capitalize;
-}
-.calendar-row time {
-  min-width: 60px;
-  font-variant-numeric: tabular-nums;
-  color: var(--dim);
-}
-.calendar-row svg {
-  color: var(--green);
 }

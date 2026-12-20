@@ -29,7 +29,7 @@ export default function Review({ request, writable }: { request: Api; writable: 
   })
   return (
     <section className="activity-panel">
-      <div className="activity-tabs">
+      <div className="subtabs" role="group" aria-label="Review status">
         {['Pending', 'Ignored', 'Matched', 'Blocked releases'].map((name) => (
           <button
             key={name}

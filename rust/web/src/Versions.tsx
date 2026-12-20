@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, Plus, Play, X } from 'lucide-react'
+import { Copy as CopiesIcon, Download, Plus, Play, X } from 'lucide-react'
 import type { Api } from './api'
 import './versions.css'
 
@@ -61,11 +62,44 @@ const message = (e: unknown) => (e instanceof Error ? e.message : 'Request faile
 
 export function MovieVersions(props: Props & { movieId: string }) {
   const [open, setOpen] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const title = (props.tv ? 'Episode' : 'Movie') + ' copies'
+  useLayoutEffect(() => {
+    if (!open) return
+    const node = dialog.current!
+    node.showModal()
+    return () => node.close()
+  }, [open])
   return (
-    <details className="version-disclosure" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>{props.tv ? 'Episode' : 'Movie'} copies</summary>
-      {open && <Copies key={props.movieId} {...props} />}
-    </details>
+    <>
+      <button aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        <CopiesIcon />
+        {title}
+      </button>
+      {open &&
+        createPortal(
+          <dialog
+            ref={dialog}
+            className="workspace versions-dialog"
+            aria-label={title}
+            onCancel={(event) => {
+              event.stopPropagation()
+              setOpen(false)
+            }}
+          >
+            <div className="ws-head">
+              <strong>{title}</strong>
+              <button className="icon" aria-label="Close copies" onClick={() => setOpen(false)}>
+                <X />
+              </button>
+            </div>
+            <div className="ws-body">
+              <Copies key={props.movieId} {...props} />
+            </div>
+          </dialog>,
+          document.body
+        )}
+    </>
   )
 }
 function Copies({ request, writable, movieId, tv }: Props & { movieId: string }) {
@@ -289,7 +323,15 @@ function Copies({ request, writable, movieId, tv }: Props & { movieId: string })
           </div>
         ))}
       {q.data && !versions.length && (!writable || !profiles.length) && (
-        <p>{writable ? 'Create a profile under Versions to get started.' : 'No copies yet.'}</p>
+        <p>
+          {writable ? (
+            <>
+              Create a profile in <a href="#/tools/versions">Versions</a> to get started.
+            </>
+          ) : (
+            'No copies yet.'
+          )}
+        </p>
       )}
     </section>
   )

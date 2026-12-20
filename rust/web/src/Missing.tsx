@@ -1,6 +1,8 @@
+import { StreamingBadges } from './StreamingBadges'
+import { CatalogCover } from './CatalogCover'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, CircleDashed } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import type { Context } from './Tools'
 import type { Section } from './types'
 import { useSort } from './useSort'
@@ -8,7 +10,14 @@ import './home.css'
 
 const labels = { movies: 'Movies', tvshows: 'TV episodes', albums: 'Albums', books: 'Books' }
 type Kind = keyof typeof labels
-type Item = { section: Kind; id: string; title: string; subtitle: string; art: string | null }
+type Item = {
+  tmdbId?: string
+  section: Kind
+  id: string
+  title: string
+  subtitle: string
+  art: string | null
+}
 
 export default function Missing({
   context,
@@ -93,17 +102,19 @@ export default function Missing({
                 className="home-result"
                 onClick={() => open(row.section, row.id)}
               >
-                <span className={'home-art ' + row.section}>
-                  {row.art ? (
-                    <img loading="lazy" src={row.art} referrerPolicy="no-referrer" alt="" />
-                  ) : (
-                    <CircleDashed />
-                  )}
-                </span>
+                <CatalogCover section={row.section} src={row.art} />
                 <span className="home-copy">
                   <strong>{row.title}</strong>
                   <small>{[labels[row.section], row.subtitle].filter(Boolean).join(' · ')}</small>
                 </span>
+                {row.tmdbId && (
+                  <StreamingBadges
+                    request={request}
+                    kind={row.section === 'movies' ? 'movie' : 'tv'}
+                    title={row.title}
+                    id={String(row.tmdbId)}
+                  />
+                )}
                 <ChevronRight />
               </button>
             ))}

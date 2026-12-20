@@ -14,6 +14,7 @@ import type { Api } from './api'
 import type { User } from './types'
 import './recommendations.css'
 import { Deck, StartStage, types, type Card, type Kind, type Decision } from './Deck'
+import { StreamingBadges } from './StreamingBadges'
 import { Services, VideoDetails } from './Related'
 
 const tabs = {
@@ -77,7 +78,6 @@ export default function Recommendations({ request, writable, user, compact = fal
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [detail, setDetail] = useState('')
-  const [availability, setAvailability] = useState<Record<string, string>>({})
   const browsing = page === 'recommendations/movies' || page === 'recommendations/tv'
   const personal = page === 'for-you'
   const saved = page === 'watchlist'
@@ -115,40 +115,6 @@ export default function Recommendations({ request, writable, user, compact = fal
   const cards = (data?.cards ?? data?.items ?? []).filter(
     (card) => !type || card.mediaType === type
   )
-  const videos = cards
-    .filter((c) => ['movie', 'tv'].includes(c.mediaType) && /^[1-9]\d*$/.test(c.externalId))
-    .slice(0, 12)
-  async function checkStreaming() {
-    setBusy(true)
-    setError('')
-    setNotice('')
-    setLink('')
-    setUndo(undefined)
-    try {
-      const names: Record<string, string> = {}
-      for (const kind of ['movie', 'tv']) {
-        const tmdbIds = videos.filter((c) => c.mediaType === kind).map((c) => c.externalId)
-        if (!tmdbIds.length) continue
-        const batch = await request<{ providers: Record<string, { name: string }[]> }>(
-          'watch-providers/batch',
-          { type: kind, tmdbIds }
-        )
-        for (const [id, services] of Object.entries(batch.providers))
-          names[kind + ':' + id] = services.map((s) => s.name).join(' · ')
-      }
-      setAvailability(names)
-      setNotice(
-        Object.keys(names).length +
-          ' of ' +
-          videos.length +
-          ' checked titles have offers on selected services. Availability by JustWatch.'
-      )
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
   async function refresh() {
     if (!writable || busy || !data?.mode) return
     setBusy(true)
@@ -240,7 +206,7 @@ export default function Recommendations({ request, writable, user, compact = fal
     <section className="rec-view" aria-label="Personal recommendations">
       {!compact && (
         <div className="rec-bar">
-          <div className="rec-tabs">
+          <div className="section-tabs" role="group" aria-label="Recommendations">
             {(Object.keys(tabs) as (keyof typeof tabs)[]).map((key) => (
               <button
                 key={key}
@@ -252,7 +218,6 @@ export default function Recommendations({ request, writable, user, compact = fal
                   setError('')
                   setType('')
                   setDetail('')
-                  setAvailability({})
                 }}
               >
                 {tabs[key]}
@@ -393,7 +358,6 @@ export default function Recommendations({ request, writable, user, compact = fal
               decide={(choice) => decide(cards[0], choice)}
               request={request}
               admin={user.isAdmin}
-              streaming={availability[cards[0].key]}
             />
           )
         ) : (
@@ -426,11 +390,6 @@ export default function Recommendations({ request, writable, user, compact = fal
           )}
           <Services request={request} writable={writable} />
           <div className="rec-actions">
-            {videos.length > 0 && writable && (
-              <button disabled={busy} onClick={checkStreaming}>
-                Check streaming · first {videos.length} titles
-              </button>
-            )}
             {writable && (page === 'for-you/lists/skipped' || saved) && cards.length > 0 && (
               <button
                 disabled={busy}
@@ -502,7 +461,12 @@ export default function Recommendations({ request, writable, user, compact = fal
                     {card.reason && <p>{card.reason}</p>}
                     {card.overview && <p className="rec-summary">{card.overview}</p>}
                     {card.inLibrary && <small>In library</small>}
-                    {availability[card.key] && <small>{availability[card.key]}</small>}
+                    <StreamingBadges
+                      request={request}
+                      kind={card.mediaType}
+                      id={card.externalId}
+                      title={card.title}
+                    />
                     {['movie', 'tv'].includes(card.mediaType) &&
                       /^[1-9]\d*$/.test(card.externalId) && (
                         <div>

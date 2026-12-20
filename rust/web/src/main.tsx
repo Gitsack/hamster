@@ -1,5 +1,6 @@
 import { legacyRoute } from './routes'
-import { Tools, toolRoute } from './Tools'
+import { Tools } from './Tools'
+import { toolRoute } from './navigation'
 import type { Api } from './api'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
@@ -100,7 +101,7 @@ function Library() {
       }
     : null
   const hash = useSyncExternalStore(subscribe, getRoute)
-  const [, part, id] = hash.split('/')
+  const [, part, id] = hash.split('?')[0].split('/')
   const page = !part ? 'Overview' : toolRoute(part, id, !!user?.isAdmin)
   const section =
     sections.find((key) => key === part && (id || enabled.includes(key))) ??

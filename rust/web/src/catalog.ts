@@ -6,6 +6,8 @@ type Release = {
   id: string
   title: string
   year?: number | null
+  imageUrl?: string | null
+  coverUrl?: string | null
   releaseDate?: string | null
   hasFile?: boolean
   fileCount?: number
@@ -14,6 +16,10 @@ type Release = {
   seriesPosition?: number | string | null
 }
 type Episode = {
+  requested?: boolean
+  stillUrl?: string | null
+  overview?: string | null
+  downloading?: boolean
   episodeFileId?: string | null
   episodeNumber: number
   title: string | null
@@ -39,6 +45,8 @@ type FileInfo = {
 export type RecordData = Partial<Omit<LibraryItem, 'id'>> & {
   id: string
   name?: string
+  qualityProfile?: string | { name?: string } | null
+  firstAired?: string | null
   releaseDate?: string | null
   network?: string | null
   seasonCount?: number
@@ -95,6 +103,8 @@ function lengthLabel(ms?: number | null) {
 export function asItem(section: Section, row: RecordData): LibraryItem {
   const item: LibraryItem = {
     id: row.id,
+    tmdbId: row.tmdbId,
+    seasonCount: row.seasonCount,
     sortName: row.sortName,
     episodeCount: row.episodeCount,
     albumCount: row.albumCount,
@@ -123,6 +133,8 @@ export function asItem(section: Section, row: RecordData): LibraryItem {
     item.partial = owned > 0 && owned < total
     item.progress = total ? owned + ' / ' + total + (tv ? ' episodes' : ' tracks') : undefined
     if (tv) item.subtitle = row.network ?? undefined
+    else if (!item.posterUrl && owned)
+      item.posterUrl = '/api/v1/playback/artwork/' + encodeURIComponent(item.id)
   }
   if (section === 'albums' || section === 'books') {
     const album = section === 'albums'
@@ -136,7 +148,11 @@ export function asItem(section: Section, row: RecordData): LibraryItem {
     const owned = (music ? row.ownedAlbumCount : row.ownedBookCount) ?? 0
     const requested = (music ? row.requestedAlbumCount : row.requestedBookCount) ?? 0
     item.hasFile = owned > 0
-    item.progress = join(owned + ' owned', requested ? requested + ' requested' : null)
+    const unit = music ? 'album' : 'book'
+    item.progress = join(
+      owned + ' ' + unit + (owned === 1 ? '' : 's'),
+      requested ? requested + ' requested' : item.monitored && !owned ? 'Following' : null
+    )
     item.subtitle = music ? join(row.artistType, row.country) : undefined
   }
   return item
@@ -174,9 +190,15 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     for (const season of data.seasons ?? []) {
       for (const ep of season.episodes ?? [])
         rows.push({
-          title: pad(ep.episodeNumber) + '  ' + (ep.title || 'Episode ' + ep.episodeNumber),
+          seasonNumber: season.seasonNumber,
+          episodeNumber: ep.episodeNumber,
+          requested: ep.requested,
+          title: ep.title || 'Episode ' + ep.episodeNumber,
           group: season.seasonNumber === 0 ? 'Specials' : 'Season ' + season.seasonNumber,
           meta: join(ep.airDate?.slice(0, 10), ep.runtime ? ep.runtime + ' min' : null),
+          artwork: ep.stillUrl,
+          overview: ep.overview,
+          downloading: ep.downloading,
           available: ep.hasFile,
           ...playable('episode', ep.episodeFileId),
         })
@@ -208,6 +230,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     for (const work of (music ? data.albums : data.books) ?? []) {
       rows.push({
         title: work.title,
+        artwork: work.imageUrl || work.coverUrl,
         meta: join(work.releaseDate?.slice(0, 4) ?? work.year, series(work)),
         available: work.hasFile ?? (work.fileCount != null ? work.fileCount > 0 : undefined),
         target: { section: music ? 'albums' : 'books', id: work.id },
@@ -224,6 +247,15 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     fact('File', file?.path)
     if (file?.size) fact('Size', (Number(file.size) / 1024 ** 2).toFixed(1) + ' MiB')
   }
+  if (section === 'movies') fact('Status', data.status)
+  if (section === 'movies' || section === 'tvshows') {
+    const date = data.firstAired || data.releaseDate
+    if (date) fact(section === 'movies' ? 'Released' : 'First aired', date.slice(0, 10))
+  }
+  fact(
+    'Quality profile',
+    typeof data.qualityProfile === 'string' ? data.qualityProfile : data.qualityProfile?.name
+  )
   const detail = asItem(section, data)
   const base = item ?? detail
   return {
@@ -234,6 +266,9 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
         ? playable('book', (data.bookFile ?? data.file)?.id)
         : {}),
     overview: detail.overview ?? base.overview,
+    tmdbId: detail.tmdbId ?? base.tmdbId,
+    posterUrl: detail.posterUrl ?? base.posterUrl,
+    requested: data.requested ?? base.requested,
     monitored: data.monitored ?? base.monitored,
     rating: detail.rating ?? base.rating,
     genres: detail.genres.length ? detail.genres : base.genres,

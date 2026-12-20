@@ -146,7 +146,7 @@
 }
 .match-invite kbd,
 .deck-buttons kbd {
-  font: 13px/18px system-ui;
+  font: 13px/18px var(--sans);
   min-width: 22px;
   border: 1px solid var(--line);
   border-radius: 5px;

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { Search, Music2, AudioLines, ChevronLeft, ChevronRight } from 'lucide-react'
+import { CatalogCover } from './CatalogCover'
+import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Api } from './api'
 import { asDetail } from './catalog'
 import { MediaActions } from './Player'
@@ -13,9 +14,9 @@ type Props = {
   writable: boolean
   user: User
   open: (section: Section, id: string) => void
-  close?: () => void
 }
 type Song = {
+  coverUrl?: string | null
   title: string
   artist: string
   album: string | null
@@ -33,7 +34,7 @@ type Recording = {
   fileId?: string
 }
 
-function SongRow({ song, open, close }: { song: Song } & Pick<Props, 'open' | 'close'>) {
+function SongRow({ song, open }: { song: Song } & Pick<Props, 'open'>) {
   const { title, artist, album, albumId, duration, id } = song
   const row: DetailRow = {
     title,
@@ -51,7 +52,7 @@ function SongRow({ song, open, close }: { song: Song } & Pick<Props, 'open' | 'c
   )
   return (
     <li>
-      {id ? <AudioLines aria-hidden /> : <Music2 aria-hidden />}
+      <CatalogCover section="albums" src={song.coverUrl} />
       {albumId ? (
         <button className="song-label" title="Open album" onClick={() => open('albums', albumId)}>
           {label}
@@ -68,7 +69,6 @@ function SongRow({ song, open, close }: { song: Song } & Pick<Props, 'open' | 'c
         <MediaActions
           item={{ ...asDetail('albums', { id: albumId, title: album ?? '' }), rows: [row] }}
           row={row}
-          onPlay={close}
         />
       ) : (
         <span>Not available</span>
@@ -78,7 +78,7 @@ function SongRow({ song, open, close }: { song: Song } & Pick<Props, 'open' | 'c
 }
 
 const pageSize = 50
-export default function Tracks({ request, user, open, close, writable }: Props) {
+export default function Tracks({ request, user, open, writable }: Props) {
   const order = useSort('music-files', { request, user, writable })
   const [external, setExternal] = useState(false)
   const [text, setText] = useState('')
@@ -190,12 +190,11 @@ export default function Tracks({ request, user, open, close, writable }: Props) 
                 key={hit.musicbrainzId}
                 song={{ ...hit, id: hit.fileId, album: hit.albumTitle, artist: hit.artistName }}
                 open={open}
-                close={close}
               />
             ))
           : local.data
               ?.slice(0, pageSize)
-              .map((song) => <SongRow key={song.id} song={song} open={open} close={close} />)}
+              .map((song) => <SongRow key={song.id} song={song} open={open} />)}
       </ul>
       {!external && (offset > 0 || (local.data?.length ?? 0) > pageSize) && (
         <div>

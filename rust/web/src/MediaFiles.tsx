@@ -20,7 +20,7 @@ export default function MediaFiles(props: Props) {
   if (!['movies', 'albums', 'books', 'tvshows'].includes(props.section)) return null
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)}>
+      <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
         <Files />
         File links
       </button>

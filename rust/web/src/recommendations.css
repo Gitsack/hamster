@@ -3,7 +3,6 @@
   margin-inline: auto;
 }
 .rec-bar,
-.rec-tabs,
 .rec-filters,
 .rec-actions {
   display: flex;
@@ -14,23 +13,6 @@
 .rec-bar {
   justify-content: space-between;
   gap: 14px;
-}
-.rec-tabs {
-  border-radius: 9px;
-  padding: 3px;
-  background: var(--tray);
-  gap: 2px;
-}
-.rec-tabs button {
-  border: 0;
-  background: transparent;
-  height: 32px;
-  color: var(--dim);
-}
-.rec-tabs button[aria-pressed='true'] {
-  background: var(--bg);
-  color: var(--ink);
-  box-shadow: 0 1px 3px #0001;
 }
 .rec-note,
 .rec-view [role='alert'],
@@ -119,9 +101,7 @@
   .rec-list li {
     gap: 12px;
   }
-  .rec-tabs button {
-    padding-inline: 9px;
-  }
+
   .rec-actions button {
     padding-inline: 7px;
   }

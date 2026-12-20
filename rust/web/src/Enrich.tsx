@@ -42,7 +42,7 @@ export default function Enrich(props: Props) {
   if (!props.writable) return null
   return (
     <>
-      <button onClick={() => setOpen(true)}>
+      <button aria-haspopup="dialog" onClick={() => setOpen(true)}>
         <RefreshCw />
         Metadata
       </button>

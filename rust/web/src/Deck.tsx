@@ -45,7 +45,6 @@ type Props = {
   decide: (choice: Decision) => Promise<void>
   request: Api
   admin: boolean
-  streaming?: string
 }
 
 const icons = { movie: Film, tv: Tv, book: BookOpen, album: Disc3 }
@@ -111,7 +110,7 @@ export function StartStage({ cards, start }: { cards: Card[]; start: () => void 
   )
 }
 
-export function Deck({ card, next, busy, decide, request, admin, streaming, remaining }: Props) {
+export function Deck({ card, next, busy, decide, request, admin, remaining }: Props) {
   const panel = useRef<HTMLElement>(null)
   const drag = useRef<{
     id: number
@@ -283,7 +282,12 @@ export function Deck({ card, next, busy, decide, request, admin, streaming, rema
           onLostPointerCapture={finish}
           onDragStart={(e) => e.preventDefault()}
         >
-          {video && <Trailer card={card} videoKey={extras.data?.key} />}
+          {video && (
+            <Trailer
+              card={card.backdropUrl ? card : { ...card, backdropUrl: extras.data?.backdropUrl }}
+              videoKey={extras.data?.key}
+            />
+          )}
           <div className="match-body">
             <div className="deck-art">
               <Cover card={card} />
@@ -337,7 +341,6 @@ export function Deck({ card, next, busy, decide, request, admin, streaming, rema
                   ))}
                 </ul>
               )}
-              {streaming && <small>{streaming}</small>}
             </div>
             {card.overview && (
               <p className="match-overview" data-expanded={expanded}>

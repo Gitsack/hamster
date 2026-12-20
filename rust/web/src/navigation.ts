@@ -1,0 +1,84 @@
+import {
+  CircleDashed,
+  Award,
+  Users,
+  Folder,
+  Globe,
+  CloudDownload,
+  Telescope,
+  Music2,
+  Link2,
+  MonitorPlay,
+  FilePenLine,
+  ListPlus,
+  Copy,
+  Sliders,
+  BookMarked,
+  Tags as TagIcon,
+  Cable,
+  ListFilter,
+  Heart,
+  LayoutGrid,
+  CalendarDays,
+  Compass,
+  HardDrive,
+  Radio,
+  Activity as Pulse,
+  Search as Lens,
+  Settings2,
+  FolderInput,
+  SlidersHorizontal,
+} from 'lucide-react'
+export const pages = {
+  'Overview': LayoutGrid,
+  'Media': Folder,
+  'Quality': Award,
+  'Discovery': Telescope,
+  'Indexers': Globe,
+  'Download clients': CloudDownload,
+  'Users': Users,
+  'Missing': CircleDashed,
+  'Tracks': Music2,
+  'Watchlist': BookMarked,
+  'For you': Heart,
+  'Calendar': CalendarDays,
+  'Activity': Pulse,
+  'Discover': Compass,
+  'Releases': Lens,
+  'Imports': FolderInput,
+  'Tags': TagIcon,
+  'Formats': Sliders,
+  'Connections': Link2,
+  'Naming': FilePenLine,
+  'Playback': MonitorPlay,
+  'Versions': Copy,
+  'Lists': ListPlus,
+  'Review': ListFilter,
+  'Settings': Settings2,
+  'Prowlarr': Radio,
+  'Integrations': Cable,
+  'System': HardDrive,
+  'Account': SlidersHorizontal,
+}
+export type Page = keyof typeof pages
+const publicPages: Page[] = [
+  'Overview',
+  'Missing',
+  'Tracks',
+  'For you',
+  'Watchlist',
+  'Calendar',
+  'Activity',
+  'Discover',
+  'Account',
+]
+
+export function toolRoute(part: string, slug: string, admin: boolean) {
+  if (part !== 'tools') return
+  const available = admin ? (Object.keys(pages) as Page[]) : publicPages
+  return available.find((key) => toolSlug(key) === slug)
+}
+
+export function toolSlug(page: Page) {
+  return page.toLowerCase().replaceAll(' ', '-')
+}

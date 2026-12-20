@@ -1,0 +1,83 @@
+.stream-badges,
+.stream-options {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  min-width: 0;
+}
+.stream-badges:empty,
+.stream-options:empty {
+  display: inline-block;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+/* Keep empty observers in their own scroll container. An absolute badge
+   can otherwise extend the dialog's scroll area past offscreen titles. */
+.stream-options:empty {
+  margin-bottom: -1px;
+}
+.stream-badges:not(:empty) {
+  border-radius: 6px;
+  isolation: isolate;
+}
+.stream-options {
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  text-align: left;
+}
+.stream-options > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 5px 10px 5px 5px;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--ink);
+}
+.stream-options > a:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.stream-options small {
+  display: block;
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 400;
+}
+.stream-badges > b,
+.stream-badges > img,
+.stream-options > a > img,
+.stream-options > a > b {
+  display: block;
+  position: static;
+  object-fit: contain;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  min-width: 0;
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px #0003;
+  background: var(--bg);
+}
+.stream-badges > :nth-child(n + 2) {
+  margin-left: -3px;
+}
+.stream-options > a > img,
+.stream-options > a > b {
+  width: 32px;
+  height: 32px;
+}
+.stream-badges > b,
+.stream-options > a > b {
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  font-size: 11px;
+}

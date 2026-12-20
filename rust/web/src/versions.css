@@ -70,18 +70,23 @@
     grid-template-columns: 1fr;
   }
 }
-.version-disclosure {
-  width: 100%;
-  margin-top: 4px;
+dialog.workspace.versions-dialog {
+  width: min(660px, 96vw);
+  height: auto;
+  max-height: 90dvh;
 }
-.version-disclosure summary {
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 550;
-  color: var(--dim);
+.versions-dialog .ws-body {
+  flex: 0 1 auto;
 }
-.version-disclosure[open] summary {
-  margin-bottom: 10px;
+.versions-dialog .version-line:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+.versions-dialog .version-line:last-child {
+  padding-bottom: 0;
+}
+.versions-dialog .movie-versions > p a {
+  color: var(--accent);
 }
 .movie-versions > select {
   width: 100%;

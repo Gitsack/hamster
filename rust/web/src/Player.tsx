@@ -132,7 +132,7 @@ export function Playback({
   children: ReactNode
   userId: string
   checkSession?: () => Promise<void>
-  closeDetails: () => void
+  closeDetails?: () => void
 }) {
   const [journal] = useState(() => historyFor(userId))
   const [restore, setRestore] = useState(journal.saved)
@@ -147,7 +147,7 @@ export function Playback({
     setMinimized(false)
     setQueue(next)
     setRevision((n) => n + 1)
-    closeDetails()
+    closeDetails?.()
   }
   function dismiss() {
     setRestore(undefined)
@@ -232,15 +232,7 @@ function trackFor(item: ItemDetail, row?: DetailRow): Track | undefined {
   return { ...source.media, title: source.title, subtitle }
 }
 
-export function MediaActions({
-  item,
-  row,
-  onPlay,
-}: {
-  item: ItemDetail
-  row?: DetailRow
-  onPlay?: () => void
-}) {
+export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow }) {
   const commands = useContext(Commands)!
   const [added, setAdded] = useState(false)
   const track = trackFor(item, row)
@@ -249,7 +241,6 @@ export function MediaActions({
   if (!track && !download && !playAll) return null
   const bookmark = track && commands.journal.find(track.src)
   function play(resume?: Bookmark) {
-    onPlay?.()
     if (!row && track) return commands.play({ tracks: [track], index: 0, resume })
     const playable = item.rows?.filter((r) => r.media) ?? []
     const tracks = playable.map((r) => trackFor(item, r)!)

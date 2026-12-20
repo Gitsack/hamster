@@ -6,7 +6,7 @@
 .release-item,
 .release-confirm,
 .release-filters,
-.release-item span {
+.release-item > span {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -46,7 +46,7 @@
   font-size: 12px;
   margin-top: 3px;
 }
-.release-item span {
+.release-item > span {
   color: var(--green);
   font-size: 13px;
 }
@@ -167,9 +167,45 @@
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.best-match summary {
-  cursor: pointer;
+.best-match h3 {
+  font-size: 15px;
+  letter-spacing: -0.25px;
   font-weight: 600;
+}
+.release-dialog .release-view form {
+  margin: 0 0 14px;
+}
+.release-dialog .release-view input[type='search'] {
+  min-width: 0;
+}
+.release-dialog .release-link {
+  font-size: 13px;
+}
+.release-dialog .release-link input {
+  width: 16px;
+  margin: 0;
+}
+.best-options label {
+  font-size: 12px;
+  color: var(--dim);
+}
+.best-options select {
+  width: 100%;
+  min-width: 0;
+}
+.best-proposal .release-quality b {
+  color: var(--green);
+}
+.best-proposal .release-quality span {
+  background: var(--bg);
+}
+@media (max-width: 520px) {
+  .best-options button {
+    flex-grow: 1;
+  }
+  .best-options label {
+    flex-basis: 100%;
+  }
 }
 .best-match p,
 .best-options {
@@ -191,4 +227,60 @@
   margin-top: 14px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
+}
+
+.discover .release-view {
+  width: 100%;
+}
+.release-view .release-filters input {
+  height: 32px;
+  font-size: 13px;
+  flex: 1 1 144px;
+  max-width: 245px;
+}
+.release-view .release-filters select {
+  max-width: min(100%, 180px);
+}
+.release-view .release-filters button {
+  height: 32px;
+  border: 0;
+  color: var(--dim);
+}
+.release-view .release-filters strong {
+  font-variant-numeric: tabular-nums;
+}
+.release-item .release-meta,
+.release-quality {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.release-meta b,
+.release-quality span {
+  background: var(--tray);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--ink);
+}
+.release-meta span:last-child {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  margin-left: 4px;
+}
+.release-verdict .release-reason {
+  margin-top: 5px;
+}
+@media (max-width: 720px) {
+  .release-view .release-filters input {
+    max-width: none;
+    flex-basis: 100%;
+  }
+  .release-view .release-filters select {
+    max-width: none;
+    flex: 1 1 124px;
+  }
 }

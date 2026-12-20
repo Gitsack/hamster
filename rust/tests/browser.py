@@ -1,6 +1,129 @@
 """Optional Chromium pass run inside smoke.mjs before it removes the fixtures."""
+import io
 import os
+import wave
 from playwright.sync_api import sync_playwright
+
+def check_width(page):
+    widths = page.locator('dialog[open]').evaluate_all('ds => ds.map(d => [d.clientWidth,d.scrollWidth])')
+    assert widths and all(a >= b for a,b in widths), widths
+
+def check_discovery(page):
+    requests=[]
+    def record(req):
+        if any(path in req.url for path in ('/qualityprofiles','/rootfolders','/indexers/search','/queue/grab')):
+            requests.append(req.url)
+    page.on('request',record)
+    page.route('**/api/v1/capabilities',lambda r:r.fulfill(json={
+        'writable':True,'jobs':False,'media':['movies','tv']}))
+    page.route('**/api/v1/for-you',lambda r:r.fulfill(json={'cards':[
+        dict(mediaType='movie',externalId='414',title='Winter Song',year=2020)]}))
+    page.route('**/api/v1/for-you/extras/movie/*',lambda r:r.fulfill(json={
+        'key':'fixture1','runtime':109,'genres':['Drama'],'cast':[dict(name=f'Actor {i}') for i in range(8)]}))
+    page.route('**/api/v1/watch-providers/links?*',lambda r:r.fulfill(json={'links':[]}))
+    page.route('**/api/v1/watch-providers/batch',lambda r:r.fulfill(json={'providers':{}}))
+    page.route('**/api/v1/discovery/search?*',lambda r:r.fulfill(json=[
+        dict(title='Long Way Home',year=2024,providerId='154',overview='A trip across the ocean.')]))
+    page.goto('http://127.0.0.1:43337/search')
+    page.get_by_text('Winter Song',exact=True).click()
+    page.locator('dialog h3').get_by_text('Winter Song').wait_for()
+    page.keyboard.press('Escape')
+    page.get_by_label('Search catalog').fill('Long way')
+    page.get_by_label('Search catalog').press('Enter')
+    page.locator('.discover-result').click()
+    page.locator('dialog .synopsis').get_by_text('A trip across the ocean.').wait_for()
+    page.get_by_role('button',name='Play trailer').wait_for()
+    assert not page.locator('.discover-add,.release-dialog,iframe').count()
+    assert not requests,requests
+    check_width(page)
+    page.get_by_label('Next cast').click()
+    page.wait_for_function("document.querySelector('.detail-cast ul').scrollLeft>0")
+    check_width(page)
+    page.get_by_role('button',name='Download options').click()
+    assert page.get_by_label('Release name').input_value() == 'Long Way Home 2024'
+    assert not requests,requests
+    check_width(page)
+    page.get_by_label('Close releases').click()
+    page.get_by_role('button',name='Add to library').click()
+    page.get_by_label('Library folder').wait_for()
+    check_width(page)
+    page.get_by_label('Close library options').click()
+    page.keyboard.press('Escape')
+    assert page.get_by_label('Search catalog').input_value()=='Long way'
+    page.locator('.discover-result').wait_for()
+    page.remove_listener('request',record)
+    for pat in ('capabilities','for-you','for-you/extras/movie/*','watch-providers/links?*',
+                'watch-providers/batch','discovery/search?*'):
+        page.unroute('**/api/v1/'+pat)
+
+def check_track_playback(page):
+    # A local audio fixture keeps the transport running during navigation checks.
+    audio = io.BytesIO()
+    with wave.open(audio, 'wb') as output:
+        output.setparams((1, 2, 8000, 0, 'NONE', 'uncompressed'))
+        output.writeframes(bytes(160000))
+    page.route('**/api/v1/tracks/files?*', lambda r:r.fulfill(json=[
+        dict(title='Open Sea', artist='Daybreak', album='Coastline', albumId='album',id='fixture')]))
+    page.route('**/api/v1/playback/stream/fixture*',lambda r:r.fulfill(
+        content_type='audio/wav',body=audio.getvalue()))
+    page.goto('http://127.0.0.1:43337/#/tools/tracks')
+    page.get_by_label('Find songs').fill('Open Sea')
+    page.get_by_role('button',name='Play Open Sea',exact=True).click()
+    page.get_by_role('button',name='Pause',exact=True).wait_for()
+    assert page.url.endswith('#/tools/tracks'),page.url
+    assert page.get_by_label('Find songs').input_value() == 'Open Sea'
+    page.get_by_role('button',name='Close player').click()
+    page.unroute('**/api/v1/tracks/files?*')
+    page.unroute('**/api/v1/playback/stream/fixture*')
+
+def check_streaming(page):
+    batches = []
+    provider = dict(id=1, name='Cinema', offer='flatrate')
+    def titles(route):
+        row = route.fetch().json()[0]
+        route.fulfill(json=[dict(row, id=row['id'] if n==1 else str(n),
+                                 tmdbId=str(n), title=f'Film {n:02}') for n in range(1,51)])
+    def batch(route):
+        ids = route.request.post_data_json['tmdbIds']
+        batches.extend(ids)
+        route.fulfill(json={'providers':{i:[provider] for i in ids}})
+    page.route('**/api/v1/for-you/extras/movie/*',lambda r:r.fulfill(json={
+        'cast':[dict(name=f'Actor {i}',character=f'Character {i}') for i in range(8)]}))
+    page.route('**/api/v1/movies/*/similar',lambda r:r.fulfill(json={'results':[
+        dict(tmdbId=str(i),year=2024,title='Related '+str(i)) for i in range(51,60)]}))
+    page.route('**/api/v1/movies',titles)
+    page.route('**/api/v1/watch-providers/batch',batch)
+    page.route('**/api/v1/watch-providers/links?*',lambda route:route.fulfill(json={
+        'configured':True,'links':[dict(provider,url='https://example.invalid/watch')]}))
+    page.route('**/api/v1/movies/*',lambda route:route.fulfill(json=dict(route.fetch().json(),tmdbId='1')))
+    page.reload()
+    page.locator('.movie .stream-badges b').first.wait_for()
+    assert '1' in batches and '50' not in batches,batches
+    page.locator('.movie').first.click()
+    page.locator('dialog .stream-options a').wait_for()
+    page.locator('.similar-panel').scroll_into_view_if_needed()
+    page.get_by_role('button',name='Next similar titles').wait_for()
+    check_width(page)
+    page.set_viewport_size({'width':390,'height':844})
+    check_width(page)
+    page.get_by_role('button',name='Next similar titles').click()
+    page.wait_for_function("document.querySelector('.detail-similar ul').scrollLeft>0")
+    page.get_by_role('button',name='Next cast').click()
+    page.wait_for_function("document.querySelector('.detail-cast ul').scrollLeft>0")
+    check_width(page)
+    assert page.locator('.detail-cast li span').first.bounding_box()['width'] >= 80
+    page.set_viewport_size({'width':1280,'height':845})
+    check_width(page)
+    page.keyboard.press('Escape')
+    page.locator('.movie').last.scroll_into_view_if_needed()
+    page.locator('.movie').last.locator('.stream-badges b').wait_for()
+    assert '50' in batches and len(set(batches)) == len(batches),batches
+    page.unroute('**/api/v1/for-you/extras/movie/*')
+    page.unroute('**/api/v1/movies/*/similar')
+    page.unroute('**/api/v1/movies')
+    page.unroute('**/api/v1/movies/*')
+    page.unroute('**/api/v1/watch-providers/batch')
+    page.unroute('**/api/v1/watch-providers/links?*')
 
 def check_deck(page):
     """Use local provider/player fixtures. Never write to the read-only server."""
@@ -81,9 +204,14 @@ with sync_playwright() as pw:
     assert not p.evaluate(r'''performance.getEntriesByType("resource").some(r=>
         /\/api\/v1\/(movies|tvshows|albums|artists|books|authors)(\?|$)/.test(r.name))''')
     p.get_by_role('button',name='Open navigation').click()
-    p.locator('.nav-drawer').get_by_role('link', name='Movies', exact=True).click()
+    p.locator('.nav-drawer').get_by_role('link', name='Library', exact=True).click()
     p.locator('.movie').first.click()
     p.get_by_text('Silver.River.2022.1080p.mkv',exact=True).wait_for()
+    check_width(p)
+    p.get_by_role('button',name='More actions').click()
+    p.get_by_role('button',name='File links').click()
+    p.get_by_label('Close file links').click()
+    assert not p.locator('.item-tools').is_visible()
     p.keyboard.press('Escape')
     p.get_by_text('Scan preview',exact=True).first.click()
     p.get_by_text('Run preview',exact=True).click()
@@ -95,20 +223,33 @@ with sync_playwright() as pw:
     p.get_by_text('Clear filters').click()
     p.locator('.movie').first.wait_for()
     def section(name):
-        toggle = p.get_by_role('button',name='Open navigation')
-        if toggle.is_visible():
-            toggle.click()
-        p.get_by_role('link', name=name, exact=True).click()
+        p.locator('.library-toolbar').get_by_role('link', name=name, exact=True).click()
         assert not p.locator('.nav-drawer').is_visible()
         p.locator('.movie').first.wait_for()
     def check_detail(title):
         p.locator('dialog h3').get_by_text(title,exact=True).wait_for()
+        check_width(p)
         assert p.evaluate('document.body.scrollWidth <= window.innerWidth')
+    def multi_season(route):
+        show = route.fetch().json()
+        show['seasons'].append(dict(seasonNumber=2,episodes=[
+            dict(episodeNumber=1,title='A New Day',overview='Back in the city.',hasFile=False)]))
+        route.fulfill(json=show)
+    p.route('**/api/v1/tvshows/*',multi_season)
     section('TV shows')
     p.locator('.movie').first.click()
     check_detail('Skyline')
-    p.locator('dialog .entry').filter(has_text='Pilot').wait_for()
-    p.keyboard.press('Escape')
+    pilot=p.locator('dialog .entry').filter(has_text='Pilot')
+    pilot.wait_for()
+    p.get_by_role('button',name='Season 2').click()
+    assert not pilot.count()
+    p.get_by_role('button',name='A New Day').click()
+    p.get_by_text('Back in the city.').wait_for()
+    check_width(p)
+    p.get_by_label('Search episodes').fill('S01E01')
+    pilot.wait_for()
+    p.unroute('**/api/v1/tvshows/*')
+    p.get_by_role('button',name='Close',exact=True).click()
     for category, title, creator, sub, track in [('Music','Coastline','Daybreak','Artists','Open Sea'),('Books','The Orchard','Eli Cole','Authors',None)]:
         section(category)
         p.locator('input[type=search]').fill(creator)
@@ -133,24 +274,35 @@ with sync_playwright() as pw:
     p.reload()
     p.get_by_role('button', name='Show sidebar').click()
     sidebar = p.locator('.desktop-sidebar')
-    links = sidebar.locator('a[href^="#/tools/"]').all()
-    assert len(links) == 23
-    for link in links:
-        if not link.is_visible():
-            sidebar.locator('summary').click()
-        link.click()
-        p.locator('.ws-body').wait_for()
-        p.wait_for_function("!document.querySelector('.ws-body').innerText.includes('Loading…')")
-        p.wait_for_load_state("networkidle")
-        assert p.locator('.ws-body').inner_text().strip(), link.inner_text()
-        assert p.locator('.ws-body').evaluate('el=>el.scrollWidth <= el.clientWidth+1')
+    assert sidebar.locator('nav a').all_text_contents() == [
+        'Dashboard','Library','Watchlist','Calendar','Search','Activity','Settings']
+    sidebar.get_by_role('link', name='Settings', exact=True).click()
+    sidebar.get_by_role('link', name='Quality', exact=True).click()
+    p.get_by_text('Quality profiles',exact=True).wait_for()
+    sidebar.get_by_text('Back to Hamster').click()
+    p.locator('.movie').first.wait_for()
+    check_streaming(p)
+    check_track_playback(p)
+    p.route('**/api/v1/settings/watch-providers?*',lambda route:route.fulfill(json={'providers':[]}))
+    for slug in ('overview','watchlist','for-you','calendar','discover','releases','activity',
+                 'activity/history','imports','review','tags','lists','settings','media',
+                 'download-clients','users','quality','indexers','discovery','formats','naming',
+                 'playback','versions','connections','prowlarr','integrations','system','account',
+                 'tracks','missing'):
+        p.goto('http://127.0.0.1:43337/#/tools/'+slug)
+        p.wait_for_function("document.querySelector('.ws-body') && !document.querySelector('.ws-body').innerText.includes('Loading…')")
+        p.wait_for_load_state('networkidle')
+        assert p.locator('.ws-body').inner_text().strip(), slug
+        assert p.locator('.ws-body').evaluate('el=>el.scrollWidth <= el.clientWidth+1'),slug
     p.set_viewport_size({'width':390,'height':844})
+    check_discovery(p)
     check_deck(p)
     p.get_by_role('button', name='Open navigation').click()
     p.keyboard.press('Escape')
     p.locator('.nav-drawer').wait_for(state='hidden')
     p.get_by_role('button', name='Open navigation').click()
     assert not errors,errors
+    p.locator('.nav-drawer').get_by_role('button',name='User menu').click()
     p.get_by_role('button', name='Sign out', exact=False).click()
     p.locator('[name=email]').wait_for()
     print('Browser smoke passed')

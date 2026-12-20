@@ -63,9 +63,7 @@
   height: 64px;
   padding: 0 18px 0 22px;
 }
-.sidebar-top .brand {
-  gap: 8px;
-}
+
 .sidebar nav {
   flex: 1;
   overflow-y: auto;
@@ -81,7 +79,7 @@
   text-transform: uppercase;
   color: var(--dim);
 }
-.sidebar :is(a, summary) {
+.sidebar a {
   display: flex;
   align-items: center;
   gap: 11px;
@@ -95,12 +93,12 @@
   border-radius: 8px;
   cursor: pointer;
 }
-.sidebar :is(a, summary) svg {
+.sidebar a svg {
   color: var(--dim);
   width: 17px;
   height: 17px;
 }
-.sidebar :is(a, summary):hover {
+.sidebar a:hover {
   background: var(--tray);
 }
 .sidebar a[aria-current] {
@@ -111,38 +109,9 @@
 .sidebar a[aria-current] svg {
   color: currentColor;
 }
-.sidebar summary::-webkit-details-marker {
-  display: none;
-}
-.sidebar summary svg:last-child {
-  margin-left: auto;
-  width: 14px;
-}
-.sidebar details[open] summary svg:last-child {
-  transform: rotate(180deg);
-}
-.sidebar details a {
-  padding-left: 26px;
-}
 .sidebar-foot {
   padding: 9px 12px calc(9px + env(safe-area-inset-bottom));
   border-top: 1px solid var(--line);
-}
-.sidebar-foot a {
-  min-width: 0;
-  flex: 1;
-  padding: 6px;
-  gap: 9px;
-}
-.sidebar-foot a > span:last-child {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.sidebar-foot small {
-  display: block;
-  font-size: 11px;
-  color: var(--dim);
 }
 .avatar {
   display: grid;
@@ -165,7 +134,7 @@
 .nav-drawer[open] {
   display: flex;
 }
-.nav-drawer nav :is(a, summary) {
+.nav-drawer nav a {
   min-height: 44px;
   font-size: 15px;
 }
@@ -248,5 +217,237 @@
     position: sticky;
     top: 0;
     z-index: 10;
+  }
+}
+.sidebar .nav-brand {
+  padding: 0;
+  gap: 9px;
+  font-weight: 700;
+  font-size: 16px;
+  line-height: 1.28;
+  letter-spacing: -0.3px;
+}
+.sidebar .nav-brand:hover {
+  background: none;
+}
+.sidebar .nav-brand svg {
+  color: var(--accent);
+  height: 34px;
+  width: 34px;
+}
+.nav-brand small,
+.account-trigger small {
+  display: block;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: normal;
+}
+.sidebar nav a {
+  min-height: 38px;
+  font-size: 14px;
+  margin-block: 3px;
+  transition: background 0.12s;
+}
+.nav-settings {
+  border-top: 1px solid var(--line);
+  margin-top: 14px;
+  padding-top: 10px;
+}
+.sidebar .nav-return {
+  font-size: 13px;
+  color: var(--dim);
+  margin-bottom: 16px;
+}
+.sidebar-foot {
+  position: relative;
+}
+.sidebar-foot .account-trigger {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  padding: 7px;
+  gap: 10px;
+  text-align: left;
+}
+.sidebar-foot .account-trigger:hover,
+.sidebar-foot .account-trigger[aria-expanded='true'] {
+  background: var(--tray);
+}
+.account-trigger span:nth-child(2),
+.account-trigger small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.account-trigger svg {
+  margin-left: auto;
+  color: var(--dim);
+  flex: none;
+}
+.account-popover {
+  position: absolute;
+  inset: auto 10px calc(100% - 3px);
+  padding: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 11px;
+  box-shadow: 0 6px 24px #0001;
+}
+.account-popover > button {
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  background: none;
+  color: var(--red);
+  font-size: 13px;
+}
+.account-popover > button:hover {
+  background: var(--tray);
+}
+.theme-choices {
+  display: flex;
+  margin-block: 5px;
+  padding: 3px;
+  background: var(--tray);
+  border-radius: 8px;
+  gap: 2px;
+}
+.theme-choices button {
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  border: 0;
+  background: none;
+  font-size: 11px;
+  text-transform: capitalize;
+  height: 46px;
+  color: var(--dim);
+  padding: 2px;
+}
+.theme-choices button[aria-pressed='true'] {
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 1px 3px #0001;
+}
+.library-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  text-decoration: none;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--primary-text);
+  background: var(--primary);
+}
+.library-add:hover {
+  background: color-mix(in srgb, var(--primary) 88%, var(--ink));
+}
+.tracks-heading {
+  margin-bottom: 16px;
+}
+.ws-body[data-settings='true'],
+.settings-overview,
+.library-search {
+  max-width: 860px;
+  margin-inline: auto;
+}
+.ws-body > .section-tabs {
+  margin-bottom: 24px;
+}
+.settings-overview {
+  display: grid;
+  gap: 26px;
+}
+.settings-overview h2 {
+  font-size: 13px;
+  letter-spacing: 0;
+  color: var(--dim);
+  font-weight: 550;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-overview a,
+.library-search > a {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  min-height: 66px;
+  color: var(--ink);
+  text-decoration: none;
+  padding: 10px 8px;
+  border-radius: 8px;
+}
+.settings-overview a:hover,
+.library-search > a:hover {
+  background: var(--panel);
+}
+.settings-overview a > svg:first-child,
+.library-search > a > svg {
+  width: 34px;
+  height: 34px;
+  background: var(--tray);
+  padding: 8px;
+  border-radius: 9px;
+  flex: none;
+}
+.settings-overview a > svg:last-child {
+  color: var(--dim);
+  margin-left: auto;
+}
+.settings-overview a:hover > svg,
+.library-search > a:hover {
+  color: var(--accent);
+}
+.settings-overview a > span,
+.library-search > a > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.settings-overview strong {
+  font-weight: 600;
+}
+.settings-overview small,
+.library-search small {
+  display: block;
+  color: var(--dim);
+  font-size: 13px;
+  margin-top: 3px;
+}
+.settings-view > section + section {
+  margin-top: 32px;
+}
+.library-search > input {
+  width: 100%;
+  margin: 12px auto 16px;
+}
+.library-search > a > .catalog-cover {
+  width: 36px;
+  flex: none;
+}
+.stream-settings > p {
+  font-size: 14px;
+  max-width: 64ch;
+  margin-block: 8px 20px;
+}
+.actions .library-add {
+  margin: 0 6px;
+}
+@media (max-width: 380px) {
+  .actions .library-add {
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .actions .library-add svg {
+    display: none;
   }
 }

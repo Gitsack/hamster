@@ -7,12 +7,20 @@ export type Target = { section: Section; id: string }
 export type DetailRow = Playable & {
   title: string
   meta?: string
+  artwork?: string | null
+  overview?: string | null
+  downloading?: boolean
+  seasonNumber?: number
+  episodeNumber?: number
+  requested?: boolean
   group?: string
   available?: boolean
   target?: Target
 }
 export type User = { id: string; email: string; fullName: string | null; isAdmin: boolean }
 export type LibraryItem = {
+  tmdbId?: number | string | null
+  seasonCount?: number
   sortName?: string
   episodeCount?: number
   albumCount?: number

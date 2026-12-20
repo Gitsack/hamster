@@ -33,10 +33,10 @@ docker compose up -d app
 
 Replace the example email with yours. Use an unprivileged user with access to the three local folders. Initialization refuses a populated public schema. After initialization, use `docker compose up -d` to restart. Keep the same database secret.
 
-1. Open [Hamster](http://127.0.0.1:3334) and sign in. Use **Server → Settings** to add a movie folder at `/media/movies`.
-2. Use **Discover** to add a title manually. Provider search is optional. Movie and TV lookups use `TMDB_API_KEY` or the key stored in Settings → Libraries.
+1. Open [Hamster](http://127.0.0.1:3334) and sign in. Use **Settings → Media** to add a movie folder at `/media/movies`.
+2. Use **Search** to add a title manually. Provider search is optional. Movie and TV lookups use `TMDB_API_KEY` or the key stored in Settings → Media → Libraries.
 3. Place a finished file in `local/downloads`. In **Imports**, select the title and preview the copy. Confirm the destination, then open the movie to play it. For existing library files choose **Link in place**.
-4. Use **Overview** for matching, download progress and recent imports, **Watchlist** for saves and requests, and **Activity** to follow downloads. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
+4. Use **Dashboard** for matching, download progress and recent imports, **Watchlist** for saves and requests, and **Activity** to follow downloads. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
 
 ## Native setup and migration checks
 
@@ -63,7 +63,7 @@ The native server starts **read-only**. Use an existing migrated database with a
 | HAMSTER_NOTIFICATIONS | false | Set to true to send configured grab, download and import events. Explicit tests can contact configured services in write mode. |
 | HAMSTER_RESTORE_URL | unset | Optional separate, empty PostgreSQL database for a restore drill. The database name must start with hamster_recovery_. |
 | BACKUP_PATH | unset | Private directory for pg_dump archives outside web and media roots |
-| TMDB_API_KEY | saved key | Override the TMDB key stored in Settings → Libraries |
+| TMDB_API_KEY | saved key | Override the TMDB key stored in Settings → Media → Libraries |
 | SECURE_COOKIES | false | Set to true behind HTTPS |
 
 Standard sessions expire after eight hours or on restart. In Account, an administrator can enable household enrollment for one non-administrator. That member can sign in and enroll a trusted browser for up to 30 days. Changing the policy, signing out or restarting invalidates enrollment. No IP-based automatic sign-in is enabled. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against Adonis.

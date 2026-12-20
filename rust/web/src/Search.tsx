@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Search as Lens, ArrowDownToLine, Check } from 'lucide-react'
 import type { Api } from './api'
@@ -90,6 +90,14 @@ export default function Search({ request, writable, target, initialQuery = '' }:
   const [result, setResult] = useState<Result>()
   const [busy, setBusy] = useState(false)
   const [filter, setFilter] = useState('')
+  const [provider, setProvider] = useState('')
+  const [text, setText] = useState('')
+  function clearFilters() {
+    setChosen('')
+    setText('')
+    setProvider('')
+    setFilter('')
+  }
   const [sort, setSort] = useState('')
   const [chosen, setChosen] = useState('')
   const [client, setClient] = useState('')
@@ -108,7 +116,7 @@ export default function Search({ request, writable, target, initialQuery = '' }:
     setResult(undefined)
     setChosen('')
     setQueued([])
-    setFilter('')
+    clearFilters()
     try {
       const data = await request<Result>(
         (path ? path + '/releases?includeClients=true&q=' : 'indexers/search?q=') +
@@ -143,11 +151,25 @@ export default function Search({ request, writable, target, initialQuery = '' }:
       setSending(false)
     }
   }
-  const releases = result?.results.filter((r) => !filter || r.protocol === filter) ?? []
-  if (sort) releases.sort((a, b) => ((a.size ?? 0) - (b.size ?? 0)) * (sort === 'small' ? 1 : -1))
+  const providers = [...new Set(result?.results.map((r) => r.indexer))].sort()
+  const words = text.toLocaleLowerCase().trim().split(/\s+/)
+  const releases =
+    result?.results.filter(
+      (r) =>
+        (!filter || r.protocol === filter) &&
+        (!provider || r.indexer === provider) &&
+        words.every((word) => r.title.toLocaleLowerCase().includes(word))
+    ) ?? []
+  if (sort)
+    releases.sort((a, b) => {
+      if (sort === 'title') return a.title.localeCompare(b.title, undefined, { numeric: true })
+      if (sort === 'provider') return a.indexer.localeCompare(b.indexer)
+      if (a.size === null || b.size === null)
+        return Number(a.size === null) - Number(b.size === null)
+      return (a.size - b.size) * (sort === 'small' ? 1 : -1)
+    })
   return (
     <section className="release-view">
-      <h2>Find a release</h2>
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -223,14 +245,16 @@ export default function Search({ request, writable, target, initialQuery = '' }:
           clearResults={reset}
         />
       )}
-      {!result && !busy && !error && (
-        <p>Search your enabled indexers. Add or edit connections in Settings.</p>
+      {!path && !result && !busy && !error && (
+        <p>Search enabled indexers by title or release name.</p>
       )}
       {error && <p role="alert">{error}</p>}
       {result && (
         <>
           {!result.sources ? (
-            <p>No active search indexers. Enable one in Settings.</p>
+            <p>
+              No active search indexers. Enable one in <a href="#/tools/indexers">Settings</a>.
+            </p>
           ) : (
             <>
               {result.skippedIndexers.length > 0 && (
@@ -242,52 +266,101 @@ export default function Search({ request, writable, target, initialQuery = '' }:
                   release title and reported size.
                 </p>
               )}
-              <div className="release-filters">
-                <strong role="status">
-                  {releases.length} {releases.length === 1 ? 'release' : 'releases'}
-                </strong>
-                <select
-                  aria-label="Protocol"
-                  disabled={sending}
-                  value={filter}
-                  onChange={(e) => {
-                    setFilter(e.target.value)
-                    setChosen('')
-                  }}
-                >
-                  <option value="">All protocols</option>
-                  <option value="usenet">Usenet</option>
-                  <option value="torrent">Torrent</option>
-                </select>
-                <select
-                  aria-label="Sort releases"
-                  value={sort}
-                  onChange={(e) => setSort(e.target.value)}
-                >
-                  <option value="">{path ? 'Best matches' : 'Indexer order'}</option>
-                  <option value="small">Smallest first</option>
-                  <option value="large">Largest first</option>
-                </select>
-              </div>
-              {!releases.length && <p>Try a shorter title or a different protocol.</p>}
+              {!!result.results.length && (
+                <div className="release-filters">
+                  <strong role="status">
+                    {releases.length} {releases.length === 1 ? 'release' : 'releases'}
+                  </strong>
+                  <input
+                    type="search"
+                    aria-label="Filter results"
+                    value={text}
+                    placeholder="Filter results"
+                    disabled={sending}
+                    onChange={(e) => {
+                      setChosen('')
+                      setText(e.target.value)
+                    }}
+                  />
+                  {providers.length > 1 && (
+                    <select
+                      aria-label="Filter by indexer"
+                      value={provider}
+                      disabled={sending}
+                      onChange={(e) => {
+                        setChosen('')
+                        setProvider(e.target.value)
+                      }}
+                    >
+                      <option value="">All indexers</option>
+                      {providers.map((name) => (
+                        <option key={name}>{name}</option>
+                      ))}
+                    </select>
+                  )}
+                  <select
+                    aria-label="Protocol"
+                    disabled={sending}
+                    value={filter}
+                    onChange={(e) => {
+                      setFilter(e.target.value)
+                      setChosen('')
+                    }}
+                  >
+                    <option value="">All protocols</option>
+                    <option value="usenet">Usenet</option>
+                    <option value="torrent">Torrent</option>
+                  </select>
+                  <select
+                    aria-label="Sort releases"
+                    value={sort}
+                    onChange={(e) => setSort(e.target.value)}
+                  >
+                    <option value="">{path ? 'Best matches' : 'Indexer order'}</option>
+                    <option value="title">Title (A–Z)</option>
+                    <option value="provider">Indexer</option>
+                    <option value="small">Smallest first</option>
+                    <option value="large">Largest first</option>
+                  </select>
+                  {(text || provider || filter) && (
+                    <button disabled={sending} onClick={clearFilters}>
+                      Clear filters
+                    </button>
+                  )}
+                </div>
+              )}
+              {!releases.length && (
+                <p>
+                  {result.results.length
+                    ? 'No releases match these filters.'
+                    : 'No releases found. Try a shorter title.'}
+                </p>
+              )}
               {releases.map((r, i) => {
                 const clients = result.clients.filter((c) => c.protocol === r.protocol)
                 const token = r.token
                 return (
                   <div key={token ?? i} className="release-item">
                     <div>
-                      <strong>{r.title}</strong>
-                      <p>
-                        {r.indexer} · {r.protocol === 'usenet' ? 'Usenet' : 'Torrent'} ·{' '}
-                        {size(r.size)}
+                      <strong>
+                        {r.title.split(/(?<=[._])/).map((part, i) => (
+                          <Fragment key={i}>
+                            {part}
+                            <wbr />
+                          </Fragment>
+                        ))}
+                      </strong>
+                      <p className="release-meta">
+                        <b>{r.protocol === 'usenet' ? 'Usenet' : 'Torrent'}</b>
+                        <span>{r.indexer}</span>
+                        <span>{size(r.size)}</span>
                       </p>
                       {r.quality && (
                         <div className="release-verdict">
-                          <p>
+                          <p className="release-quality">
                             <b data-rejected={r.accepted === false}>
                               {r.accepted ? 'Match' : 'Review'} · {r.score} pts
-                            </b>{' '}
-                            ·{' '}
+                            </b>
                             {[
                               r.quality.name || 'Unknown quality',
                               r.quality.codec,
@@ -296,7 +369,9 @@ export default function Search({ request, writable, target, initialQuery = '' }:
                               ...r.quality.languages,
                             ]
                               .filter(Boolean)
-                              .join(' · ')}
+                              .map((value, index) => (
+                                <span key={index}>{value}</span>
+                              ))}
                           </p>
                           {Boolean(r.customFormats?.length) && (
                             <p>
@@ -399,7 +474,6 @@ function BestMatch({
   setBusy: (busy: boolean) => void
   clearResults: () => void
 }) {
-  const [open, setOpen] = useState(false)
   const [client, setClient] = useState('')
   const [profile, setProfile] = useState('')
   const [season, setSeason] = useState('')
@@ -410,7 +484,6 @@ function BestMatch({
   function useOptions(key: string) {
     return useQuery({
       queryKey: ['admin', key],
-      enabled: open,
       queryFn: ({ signal }) => request<Option[]>(key, undefined, signal),
     })
   }
@@ -448,18 +521,13 @@ function BestMatch({
     }
   }
   return (
-    <details className="best-match" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>Find the best match</summary>
+    <section className="best-match" aria-label="Best match">
+      <h3>Best match</h3>
       <p>
-        Use the library title and a quality profile. Review one release before it goes to the queue.
-        Existing files are kept.
+        {seasons
+          ? 'Select an episode above or preview the first missing request. Choose a season to search for a new copy.'
+          : 'Use the library title and profile to preview a release before adding it to the queue.'}
       </p>
-      {seasons && (
-        <p>
-          Preview the first requested missing episode or a new copy of an existing episode. Select
-          an episode above to narrow the search.
-        </p>
-      )}
       <div className="best-options">
         <label>
           Quality profile
@@ -540,15 +608,19 @@ function BestMatch({
       {proposal && (
         <div className="best-proposal">
           <strong>{proposal.release.title}</strong>
-          <p>
-            {proposal.profile} · {proposal.release.score} pts ·{' '}
-            {proposal.release.quality?.name || 'Unknown quality'} · {size(proposal.release.size)} ·{' '}
-            {proposal.release.indexer}
+          <p className="release-quality">
+            <b>{proposal.release.score} pts</b>
+            <span>{proposal.profile}</span>
+            <span>{proposal.release.quality?.name || 'Unknown quality'}</span>
+            <span>{size(proposal.release.size)}</span>
+            <span>{proposal.release.indexer}</span>
           </p>
           {proposal.skippedIndexers.length > 0 && (
             <p>Unavailable · {proposal.skippedIndexers.join(', ')}</p>
           )}
-          <p>Send to {proposal.client.name}?</p>
+          <p>
+            Send to <strong>{proposal.client.name}</strong>?
+          </p>
           <div className="best-options">
             <button
               className="primary"
@@ -563,6 +635,6 @@ function BestMatch({
           </div>
         </div>
       )}
-    </details>
+    </section>
   )
 }

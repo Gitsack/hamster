@@ -58,7 +58,24 @@ fn details(data: Value) -> Value {
         .map(|(_, key)| key);
     let cast:Vec<_>=data["credits"]["cast"].as_array().into_iter().flatten().take(8)
         .map(|c|json!({"name":c["name"],"character":c["character"],"photo":image(&c["profile_path"],"w185")})).collect();
-    json!({"key":key,"cast":cast})
+    let genres: Vec<_> = data["genres"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|genre| genre["name"].as_str())
+        .take(8)
+        .collect();
+    json!({
+        "key": key,
+        "cast": cast,
+        "genres": genres,
+        "backdropUrl": image(&data["backdrop_path"], "w780"),
+        "overview": data["overview"].as_str(),
+        "rating": data["vote_average"].as_f64(),
+        "runtime": data["runtime"].as_u64().or_else(|| data["episode_run_time"].get(0)?.as_u64()),
+        "seasons": data["number_of_seasons"].as_u64(),
+        "episodes": data["number_of_episodes"].as_u64()
+    })
 }
 async fn extras(State(pool): State<PgPool>, Path((kind, id)): Path<(String, u32)>) -> Reply {
     if !matches!(kind.as_str(), "movie" | "tv") || id == 0 {
@@ -206,6 +223,21 @@ pub(super) async fn enrich(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn show_details_include_art_and_episode_metadata() {
+        let show = details(json!({
+            "episode_run_time": [43], "number_of_seasons": 2, "number_of_episodes": 19,
+            "genres": [{"name": "Drama"}, {}], "backdrop_path": "/show.jpg"
+        }));
+        assert_eq!(show["runtime"], 43);
+        assert_eq!(show["episodes"], 19);
+        assert_eq!(show["seasons"], 2);
+        assert_eq!(show["genres"], json!(["Drama"]));
+        assert_eq!(
+            show["backdropUrl"],
+            "https://image.tmdb.org/t/p/w780/show.jpg"
+        );
+    }
     #[test]
     fn bounded_trailers() {
         let result = details(

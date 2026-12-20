@@ -1,15 +1,15 @@
-WITH missing(section,id,title,subtitle,art) AS (
-    SELECT 'movies',id,title,year::text,poster_url FROM movies
+WITH missing(section,id,title,subtitle,art,"tmdbId") AS (
+    SELECT 'movies',id,title,year::text,poster_url,tmdb_id FROM movies
     WHERE (requested OR monitored) AND NOT has_file
     UNION ALL
-    SELECT 'tvshows',t.id,t.title,concat('S',e.season_number,' E',e.episode_number,' · ',e.title),t.poster_url
+    SELECT 'tvshows',t.id,t.title,concat('S',e.season_number,' E',e.episode_number,' · ',e.title),t.poster_url,t.tmdb_id
     FROM episodes e JOIN tv_shows t ON t.id=e.tv_show_id
     WHERE e.requested AND NOT e.has_file AND (e.air_date IS NULL OR e.air_date<=current_date)
     UNION ALL
-    SELECT 'albums',a.id,a.title,ar.name,a.image_url FROM albums a JOIN artists ar ON ar.id=a.artist_id
+    SELECT 'albums',a.id,a.title,ar.name,a.image_url,NULL FROM albums a JOIN artists ar ON ar.id=a.artist_id
     WHERE a.requested AND NOT EXISTS(SELECT FROM track_files f WHERE f.album_id=a.id)
     UNION ALL
-    SELECT 'books',b.id,b.title,a.name,b.cover_url FROM books b JOIN authors a ON a.id=b.author_id
+    SELECT 'books',b.id,b.title,a.name,b.cover_url,NULL FROM books b JOIN authors a ON a.id=b.author_id
     WHERE b.requested AND NOT b.has_file
 ), matches AS (
     SELECT * FROM missing WHERE section=ANY($1::text[])

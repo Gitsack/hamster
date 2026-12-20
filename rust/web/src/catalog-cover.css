@@ -1,0 +1,35 @@
+.catalog-cover {
+  display: grid;
+  width: 100%;
+  aspect-ratio: 2/3;
+  overflow: hidden;
+  background: var(--tray);
+  color: var(--dim);
+  border-radius: 8px;
+  place-items: center;
+  position: relative;
+}
+.catalog-cover[data-section='albums'],
+.catalog-cover[data-section='artists'],
+.catalog-cover[data-section='authors'] {
+  aspect-ratio: 1;
+}
+.catalog-cover[data-section='artists'],
+.catalog-cover[data-section='authors'] {
+  border-radius: 50%;
+}
+.catalog-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.catalog-cover[data-section='books'] img {
+  object-fit: contain;
+}
+.catalog-cover svg {
+  width: clamp(20px, 28%, 40px);
+  height: auto;
+  opacity: 0.65;
+}
