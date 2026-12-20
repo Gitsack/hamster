@@ -14,6 +14,21 @@ Open [the preview](http://127.0.0.1:3334) on that host or use an SSH tunnel. Sig
 
 The default image is `ghcr.io/gitsack/hamster:rust-alpha` for linux/amd64. Use `HAMSTER_RUST_IMAGE` to specify a published commit tag. If the registry is unavailable, build from the checkout instead with `HAMSTER_LOCAL_BUILD=1 bash rust/scripts/switch.sh preview`. To finish without switching, run `bash rust/scripts/switch.sh stop-preview`.
 
+## Docker Desktop, docker run or another Compose project
+
+If Hamster is running but Compose cannot find the service, select the container by name or ID. From the rust-rewrite checkout, use the same Docker context that shows the running application.
+
+```bash
+docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+bash rust/scripts/switch.sh preview hamster
+# When finished
+bash rust/scripts/switch.sh stop-preview hamster
+```
+
+Replace `hamster` with the application container name. This preview uses the original container's DB_* settings and network. It shares only /media and /downloads mounts and their subdirectories, read-only. For multiple networks set HAMSTER_PREVIEW_NETWORK to the one hosting PostgreSQL. Host networking and custom media paths require a custom setup. If you use a remote Docker context, port 3334 is on the Docker host's loopback interface.
+
+This preview stays separate from the automated switch. For a different stack, update the image in the original deployment after backup and review. For the standard stack started with a custom project name, run the ordinary preview and switch with the same COMPOSE_PROJECT_NAME and original .env.
+
 ## Switch and roll back
 
 Pause external automation and wait for active transfers and jobs to finish. Leave the verified preview running. Allow disk space for a full database dump.

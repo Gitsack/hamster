@@ -32,4 +32,11 @@ verify 3333 true
 docker top hamster -eo pid,uid,gid,comm | awk '$2 == 12345 && $3 == 12346 && $4 == "hamster-server" { found=1 } END { exit !found }'
 bash rust/scripts/switch.sh rollback
 verify 3333 true
+# Preview a running container from outside its Compose project.
+COMPOSE_PROJECT_NAME=unrelated HAMSTER_PREVIEW_PULL=never bash rust/scripts/switch.sh preview hamster
+verify 3334 false
+source_id=$(docker container inspect --format '{{.Id}}' hamster)
+docker inspect "hamster-rust-preview-${source_id:0:12}" | jq -e '.[0].Mounts | length == 5 and all(.[]; .RW == false)'
+bash rust/scripts/switch.sh stop-preview hamster
+curl -fsS http://127.0.0.1:3333/health
 replace stop hamster
