@@ -7,6 +7,9 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      revision:
+        type: string
+        required: true
       version:
         type: string
         required: true
@@ -33,6 +36,8 @@ jobs:
           --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision || github.sha }}
       - run: bash .github/scripts/test-release-target.sh
       - run: apt-get update && apt-get install -y ffmpeg socat && sh rust/install-postgres-client.sh
       - run: echo "/usr/local/cargo/bin" >> "$GITHUB_PATH"
@@ -81,12 +86,13 @@ jobs:
       contents: read
       packages: write
     env:
-      HAMSTER_RUST_IMAGE: ghcr.io/gitsack/hamster:rust-${{ github.sha }}
+      HAMSTER_RUST_IMAGE: ghcr.io/gitsack/hamster:rust-${{ inputs.revision || github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
-      - run: docker build --label org.opencontainers.image.source=https://github.com/Gitsack/hamster --label org.opencontainers.image.revision="$GITHUB_SHA" -t "$HAMSTER_RUST_IMAGE" rust
+      - run: docker build --label org.opencontainers.image.source=https://github.com/Gitsack/hamster --label org.opencontainers.image.revision="$(git rev-parse HEAD)" -t "$HAMSTER_RUST_IMAGE" rust
       - name: Test preview and replacement on PostgreSQL 16
         run: bash rust/tests/compose.sh
       - name: Publish tested alpha
@@ -112,4 +118,12 @@ jobs:
           for tag in "${tags[@]}"; do
             docker tag "$HAMSTER_RUST_IMAGE" "ghcr.io/gitsack/hamster:$tag"
             docker push "ghcr.io/gitsack/hamster:$tag"
+          done
+          expected=""
+          for tag in "${tags[@]}"; do
+            digest=$(docker buildx imagetools inspect "ghcr.io/gitsack/hamster:$tag" | awk '/^Digest:/ {print $2}')
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "$tag -> $digest"
+            if [[ -z $expected ]]; then expected=$digest; fi
+            [[ $digest == "$expected" ]]
           done

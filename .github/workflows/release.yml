@@ -50,21 +50,37 @@ jobs:
 
   target:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    # Recover the skipped 2.0.0 publication only on the push immediately after that release.
+    if: needs.release-please.outputs.release_created == 'true' || github.event.before == 'fb2d75aec5b7487d934a5d1ab8b9faae7bcca105'
     runs-on: ubuntu-latest
     outputs:
+      revision: ${{ steps.select.outputs.revision }}
       runtime: ${{ steps.select.outputs.runtime }}
       version: ${{ steps.select.outputs.version }}
       latest: ${{ steps.select.outputs.latest }}
     steps:
       - uses: actions/checkout@v4
+      - run: bash .github/scripts/test-release-target.sh
       - id: select
         env:
           RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
         shell: bash
         run: |
+          if [[ -z $RELEASE_TAG && "${{ github.event.before }}" == fb2d75aec5b7487d934a5d1ab8b9faae7bcca105 ]]; then
+            RELEASE_TAG=hamster-v2.0.0
+          fi
           git ls-remote --tags --refs origin > "$RUNNER_TEMP/release-tags"
-          bash .github/scripts/release-target.sh "$RELEASE_TAG" < "$RUNNER_TEMP/release-tags" >> "$GITHUB_OUTPUT"
+          revision=$(awk -v ref="refs/tags/$RELEASE_TAG" '$2 == ref {print $1}' "$RUNNER_TEMP/release-tags")
+          [[ $revision =~ ^[0-9a-f]{40}$ ]]
+          if [[ $RELEASE_TAG == hamster-v2.0.0 ]]; then
+            [[ $revision == fb2d75aec5b7487d934a5d1ab8b9faae7bcca105 ]]
+          fi
+          echo "revision=$revision" | tee -a "$GITHUB_OUTPUT"
+          bash .github/scripts/release-target.sh "$RELEASE_TAG" < "$RUNNER_TEMP/release-tags" | tee -a "$GITHUB_OUTPUT"
+          if grep -qx 'runtime=skip' "$GITHUB_OUTPUT" && [[ $RELEASE_TAG != *-rc.* && $RELEASE_TAG != *-alpha.* && $RELEASE_TAG != *-beta.* ]]; then
+            echo "::error::Unrecognized release tag $RELEASE_TAG"
+            exit 1
+          fi
 
   rust-release:
     needs: [target, quality-checks]
@@ -74,6 +90,7 @@ jobs:
       packages: write
     uses: ./.github/workflows/rust-preview.yml
     with:
+      revision: ${{ needs.target.outputs.revision }}
       version: ${{ needs.target.outputs.version }}
       publish_latest: ${{ needs.target.outputs.latest == 'true' }}
 
@@ -107,9 +124,9 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag_name }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag_name }}
-            type=semver,pattern={{major}},value=${{ needs.release-please.outputs.tag_name }}
+            type=semver,pattern={{version}},value=${{ needs.target.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.target.outputs.version }}
+            type=semver,pattern={{major}},value=${{ needs.target.outputs.version }}
             type=raw,value=latest,enable=${{ needs.target.outputs.latest }}
 
       - name: Build and push Docker image
