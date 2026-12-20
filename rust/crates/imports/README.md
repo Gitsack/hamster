@@ -58,6 +58,12 @@ For permanent deletion, an administrator with writes enabled must also check **A
 
 The four DELETE endpoints require a JSON body containing `mode` set to `unlink` and `fileIds` listing every current file ID for that entry. A stale selection is rejected. **Sync library availability** recomputes availability flags from saved records for the whole catalog. It does not check the disk or change file links. Downloads marked `manualImportOnly` never pass the automatic or queue single-file import checks.
 
+## TV show removal and season requests
+
+In show details, **Remove from library** removes the series and its episodes for everyone. **Unrequest season** clears only the chosen season’s requests. Episode listings and existing files stay in place. Both dialogs keep files on disk by default. Active downloads must finish or be cancelled in Activity first.
+
+An administrator can request a five-minute review with `POST /tvshows/{id}/removal/preview`. Send `deleteFiles` as a boolean and include `seasonNumber` for one season, including 0 for specials. Omitting the number selects the whole show. Review the returned file list before sending `token` and the matching `confirm` value of `keep` or `delete` to `POST /tvshows/{id}/removal/confirm`. Changing the disk option requires a fresh review. The server verifies the episode and file selection again. Disk deletion uses the same staging and recovery process as single-file removal and leaves unlisted files and folders alone.
+
 ## Recoverable download cleanup
 
 Under **Imports → Downloads → Completed downloads**, an administrator with writes enabled can review up to 100 recent completed SABnzbd or NZBGet transfers. Select **Compare** to check a single movie, episode or book download against its only linked library copy. The files must have matching names, sizes and contents. Incomplete jobs, conflicting queue paths, directories, symlinks, hardlinks, renamed copies, torrents and albums are excluded. Both the transfer completion and source modification must be at least one minute old.

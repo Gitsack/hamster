@@ -1,14 +1,21 @@
-//! File removal is separate from catalog removal. Only a reviewed, one-use
+//! Single file and TV series removal. Only a reviewed, one-use
 //! preview may touch disk. Detaching a record never needs filesystem access.
 use super::*;
 use rustix::fs::{AtFlags, Mode, RenameFlags, openat, renameat_with, unlinkat};
 use std::fs::File;
 mod records;
+mod series;
+mod shows;
+#[cfg(test)]
+use shows::{execute_series, prepare_series};
+#[cfg(test)]
+mod series_tests;
 #[cfg(test)]
 mod tests;
 
 pub(super) fn router() -> Router<PgPool> {
     Router::new()
+        .merge(shows::router())
         .route("/files/removal/detach", post(detach))
         .route("/files/removal/preview", post(preview))
         .route("/files/removal/confirm", post(confirm))
@@ -284,11 +291,26 @@ async fn execute(pool: &PgPool, user: Uuid, media: PathBuf, token: Uuid) -> Repl
         return Err(changed());
     }
     records::remove(&mut tx, &plan.selected).await?;
+    finish(tx, media, plan.records, plan.stamps, plan.selected.section).await
+}
+
+// Both file and series removals use the same staged operation. Keep the
+// database locks through the last rename and restore on any failed commit.
+async fn finish(
+    tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    media: PathBuf,
+    records: Vec<Record>,
+    stamps: Vec<files::Stamp>,
+    section: String,
+) -> Reply {
+    if records.len() != stamps.len() {
+        return Err(changed());
+    }
     let staged = tokio::task::spawn_blocking(move || {
-        plan.records
+        records
             .iter()
-            .zip(&plan.stamps)
-            .map(|(r, s)| Staged::stage(&media, r, &plan.selected.section, s))
+            .zip(&stamps)
+            .map(|(r, s)| Staged::stage(&media, r, &section, s))
             .collect::<Result<Vec<_>, _>>()
     })
     .await

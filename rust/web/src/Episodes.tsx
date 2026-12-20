@@ -9,6 +9,8 @@ import {
   Clock3,
 } from 'lucide-react'
 import type { ItemDetail, DetailRow } from './types'
+import type { Api } from './api'
+import { SeasonActions } from './TvRemoval'
 import { MediaActions } from './Player'
 import './episodes.css'
 
@@ -89,7 +91,7 @@ function Episode({ item, row }: { item: ItemDetail; row: DetailRow }) {
   )
 }
 
-export default function Episodes({ item }: { item: ItemDetail }) {
+export default function Episodes({ item, request }: { item: ItemDetail; request?: Api }) {
   const [selected, select] = useState<number>()
   const [query, search] = useState('')
   const [onDisk, filter] = useState(false)
@@ -179,6 +181,15 @@ export default function Episodes({ item }: { item: ItemDetail }) {
             <ChevronRight />
           </button>
         </div>
+      )}
+      {request && !searching && (
+        <SeasonActions
+          key={current}
+          request={request}
+          showId={item.id}
+          number={current}
+          episodes={season}
+        />
       )}
       {(rows.length > 8 || seasons.size > 1) && (
         <div className="work-search">

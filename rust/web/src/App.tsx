@@ -30,6 +30,7 @@ import './app.css'
 import './library.css'
 import { Sheet } from './Sheet'
 import Episodes from './Episodes'
+import { RefreshShow } from './TvRemoval'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
@@ -493,45 +494,55 @@ function Details({
     facts.push({ label: 'Added', value: new Date(data.addedAt).toLocaleDateString() })
   return (
     <>
-      <DetailHero
-        section={section}
-        title={data.title}
-        image={data.posterUrl}
-        subtitle={
-          creator ? (
-            <button className="byline" onClick={() => navigate(creator.section, creator.id)}>
-              {creator.title}
-              <ChevronRight />
-            </button>
-          ) : (
-            data.subtitle
-          )
-        }
-        year={data.year}
-        runtime={data.runtime}
-        progress={data.progress}
-        status={!isCreator(section) && <Availability movie={data} />}
-        rating={data.rating}
-        genres={data.genres}
-        overview={data.overview}
-        request={request}
-        tmdbId={data.tmdbId}
-        contents={
-          item &&
-          (section === 'tvshows' ? (
-            <Episodes item={item} />
-          ) : (
-            <Related item={item} section={section} navigate={navigate} />
-          ))
-        }
-        controls={(trailer) => (
-          <>
-            {item && <MediaActions item={item} />}
-            {trailer}
-            {item && actions?.(item, section)}
-          </>
-        )}
-      />
+      <RefreshShow.Provider
+        value={() => {
+          retry((n) => n + 1)
+          context?.refresh()
+        }}
+      >
+        <DetailHero
+          section={section}
+          title={data.title}
+          image={data.posterUrl}
+          subtitle={
+            creator ? (
+              <button className="byline" onClick={() => navigate(creator.section, creator.id)}>
+                {creator.title}
+                <ChevronRight />
+              </button>
+            ) : (
+              data.subtitle
+            )
+          }
+          year={data.year}
+          runtime={data.runtime}
+          progress={data.progress}
+          status={!isCreator(section) && <Availability movie={data} />}
+          rating={data.rating}
+          genres={data.genres}
+          overview={data.overview}
+          request={request}
+          tmdbId={data.tmdbId}
+          contents={
+            item &&
+            (section === 'tvshows' ? (
+              <Episodes
+                item={item}
+                request={context?.writable && context.user.isAdmin ? context.request : undefined}
+              />
+            ) : (
+              <Related item={item} section={section} navigate={navigate} />
+            ))
+          }
+          controls={(trailer) => (
+            <>
+              {item && <MediaActions item={item} />}
+              {trailer}
+              {item && actions?.(item, section)}
+            </>
+          )}
+        />
+      </RefreshShow.Provider>
       <dl className="library-facts">
         {facts.map(({ label, value }) => (
           <div key={label}>

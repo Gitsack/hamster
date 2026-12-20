@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type Ref } from 'react'
+import { ArrowUpRight } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import type { Api } from './api'
 import './streaming.css'
@@ -74,7 +75,7 @@ export function useStreamLinks({ request, kind, id, title }: Video, enabled = tr
   })
 }
 
-export const offers: Record<string, string> = {
+const offers: Record<string, string> = {
   flatrate: 'Subscription',
   free: 'Free',
   ads: 'With ads',
@@ -94,6 +95,36 @@ function Logo({ provider }: { provider: Provider }) {
     />
   ) : (
     <b title={provider.name}>{provider.name.slice(0, 2)}</b>
+  )
+}
+
+export function StreamOptions({ links, target }: { links: Link[]; target?: Ref<HTMLSpanElement> }) {
+  return (
+    <span ref={target} className="stream-options" role="group" aria-label="Where to watch">
+      {links.map((link) => {
+        const offer = offers[link.offer] ?? link.offer
+        const label = 'Watch on ' + link.name + ' · ' + offer
+        return (
+          <a
+            key={link.id}
+            target="_blank"
+            rel="noreferrer"
+            href={link.url}
+            aria-label={label}
+            title={link.direct ? label : link.name + ' · View on TMDB'}
+          >
+            <Logo provider={link} />
+            <span>
+              <strong>{link.name === 'Amazon Prime Video' ? 'Prime Video' : link.name}</strong>
+              <small>
+                {offer}
+                <ArrowUpRight aria-hidden="true" />
+              </small>
+            </span>
+          </a>
+        )
+      })}
+    </span>
   )
 }
 
@@ -124,39 +155,15 @@ function VisibleOffers(props: Video & { detailed?: boolean }) {
     queryFn: ({ signal }) => enqueue(props, signal),
     staleTime: 900000,
   })
+  if (detailed) return <StreamOptions target={ref} links={links.data?.links ?? []} />
   const providers = links.data?.links ?? batch.data ?? []
   const names = providers.map((p) => p.name + ' · ' + offers[p.offer]).join(', ')
   return (
-    <span
-      ref={ref}
-      className={detailed ? 'stream-options' : 'stream-badges'}
-      title={names || undefined}
-    >
-      {detailed ? (
-        links.data?.links.map((p) => (
-          <a
-            key={p.id}
-            target="_blank"
-            rel="noreferrer"
-            href={p.url}
-            aria-label={'Watch on ' + p.name + ' · ' + offers[p.offer]}
-          >
-            <Logo provider={p} />
-            <span>
-              {p.name}
-              <small>{offers[p.offer]}</small>
-            </span>
-          </a>
-        ))
-      ) : (
-        <>
-          {providers.slice(0, 3).map((p) => (
-            <Logo provider={p} key={p.id} />
-          ))}
-          {providers.length > 3 && <b>+{providers.length - 3}</b>}
-        </>
-      )}
-      {detailed && !!links.data?.links.length && <small>Availability by JustWatch via TMDB</small>}
+    <span ref={ref} className="stream-badges" title={names || undefined}>
+      {providers.slice(0, 3).map((p) => (
+        <Logo provider={p} key={p.id} />
+      ))}
+      {providers.length > 3 && <b>+{providers.length - 3}</b>}
     </span>
   )
 }

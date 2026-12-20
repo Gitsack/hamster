@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useContext, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { RefreshShow, SeasonActions } from './TvRemoval'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ListVideo, Plus, Trash2, X } from 'lucide-react'
@@ -64,7 +65,7 @@ function Editor({ request, item, close }: Props & { close: () => void }) {
   const episodes = current?.episodes ?? []
   const manual = query.data && !query.data.tmdbId
   const form = manual && (adding || !seasons.length)
-  const all = episodes.every((e) => e.requested)
+  const refresh = useContext(RefreshShow)
   function reset() {
     setError('')
     setNotice('')
@@ -75,6 +76,7 @@ function Editor({ request, item, close }: Props & { close: () => void }) {
     setBusy(true)
     try {
       await request(base + path, body, undefined, method)
+      refresh()
       if (method === 'DELETE') setNotice('Episode removed.')
       if (created !== undefined) {
         select(created)
@@ -83,7 +85,6 @@ function Editor({ request, item, close }: Props & { close: () => void }) {
       }
       await Promise.all([
         query.refetch(),
-        cache.invalidateQueries({ queryKey: ['library'] }),
         cache.invalidateQueries({ queryKey: ['imports', 'targets'] }),
       ])
     } catch (err) {
@@ -225,18 +226,19 @@ function Editor({ request, item, close }: Props & { close: () => void }) {
                   Add episodes
                 </button>
               )}
-              {episodes.length > 0 && (
-                <button
-                  disabled={busy}
-                  onClick={() => update('/season/' + number + '/request', { requested: !all })}
-                >
-                  {all ? 'Unrequest season' : 'Request season'}
-                </button>
-              )}
             </div>
+            <SeasonActions
+              key={number}
+              request={request}
+              showId={item.id}
+              number={number}
+              episodes={episodes}
+              disabled={busy}
+              onBusy={setBusy}
+            />
             <p>
               {episodes.length
-                ? 'Changes affect the shared library. Removing a request keeps files and active downloads.'
+                ? 'Changes affect the shared library. Unrequesting an individual episode keeps its files.'
                 : 'No episodes in this season.'}
             </p>
             <ul>

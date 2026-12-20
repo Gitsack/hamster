@@ -7,12 +7,25 @@ fn changed() -> Error {
     )
 }
 
-fn lock_error(error: sqlx::Error) -> Error {
+pub(super) fn lock_error(error: sqlx::Error) -> Error {
     if error.as_database_error().and_then(|e| e.code()).as_deref() == Some("55P03") {
         changed()
     } else {
         db(error)
     }
+}
+
+pub(super) async fn lock_files(conn: &mut PgConnection) -> Result<(), Error> {
+    // Paths aren't unique, even within a single table. Prevent new references
+    // appearing between the cross-library check and filesystem removal.
+    sqlx::query(
+        "LOCK TABLE movie_files, episode_files, media_versions, book_files, track_files
+         IN SHARE ROW EXCLUSIVE MODE NOWAIT",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(lock_error)?;
+    Ok(())
 }
 
 pub(super) async fn load(
@@ -26,15 +39,7 @@ pub(super) async fn load(
     }
 
     if disk {
-        // Paths aren't unique, even within a single table. Prevent new references
-        // appearing between the cross-library check and filesystem removal.
-        sqlx::query(
-            "LOCK TABLE movie_files, episode_files, media_versions, book_files, track_files
-         IN SHARE ROW EXCLUSIVE MODE NOWAIT",
-        )
-        .execute(&mut *conn)
-        .await
-        .map_err(lock_error)?;
+        lock_files(conn).await?;
     }
     let version = selected.section == "versions";
     let (kind, owner, show) = match selected.section.as_str() {
@@ -138,7 +143,7 @@ pub(super) async fn load(
     Ok(records)
 }
 
-async fn check_paths(conn: &mut PgConnection, records: &[Record]) -> Result<(), Error> {
+pub(super) async fn check_paths(conn: &mut PgConnection, records: &[Record]) -> Result<(), Error> {
     // Narrow the database scan by filename, then compare actual mapped paths.
     // Two different logical or nested roots can refer to the same local file.
     let names = records

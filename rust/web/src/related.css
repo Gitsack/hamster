@@ -19,13 +19,6 @@
   border-radius: 8px;
   font-size: 13px;
 }
-.video-details a {
-  color: var(--accent);
-  text-decoration: none;
-}
-.video-details a:hover {
-  text-decoration: underline;
-}
 .similar-panel:empty {
   margin: 0;
   min-height: 1px;

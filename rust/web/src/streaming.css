@@ -21,36 +21,6 @@
   border-radius: 6px;
   isolation: isolate;
 }
-.stream-options {
-  flex-wrap: wrap;
-  gap: 8px;
-  max-width: 100%;
-  text-align: left;
-}
-.stream-options > a {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  text-decoration: none;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  padding: 5px 10px 5px 5px;
-  font-size: 13px;
-  font-weight: 550;
-  line-height: 1.35;
-  color: var(--ink);
-}
-.stream-options > a:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.stream-options small {
-  display: block;
-  color: var(--dim);
-  font-size: 11px;
-  font-weight: 400;
-}
 .stream-badges > b,
 .stream-badges > img,
 .stream-options > a > img,
@@ -69,15 +39,103 @@
 .stream-badges > :nth-child(n + 2) {
   margin-left: -3px;
 }
-.stream-options > a > img,
-.stream-options > a > b {
-  width: 32px;
-  height: 32px;
-}
 .stream-badges > b,
 .stream-options > a > b {
   display: grid;
   place-items: center;
   color: var(--ink);
   font-size: 11px;
+}
+
+.stream-options:not(:empty) {
+  display: grid;
+  align-items: stretch;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(130px, 40%, 155px)), 1fr));
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+}
+.stream-options > a {
+  container: offer / inline-size;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 54px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  padding: 7px;
+  border-radius: 12px;
+  color: var(--ink);
+  text-decoration: none;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.stream-options > a > :is(img, b) {
+  width: 38px;
+  height: 38px;
+  border-radius: 8px;
+  box-shadow:
+    0 0 0 1px #0001,
+    0 1px 3px #0002;
+}
+.stream-options > a > b {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  text-transform: uppercase;
+}
+.stream-options > a > span {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.25;
+}
+.stream-options strong {
+  font-size: 13px;
+  font-weight: 620;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.stream-options small {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  font-weight: 450;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.stream-options small svg {
+  color: var(--dim);
+  margin-left: auto;
+  width: 14px;
+  height: 14px;
+}
+.stream-options > a:is(:hover, :focus-visible) {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+.stream-options > a:is(:hover, :focus-visible) svg {
+  color: var(--accent);
+}
+@container offer (max-width: 140px) {
+  .stream-options > a > :is(img, b) {
+    width: 32px;
+    height: 32px;
+  }
+  .stream-options small {
+    font-size: 11px;
+  }
+}
+@container offer (max-width: 130px) {
+  .stream-options small svg {
+    display: none;
+  }
 }

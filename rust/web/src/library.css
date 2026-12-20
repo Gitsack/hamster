@@ -575,12 +575,6 @@ dialog.trailer-player {
   max-width: 100%;
   background: transparent;
 }
-.sheet-body .stream-options > a {
-  max-width: 100%;
-}
-.sheet-body .stream-options > a > span {
-  min-width: 0;
-}
 @media (max-width: 480px) {
   .detail-cast li {
     font-size: 12px;

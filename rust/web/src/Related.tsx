@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
 import type { ItemDetail } from './types'
 import './related.css'
-import { useStreamLinks, offers } from './StreamingBadges'
+import { useStreamLinks, StreamOptions } from './StreamingBadges'
 
 const CatalogPreview = lazy(() => import('./Discover').then((m) => ({ default: m.CatalogPreview })))
 
@@ -69,12 +69,7 @@ export function VideoDetails(props: { request: Api } & Video) {
       {links.data?.configured && !links.data.links.length && (
         <small>No offers on your selected services.</small>
       )}
-      {links.data?.links.map((link) => (
-        <a target="_blank" rel="noreferrer" key={link.name} href={link.url}>
-          {link.name} · {offers[link.offer] ?? link.offer} ↗
-        </a>
-      ))}
-      <small>Data from TMDB · Streaming availability by JustWatch</small>
+      {!!links.data?.links.length && <StreamOptions links={links.data.links} />}
     </div>
   )
 }
@@ -250,6 +245,7 @@ function ProviderForm({ request, writable, initial }: Client & { initial: Settin
   }
   return (
     <div className="service-editor">
+      <small>Streaming availability by JustWatch via TMDB</small>
       <label>
         Country code
         <input

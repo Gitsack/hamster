@@ -2,6 +2,7 @@ import { fileSize } from './FileRow'
 import { useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useId, useRef, useState, type ReactNode } from 'react'
 import { ReleaseDialog } from './ReleaseDialog'
+import { TvRemoval } from './TvRemoval'
 import {
   Search as Lens,
   Bell,
@@ -203,6 +204,7 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const cache = useQueryClient()
+  const [reviewShow, setReviewShow] = useState(false)
   const removable =
     !item.hasFile && !item.rows?.length && !(creator ? item.monitored : item.requested)
   async function remove() {
@@ -313,14 +315,32 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
             )}
             {(video || creator) && <RenameItem {...props} />}
             <ItemTags {...props} />
-            {removable && (
-              <button className="remove-entry" disabled={busy} onClick={() => void remove()}>
+            {(section === 'tvshows' || removable) && (
+              <button
+                className="remove-entry"
+                disabled={busy}
+                aria-haspopup={section === 'tvshows' ? 'dialog' : undefined}
+                onClick={() => (section === 'tvshows' ? setReviewShow(true) : void remove())}
+              >
                 <Trash2 /> Remove from library
               </button>
             )}
           </Suspense>
         )}
       </div>
+      {reviewShow && manage && section === 'tvshows' && (
+        <TvRemoval
+          request={request}
+          showId={item.id}
+          close={() => setReviewShow(false)}
+          removed={() => {
+            setReviewShow(false)
+            cache.removeQueries({ queryKey: ['metadata', 'tvshows/' + item.id] })
+            location.hash = '/tvshows'
+            refresh()
+          }}
+        />
+      )}
     </>
   )
 }

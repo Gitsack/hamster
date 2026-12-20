@@ -202,6 +202,61 @@ def check_activity(page):
         page.unroute('**/api/v1/**', mock)
         page.set_viewport_size(original)
 
+def check_tv_removal(page):
+    # Intercept all writes. The server used by browser smoke is read-only.
+    original=page.viewport_size
+    reviews=[]
+    confirmed=[]
+    def series(route):
+        show=route.fetch().json()
+        show['seasons'][0]['episodes'][0]['requested']=True
+        route.fulfill(json=show)
+    def preview(route):
+        choice=route.request.post_data_json
+        reviews.append(choice)
+        route.fulfill(json=dict(token=str(len(reviews)),title='Skyline',
+            seasonNumber=choice.get('seasonNumber'),deleteFiles=choice['deleteFiles'],
+            episodeCount=1,files=[dict(id='file',path='Skyline/S01E01.mkv',bytes=5000)]))
+    def confirm(route):
+        confirmed.append(route.request.post_data_json)
+        route.fulfill(json={'deleted':0})
+    handlers={
+        'capabilities':lambda r:r.fulfill(json=dict(writable=True,jobs=False,media=['tv'])),
+        'tvshows/*':series,
+        'tvshows/*/removal/preview':preview,
+        'tvshows/*/removal/confirm':confirm,
+    }
+    for path,handler in handlers.items():
+        page.route('**/api/v1/'+path, handler)
+    try:
+        page.set_viewport_size(dict(width=320,height=780))
+        page.goto('http://127.0.0.1:43337/?qa=tv#/tvshows')
+        page.locator('.movie').first.click()
+        page.locator('.episode-list').get_by_role('button',name='Unrequest season').click()
+        dialog=page.locator('dialog.tv-removal')
+        disk=dialog.get_by_role('checkbox')
+        disk.wait_for()
+        assert not disk.is_checked() and reviews==[dict(seasonNumber=1,deleteFiles=False)]
+        disk.check()
+        dialog.get_by_role('button',name='Delete permanently').wait_for()
+        page.wait_for_function("document.querySelector('.tv-removal .destroy:enabled')")
+        assert reviews[-1]==dict(seasonNumber=1,deleteFiles=True)
+        check_width(page)
+        page.keyboard.press('Escape')
+        dialog.wait_for(state='detached')
+        assert not confirmed
+        page.get_by_role('button',name='More actions',exact=True).click()
+        page.locator('.item-tools').get_by_role('button',name='Remove from library').click()
+        disk.wait_for()
+        assert not disk.is_checked() and reviews[-1]==dict(deleteFiles=False)
+        dialog.get_by_role('button',name='Remove from library').click()
+        page.wait_for_function("location.hash === '#/tvshows'")
+        assert confirmed==[dict(token=str(len(reviews)),confirm='keep')]
+    finally:
+        for path,handler in handlers.items():
+            page.unroute('**/api/v1/'+path,handler)
+        page.set_viewport_size(original)
+
 def check_track_playback(page):
     # A local audio fixture keeps the transport running during navigation checks.
     audio = io.BytesIO()
@@ -256,13 +311,26 @@ def check_streaming(page):
     page.route('**/api/v1/movies',titles)
     page.route('**/api/v1/watch-providers/batch',batch)
     page.route('**/api/v1/watch-providers/links?*',lambda route:route.fulfill(json={
-        'configured':True,'links':[dict(provider,url='https://example.invalid/watch')]}))
+        'configured':True,'links':[
+            dict(provider,url='https://example.invalid/watch',direct=True),
+            dict(id=2,name='Long running streaming service name',offer='rent',
+                 url='https://example.invalid/rent',direct=False)]}))
     page.route('**/api/v1/movies/*',lambda route:route.fulfill(json=dict(route.fetch().json(),tmdbId='1')))
     page.reload()
     page.locator('.movie .stream-badges b').first.wait_for()
     assert '1' in batches and '50' not in batches,batches
     page.locator('.movie').first.click()
-    page.locator('dialog .stream-options a').wait_for()
+    services=page.get_by_role('group',name='Where to watch')
+    service=services.get_by_role('link',name='Watch on Cinema · Subscription')
+    assert service.get_attribute('href') == 'https://example.invalid/watch'
+    assert service.get_attribute('target') == '_blank'
+    assert services.get_by_text('Rent',exact=True).is_visible()
+    assert 'JustWatch' not in page.locator('dialog[open]').inner_text()
+    page.set_viewport_size({'width':320,'height':800})
+    assert services.locator('a, small').evaluate_all('links=>links.every(a=>a.scrollWidth <= a.clientWidth)')
+    assert services.get_by_text('Subscription',exact=True).evaluate('s=>s.offsetHeight<20')
+    check_width(page)
+    page.set_viewport_size({'width':1280,'height':845})
     page.locator('.similar-panel').scroll_into_view_if_needed()
     page.get_by_role('button',name='Next similar titles').wait_for()
     tile=page.locator('.detail-similar .poster-open').first
@@ -479,6 +547,7 @@ with sync_playwright() as pw:
     check_streaming(p)
     check_track_playback(p)
     check_activity(p)
+    check_tv_removal(p)
     p.route('**/api/v1/settings/watch-providers?*',lambda route:route.fulfill(json={'providers':[]}))
     for slug in ('overview','watchlist','for-you','calendar','discover','releases','activity',
                  'activity/history','imports','review','tags','lists','settings','media',

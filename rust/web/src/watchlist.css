@@ -166,13 +166,6 @@
   background: none;
   outline: 2px solid white;
 }
-.watchlist .stream-options > a {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
 .watch-art:has([data-section='albums']) .watch-remove {
   top: calc(16.6667% + 6px);
-}
-.watchlist .stream-options > a > span {
-  min-width: 0;
 }
