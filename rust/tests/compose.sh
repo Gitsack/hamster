@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Run only on an ephemeral GitHub-hosted runner. The base file uses global volume names.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
+: "${HAMSTER_RUST_IMAGE:?Build the candidate first}"
+export DB_PASSWORD='test@:/#%40?' APP_KEY=unused PUID=12345 PGID=12346
+preview() { docker compose -f docker-compose.yml -f docker-compose.rust-preview.yml "$@"; }
+replace() { docker compose -f docker-compose.yml -f docker-compose.rust.yml "$@"; }
+trap 'docker logs hamster || true; preview logs hamster-rust-preview || true' ERR
+replace config --format json | jq -e '.services.hamster.build == null'
+replace up -d --wait postgres
+printf '%s\n' 'test-login-password' | replace run --no-deps --rm -T hamster --init test@example.org
+replace run --no-deps --rm -T hamster --check
+verify() {
+  local api="http://127.0.0.1:$1/api/v1" token
+  curl -fsS "http://127.0.0.1:$1/health" | jq -e '.status == "ok"'
+  curl -fsS "http://127.0.0.1:$1/" > /dev/null
+  token=$(curl -fsS -H 'Content-Type: application/json' -d '{"email":"test@example.org","password":"test-login-password"}' "$api/login" | jq -er .token)
+  curl -fsS -H "Authorization: Bearer $token" "$api/capabilities" | jq -e --argjson enabled "$2" '.writable == $enabled and .jobs == $enabled'
+  if [[ $2 == true ]]; then
+    curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d '{}' "$api/system/backup" | jq -e '.backup.size > 0'
+  fi
+}
+preview up -d --no-deps --wait --wait-timeout 90 hamster-rust-preview
+verify 3334 false
+docker inspect "$(preview ps -q hamster-rust-preview)" | jq -e '[.[0].Mounts[] | select(.RW == false)] | length == 5'
+# Run the actual switch and rollback with the candidate standing in for the prior service.
+replace up -d --no-deps --no-build --wait --wait-timeout 90 hamster
+bash rust/scripts/switch.sh switch
+test -s .hamster-switch/database.dump
+verify 3333 true
+docker top hamster -eo uid,gid,comm | grep -E '^ *12345 +12346 +hamster-server'
+bash rust/scripts/switch.sh rollback
+verify 3333 true
+replace stop hamster

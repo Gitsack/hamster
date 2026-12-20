@@ -199,3 +199,5 @@ mod tests {
         assert_eq!(health(State(pool)).await.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 }
+mod database;
+pub use database::database_url;

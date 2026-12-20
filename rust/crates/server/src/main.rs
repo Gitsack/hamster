@@ -2,6 +2,7 @@ mod bootstrap;
 mod calendar;
 mod library;
 mod review;
+mod upgrade;
 use axum::{
     Extension, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -140,16 +141,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let pool = PgPoolOptions::new()
             .max_connections(1)
-            .connect(&env::var("DATABASE_URL")?)
+            .connect(&hamster_system::database_url()?)
             .await?;
         return bootstrap::init(&pool, email.trim()).await;
     }
-    if !args.is_empty() {
-        return Err("Usage: hamster-server [--init EMAIL]".into());
+    let check_only = args == ["--check"];
+    let migrate_only = args == ["--migrate"];
+    if !args.is_empty() && !check_only && !migrate_only {
+        return Err("Usage: hamster-server [--init EMAIL | --check | --migrate]".into());
     }
-    let writable = enabled("HAMSTER_WRITABLE");
+    let writable = !check_only && enabled("HAMSTER_WRITABLE");
     let jobs = writable && enabled("HAMSTER_JOBS");
-    let pool = PgPoolOptions::new()
+    let options = PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_secs(5))
         .max_connections(8)
         .after_connect(move |conn, _| {
             Box::pin(async move {
@@ -161,9 +165,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .await?;
                 Ok(())
             })
-        })
-        .connect(&env::var("DATABASE_URL")?)
-        .await?;
+        });
+    let url = hamster_system::database_url()?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(55);
+    let pool = loop {
+        match options.clone().connect(&url).await {
+            Ok(pool) => break pool,
+            Err(sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
+                if tokio::time::Instant::now() < deadline =>
+            {
+                eprintln!("Waiting for PostgreSQL");
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    };
+    if migrate_only && !writable {
+        return Err("--migrate requires HAMSTER_WRITABLE=true".into());
+    }
+    upgrade::check(
+        &pool,
+        writable && (migrate_only || enabled("HAMSTER_MIGRATE")),
+    )
+    .await?;
+    if check_only || migrate_only {
+        println!("Hamster schema compatible");
+        return Ok(());
+    }
     let listener = tokio::net::TcpListener::bind(addr).await?;
     if jobs {
         tokio::spawn(hamster_jobs::run(pool.clone()));
@@ -179,6 +207,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     axum::serve(listener, app(pool, assets, writable, jobs))
         .with_graceful_shutdown(async {
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::{SignalKind, signal};
+                let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => (),
+                    _ = term.recv() => (),
+                }
+            }
+            #[cfg(not(unix))]
             let _ = tokio::signal::ctrl_c().await;
         })
         .await?;

@@ -186,10 +186,7 @@ pub(super) async fn create() -> Result<(StatusCode, Json<Value>), Error> {
         .try_acquire()
         .map_err(|_| error(StatusCode::CONFLICT, "Backup already running"))?;
     let mut cmd = Command::new("pg_dump");
-    configure(
-        &mut cmd,
-        &env::var("DATABASE_URL").map_err(|_| invalid_db())?,
-    )?;
+    configure(&mut cmd, &crate::database_url().map_err(|_| invalid_db())?)?;
     let backup = dump(cmd, &directory().await?).await?;
     Ok((StatusCode::CREATED, Json(json!({"backup":backup}))))
 }

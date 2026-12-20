@@ -27,7 +27,12 @@ const email = 'admin@example.test'
 const password = randomUUID()
 const env = {
   ...process.env,
-  DATABASE_URL: url.href,
+  DATABASE_URL: '',
+  DB_HOST: url.hostname,
+  DB_PORT: url.port || '5432',
+  DB_USER: decodeURIComponent(url.username),
+  DB_PASSWORD: decodeURIComponent(url.password),
+  DB_DATABASE: database,
   HAMSTER_RESTORE_URL: recoveryUrl.href,
   BACKUP_PATH: join(dir, 'backups'),
   HAMSTER_WRITABLE: 'true',
@@ -83,6 +88,36 @@ try {
       "INSERT INTO download_clients (id,name,type,enabled,settings,created_at) VALUES ($1,'Fixture','sabnzbd',false,$2,now())",
       [clientId, { localPath: env.HAMSTER_DOWNLOAD_ROOT }]
     )
+    // Exercise a populated pre-versions schema in this disposable database only.
+    const run = (flag, expected, message) => {
+      const result = spawnSync(binary, [flag], { env, encoding: 'utf8', timeout: 15000 })
+      assert.equal(result.status, expected, result.stderr)
+      if (message) assert.match(result.stderr, message)
+    }
+    const count = async () => (await fresh.query('SELECT count(*)::int AS n FROM adonis_schema')).rows[0].n
+    run('--check', 0)
+    await fresh.query(`
+      DROP TABLE media_versions, version_profiles;
+      ALTER TABLE movie_files DROP COLUMN version_label;
+      ALTER TABLE episode_files DROP COLUMN version_label;
+      DROP INDEX downloads_client_external_id_active_unique;
+      DELETE FROM adonis_schema WHERE id > 61;
+      INSERT INTO downloads (download_client_id, external_id, title, created_at)
+        SELECT id, 'duplicate', 'fixture', now() FROM download_clients CROSS JOIN generate_series(1,2);
+    `)
+    run('--check', 1, /Pending migrations/)
+    run('--migrate', 1, /unique index|duplicate key/)
+    assert.equal(await count(), 61)
+    assert.equal((await fresh.query("SELECT to_regclass('media_versions') AS t")).rows[0].t, null)
+    assert.equal((await fresh.query('SELECT * FROM downloads')).rowCount, 2)
+    await fresh.query("DELETE FROM downloads WHERE external_id='duplicate'")
+    run('--migrate', 0)
+    run('--migrate', 0)
+    assert.equal(await count(), 65)
+    await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
+    run('--migrate', 1, /Unsupported/)
+    await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
+    run('--check', 0)
     const { rows } = await fresh.query('SELECT password FROM users WHERE is_admin')
     assert.ok(
       await new Scrypt({

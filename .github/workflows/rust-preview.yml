@@ -1,17 +1,22 @@
 name: Rust preview
 on:
+  push:
+    branches: [rust-rewrite]
   pull_request:
-    paths: ['rust/**', 'start/routes.ts', 'database/migrations/**', '.github/workflows/rust-preview.yml']
+    paths: ['docker-compose*.yml', 'rust/**', 'start/routes.ts', 'database/migrations/**', '.github/workflows/rust-preview.yml']
   workflow_dispatch:
+concurrency:
+  group: rust-preview-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   preview:
     runs-on: ubuntu-latest
+    container: rust:1-trixie
     services:
       postgres:
         image: postgres:16
-        ports: ['5432:5432']
         env:
           POSTGRES_PASSWORD: localtest
           POSTGRES_DB: hamster_smoke
@@ -20,7 +25,8 @@ jobs:
           --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg postgresql-client
+      - run: apt-get update && apt-get install -y ffmpeg postgresql-client socat
+      - run: echo "/usr/local/cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -29,11 +35,11 @@ jobs:
             package-lock.json
             rust/web/package-lock.json
       - run: npm ci && npm --prefix rust/web ci && npm --prefix rust/web test && npm --prefix rust/web run build
-      - run: rustup default stable && rustup component add rustfmt clippy
+      - run: rustup component add rustfmt clippy
       - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
+            /usr/local/cargo/registry
             rust/target
           key: ${{ runner.os }}-${{ runner.arch }}-preview-${{ hashFiles('rust/Cargo.lock') }}
       - working-directory: rust
@@ -52,8 +58,34 @@ jobs:
           HOST: localhost
           LOG_LEVEL: info
         run: |
+          # The test harness deliberately rejects non-loopback hosts.
+          socat TCP4-LISTEN:5432,bind=127.0.0.1,reuseaddr,fork TCP:postgres:5432 &
           APP_KEY=$(openssl rand -hex 32) node ace migration:run
           TEST_DATABASE_URL="$DATABASE_URL" cargo test --manifest-path rust/Cargo.toml --locked --workspace -- --include-ignored
           node rust/tests/smoke.mjs
           node rust/tests/fresh.mjs
-      - run: docker build -t hamster-preview rust
+
+  image:
+    needs: preview
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      HAMSTER_RUST_IMAGE: ghcr.io/gitsack/hamster:rust-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build --label org.opencontainers.image.source=https://github.com/Gitsack/hamster --label org.opencontainers.image.revision="$GITHUB_SHA" -t "$HAMSTER_RUST_IMAGE" rust
+      - name: Test preview and replacement on PostgreSQL 16
+        run: bash rust/tests/compose.sh
+      - name: Publish tested alpha
+        if: github.event_name == 'push' && github.ref == 'refs/heads/rust-rewrite' && github.repository == 'Gitsack/hamster'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$HAMSTER_RUST_IMAGE"
+          docker tag "$HAMSTER_RUST_IMAGE" ghcr.io/gitsack/hamster:rust-alpha
+          docker push ghcr.io/gitsack/hamster:rust-alpha

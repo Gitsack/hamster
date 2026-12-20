@@ -49,3 +49,6 @@ coverage/
 # Nothing imports it, so committing it would mean a 1700-line generated diff and
 # a merge conflict on every schema change, for a file no code reads.
 database/schema.ts
+
+# Local cutover records and private database dumps
+.hamster-switch*

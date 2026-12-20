@@ -1,6 +1,6 @@
 # Hamster
 
-> **Rust alpha** — See [the standalone Rust server and redesigned web app](rust/README.md) for setup, tests and migration status. The instructions below cover the original application.
+> **Rust alpha** — See [the standalone Rust server and redesigned web app](rust/README.md) for setup and tests. Existing installations can use the [Docker Compose migration guide](rust/MIGRATION.md). The instructions below cover the original application.
 
 A self-hosted media management application for organizing and streaming your personal media library.
 

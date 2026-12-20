@@ -15,11 +15,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release -p hamster-server && cp target/release/hamster-server /server
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg postgresql-client ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg postgresql-client ca-certificates gosu tini curl tzdata && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=ui /ui/dist/ web/dist/
 COPY --from=backend /server /usr/local/bin/hamster-server
-ENV BIND_ADDR=0.0.0.0:3334
-USER 65532:65532
-EXPOSE 3334
-ENTRYPOINT ["hamster-server"]
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/
+EXPOSE 3333
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD curl -fsS "http://127.0.0.1:${PORT:-3333}/health" || exit 1
+ENTRYPOINT ["/usr/bin/tini","--","/usr/local/bin/docker-entrypoint.sh"]

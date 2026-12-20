@@ -2,6 +2,8 @@
 
 A standalone Rust server, PostgreSQL and a React client. The server serves the compiled client and API together. The original Adonis application remains in the parent directory for comparison and migration tests. Start with a new database or an isolated copy of a Hamster 1.46.0 database.
 
+Already running Hamster? Follow the [Compose migration guide](MIGRATION.md) for a read-only preview, switch and rollback. The image recognizes the original Compose environment. The defaults below describe native execution.
+
 ## Start a new library with Docker Compose
 
 Run these commands in `rust/` with Bash and Docker Compose. Create a private environment file once, then keep it with your deployment. The example uses a dedicated PostgreSQL volume and local folders. It enables writes on that database. The web port binds to localhost only.
@@ -38,7 +40,7 @@ export DATABASE_URL='postgres://user:password@127.0.0.1:5432/hamster'
 ./target/debug/hamster-server
 ```
 
-The native server starts **read-only**. Use an existing migrated database with a SELECT-only role and mount media read-only at the same absolute paths. For a new empty database, pipe a password to `./target/debug/hamster-server --init admin@example.org` before starting. Export the write and directory settings below to manage it. Normal startup never runs migrations. Test restores on a separate host before switching over. Keep the original media and database available for rollback. Never point two workers at one queue.
+The native server starts **read-only**. Use an existing migrated database with a SELECT-only role and mount media read-only at the same absolute paths. For a new empty database, pipe a password to `./target/debug/hamster-server --init admin@example.org` before starting. Export the write and directory settings below to manage it. Startup checks the schema. Set both `HAMSTER_MIGRATE=true` and `HAMSTER_WRITABLE=true` to apply supported upgrades. Test restores on a separate host before switching over. Keep the original media and database available for rollback. Never point two workers at one queue.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
