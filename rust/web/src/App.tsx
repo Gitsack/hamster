@@ -9,18 +9,11 @@ import {
   LibraryBig,
   ArrowLeft,
   Plus,
-  ArrowDownWideNarrow,
   CheckCircle2,
   ChevronDown,
   CircleDashed,
-  BookOpen,
-  UserRound,
-  Disc3,
-  MicVocal,
-  Tv,
   ChevronRight,
   CircleDot,
-  Film,
   FolderSearch,
   LayoutGrid,
   List,
@@ -28,7 +21,6 @@ import {
   PanelLeft,
   Menu,
   RefreshCw,
-  Search,
   Star,
   X,
 } from 'lucide-react'
@@ -47,14 +39,8 @@ import './sidebar.css'
 import './tabs.css'
 import { Playback, MediaActions } from './Player'
 
-const sections = {
-  movies: { label: 'Movies', singular: 'Movie', icon: Film },
-  tvshows: { label: 'TV shows', singular: 'TV show', icon: Tv },
-  albums: { label: 'Albums', singular: 'Album', icon: Disc3 },
-  artists: { label: 'Artists', singular: 'Artist', icon: MicVocal },
-  books: { label: 'Books', singular: 'Book', icon: BookOpen },
-  authors: { label: 'Authors', singular: 'Author', icon: UserRound },
-}
+import { sections, Heading, LibraryFilter, LibrarySort } from './LibraryControls'
+import Tracks from './Tracks'
 
 type Navigation = Pick<Props, 'section' | 'navigate'>
 
@@ -84,7 +70,7 @@ function LibraryNav({
   const library = useRef('#/' + first)
   useLayoutEffect(() => {
     if (!page) library.current = '#/' + section
-    if (page === 'Tracks') library.current = '#/albums'
+    if (page === 'Tracks') library.current = '#/tools/tracks'
   }, [page, section])
   const profile = useQuery<Pick<typeof user, 'fullName'>>({
     queryKey: ['profile', user.id],
@@ -215,29 +201,6 @@ function LibraryTabs({ section, enabled, page }: Pick<Props, 'section' | 'enable
           Missing
         </a>
       </nav>
-    </div>
-  )
-}
-
-function Heading({ section, navigate }: Navigation) {
-  const choices: Section[] =
-    section === 'albums' || section === 'artists'
-      ? ['albums', 'artists']
-      : section === 'books' || section === 'authors'
-        ? ['books', 'authors']
-        : [section]
-  return (
-    <div className={choices.length > 1 ? 'heading subtabs' : 'heading'}>
-      {choices.map((key) =>
-        key === section ? (
-          <h1 key={key}>{sections[key].label}</h1>
-        ) : (
-          <button key={key} onClick={() => navigate(key)}>
-            {sections[key].label}
-          </button>
-        )
-      )}
-      {section === 'albums' || section === 'artists' ? <a href="#/tools/tracks">Tracks</a> : null}
     </div>
   )
 }
@@ -897,24 +860,6 @@ function Collection({
   useLayoutEffect(() => {
     views[section] = { query, genre, group, limit, scroll: window.scrollY }
   }, [section, views, query, genre, group, limit])
-  const search = useRef<HTMLInputElement>(null)
-  useEffect(() => {
-    const focusSearch = (event: KeyboardEvent) => {
-      if (
-        event.key === '/' &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !document.querySelector('dialog[open]') &&
-        event.target !== search.current
-      ) {
-        event.preventDefault()
-        search.current?.focus()
-      }
-    }
-    window.addEventListener('keydown', focusSearch)
-    return () => window.removeEventListener('keydown', focusSearch)
-  }, [])
   const genres = useMemo(
     () => Array.from(new Set(movies.flatMap((m) => m.genres))).sort(),
     [movies]
@@ -966,22 +911,15 @@ function Collection({
   return (
     <div className="library-collection">
       <div className="toolbar">
-        <Heading section={section} navigate={navigate} />
-        <label className="search">
-          <Search />
-          <input
-            ref={search}
-            type="search"
-            aria-label={'Search ' + noun}
-            placeholder={'Search ' + noun}
-            value={query}
-            onChange={(e) => {
-              setLimit(60)
-              setQuery(e.target.value)
-            }}
-          />
-          {!query && <kbd>/</kbd>}
-        </label>
+        <Heading section={section} />
+        <LibraryFilter
+          noun={noun}
+          query={query}
+          change={(value) => {
+            setLimit(60)
+            setQuery(value)
+          }}
+        />
         <div className="controls">
           {section === 'books' && (
             <button
@@ -1015,21 +953,7 @@ function Collection({
               <ChevronDown />
             </label>
           )}
-          <label className="select sort">
-            <ArrowDownWideNarrow />
-            <select
-              aria-label={'Sort ' + noun}
-              value={sort}
-              onChange={(e) => change(e.target.value)}
-            >
-              {sortNames.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown />
-          </label>
+          <LibrarySort noun={noun} sort={sort} sortNames={sortNames} change={change} />
           <div className="toggle">
             <button
               aria-label="Poster grid"
@@ -1222,7 +1146,9 @@ export default function App({
               >
                 <PanelLeft />
               </button>
-              <span className="page-title">{page ? titleFor(page) : 'Library'}</span>
+              <span className="page-title">
+                {page && page !== 'Tracks' ? titleFor(page) : 'Library'}
+              </span>
               <div className="actions">
                 <small className="mode">
                   {!context?.writable
@@ -1242,12 +1168,12 @@ export default function App({
                     Scan preview
                   </button>
                 )}
-                {!page && (
+                {(!page || page === 'Tracks') && (
                   <button
                     className="icon"
                     title="Refresh library"
                     aria-label="Refresh library"
-                    onClick={refresh}
+                    onClick={page === 'Tracks' ? context?.refresh : refresh}
                   >
                     <RefreshCw />
                   </button>
@@ -1258,7 +1184,7 @@ export default function App({
                     href={'#/tools/discover/' + (page === 'Tracks' ? 'tracks' : section)}
                   >
                     <Plus />
-                    {page === 'Tracks' ? 'Find song' : 'Add'}
+                    Add
                   </a>
                 )}
               </div>
@@ -1274,14 +1200,14 @@ export default function App({
             {(!page || page === 'Missing' || page === 'Tracks') && (
               <LibraryTabs section={section} enabled={enabled} page={page} />
             )}
-            {page === 'Tracks' && (
-              <div className="heading tracks-heading subtabs">
-                <a href="#/albums">Albums</a>
-                <a href="#/artists">Artists</a>
-                <h1>Tracks</h1>
-              </div>
-            )}
-            {page && context ? (
+            {page === 'Tracks' && context ? (
+              <Tracks
+                request={context.request}
+                writable={context.writable}
+                user={user}
+                open={navigate}
+              />
+            ) : page && context ? (
               <ToolPage key={page} page={page} context={context} />
             ) : movies ? (
               <Collection

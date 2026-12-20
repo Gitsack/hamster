@@ -1,8 +1,4 @@
-/* Shared input defaults also apply to the lazy-loaded tools. */
-:is(input, textarea)::placeholder {
-  color: var(--dim);
-  opacity: 1;
-}
+@import './fields.css';
 
 .workspace .settings-title {
   flex-wrap: wrap;

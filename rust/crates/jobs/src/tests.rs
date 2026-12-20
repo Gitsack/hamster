@@ -68,11 +68,18 @@ async fn poll_and_change_tracked_downloads() {
     .await
     .unwrap();
     let client = Uuid::new_v4();
-    sqlx::query("INSERT INTO download_clients(id,name,type,settings,created_at) VALUES($1,'example','sabnzbd',$2,now())")
-        .bind(client).bind(json!({"host":"127.0.0.1","port":port,"apiKey":"secret","remotePath":"/incoming","localPath":"/local"})).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO download_clients(id,name,type,created_at) VALUES($1,'example','sabnzbd',now())")
+        .bind(client).execute(&pool).await.unwrap();
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO downloads(id,title,external_id,download_client_id,created_at) VALUES($1,'Film','SABnzbd_nzo_1',$2,now()),(gen_random_uuid(),'Done','finished',$2,now()),(gen_random_uuid(),'Mistake','failed',$2,now())")
         .bind(id).bind(client).execute(&pool).await.unwrap();
+    assert!(monitor::refresh(&pool).await.is_err());
+    assert_eq!(
+        counts(State(pool.clone())).await.unwrap().0["unreachable"],
+        json!([{"name":"example","type":"sabnzbd"}])
+    );
+    sqlx::query("UPDATE download_clients SET settings=$1 WHERE id=$2")
+        .bind(json!({"host":"127.0.0.1","port":port,"apiKey":"secret","remotePath":"/incoming","localPath":"/local"})).bind(client).execute(&pool).await.unwrap();
     monitor::refresh(&pool).await.unwrap();
     let rows = queue(State(pool.clone())).await.unwrap().0;
     assert_eq!(rows.as_array().unwrap().len(), 1);
@@ -95,6 +102,19 @@ async fn poll_and_change_tracked_downloads() {
     .unwrap()
     .0;
     assert_eq!(importing["data"][0]["outputPath"], "/local/film.mkv");
+    assert_eq!(stats["unreachable"], json!([]));
+    let search = history(
+        State(pool.clone()),
+        Query(Filter {
+            q: Some(" miST ".into()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(search["meta"]["total"], 1);
+    assert_eq!(search["data"][0]["sourceTitle"], "Mistake");
     let history = history(
         State(pool.clone()),
         Query(Filter {

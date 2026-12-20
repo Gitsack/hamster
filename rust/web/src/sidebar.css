@@ -291,9 +291,6 @@
 .library-add:hover {
   background: color-mix(in srgb, var(--primary) 88%, var(--ink));
 }
-.tracks-heading {
-  margin-bottom: 16px;
-}
 .ws-body[data-settings='true'],
 .settings-overview,
 .library-search {

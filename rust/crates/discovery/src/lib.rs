@@ -3,7 +3,7 @@ mod collection;
 pub use collection::DeckRequest;
 mod enrich;
 mod providers;
-pub use providers::{recommend, recording_search, tmdb_key, video_lookup};
+pub use providers::{Explore, recommend, recording_search, tmdb_key, video_genres, video_lookup};
 mod store;
 
 use axum::{

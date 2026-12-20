@@ -55,7 +55,15 @@ const GRAPH: &str = r#"query GetPopularTitles($country:Country!, $language:Langu
 }"#;
 
 async fn fetch(region: &str, title: &str, kind: &str) -> Option<Value> {
-    let mut slot = SLOT.try_lock().ok()?;
+    let payload = json!({"query":GRAPH,"variables":{"language":"en","country":region,"filter":{"searchQuery":title,
+        "objectTypes":[if kind=="movie"{"MOVIE"}else{"SHOW"}]}}});
+    graph(payload).await
+}
+
+pub(super) async fn graph(payload: Value) -> Option<Value> {
+    let mut slot = tokio::time::timeout(Duration::from_secs(2), SLOT.lock())
+        .await
+        .ok()?;
     if let Some(at) = *slot {
         tokio::time::sleep_until(at).await
     }
@@ -65,9 +73,7 @@ async fn fetch(region: &str, title: &str, kind: &str) -> Option<Value> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
-    let payload = json!({"query":GRAPH,"variables":{"language":"en","country":region,"filter":{"searchQuery":title,
-        "objectTypes":[if kind=="movie"{"MOVIE"}else{"SHOW"}]}}});
-    let mut response = client
+    let response = client
         .post("https://apis.justwatch.com/graphql")
         .json(&payload)
         .send()
@@ -75,6 +81,10 @@ async fn fetch(region: &str, title: &str, kind: &str) -> Option<Value> {
         .ok()?
         .error_for_status()
         .ok()?;
+    read_json(response).await
+}
+
+pub(super) async fn read_json(mut response: reqwest::Response) -> Option<Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if bytes.len() + chunk.len() > 2_097_152 {

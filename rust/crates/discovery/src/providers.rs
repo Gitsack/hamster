@@ -437,14 +437,7 @@ pub async fn recommend(
                         text(&row["backdrop_path"])
                             .map(|path| format!("https://image.tmdb.org/t/p/w780{path}"))
                     );
-                    pick["genres"] = json!(
-                        row["genre_ids"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(genre)
-                            .collect::<Vec<_>>()
-                    );
+                    pick["genres"] = json!(video_genres(row));
                     Some(pick)
                 })
                 .collect());
@@ -479,6 +472,15 @@ pub async fn recommend(
         .into_iter()
         .filter_map(|d| card(kind, d, reason))
         .collect())
+}
+
+pub fn video_genres(row: &Value) -> Vec<&'static str> {
+    row["genre_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(genre)
+        .collect()
 }
 
 // TMDB movie and TV genre IDs, matching the labels used by 1.x feedback.
@@ -530,6 +532,92 @@ fn card(kind: &str, d: Metadata, reason: &str) -> Option<Value> {
     Some(card)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Explore {
+    category: Option<String>,
+    page: Option<u16>,
+    genre_id: Option<u32>,
+    sort_by: Option<String>,
+}
+
+impl Explore {
+    pub fn personal(&self) -> bool {
+        self.category.as_deref() == Some("recommendations")
+    }
+
+    fn path(&self, kind: &str, seed: Option<u32>) -> Result<Option<String>, Error> {
+        let category = self.category.as_deref().unwrap_or("popular");
+        let page = self.page.unwrap_or(1);
+        let invalid = || bad("Invalid discovery category, page or filter.");
+        if !matches!(kind, "movie" | "tv")
+            || !(1..=500).contains(&page)
+            || (category != "genre" && (self.genre_id.is_some() || self.sort_by.is_some()))
+        {
+            return Err(invalid());
+        }
+        let path = match (kind, category) {
+            (_, "popular" | "top_rated") | ("movie", "now_playing") | ("tv", "on_the_air") => {
+                format!("{kind}/{category}?page={page}")
+            }
+            (_, "trending") => format!("trending/{kind}/week?page={page}"),
+            (_, "recommendations") => {
+                let Some(id) = seed.filter(|id| *id != 0) else {
+                    return Ok(None);
+                };
+                format!("{kind}/{id}/recommendations?page={page}")
+            }
+            (_, "genre") => {
+                let id = self.genre_id.ok_or_else(invalid)?;
+                let sort = self.sort_by.as_deref().unwrap_or("popularity.desc");
+                let known = matches!(id, 16 | 35 | 80 | 99 | 18 | 10751 | 9648 | 37)
+                    || match kind {
+                        "movie" => matches!(
+                            id,
+                            28 | 12 | 14 | 36 | 27 | 10402 | 10749 | 878 | 10770 | 53 | 10752
+                        ),
+                        _ => matches!(id, 10759 | 10762..=10768),
+                    };
+                if !known
+                    || !matches!(
+                        (kind, sort),
+                        (_, "popularity.desc" | "vote_average.desc")
+                            | ("movie", "primary_release_date.desc" | "revenue.desc")
+                            | ("tv", "first_air_date.desc")
+                    )
+                {
+                    return Err(invalid());
+                }
+                format!("discover/{kind}?with_genres={id}&sort_by={sort}&page={page}")
+            }
+            _ => return Err(invalid()),
+        };
+        Ok(Some(path))
+    }
+
+    /// Validate before touching TMDB. Missing configuration and upstream
+    /// failures leave the client free to show local suggestions instead.
+    pub async fn fetch(
+        &self,
+        pool: &PgPool,
+        kind: &str,
+        seed: Option<u32>,
+    ) -> Result<Option<Value>, Error> {
+        let Some(path) = self.path(kind, seed)? else {
+            return Ok(None);
+        };
+        // A browse page starts several lanes together. Briefly queue them
+        // instead of dropping the fifth request whenever all slots are busy.
+        let Ok(Ok(_slot)) = timeout(Duration::from_secs(3), SLOTS.acquire()).await else {
+            return Ok(None);
+        };
+        let Ok(http) = client() else {
+            return Ok(None);
+        };
+        Ok(tmdb(pool, &http, &path, None).await.ok())
+    }
+}
+
 /// Bounded TMDB lookups used by recommendation and streaming availability views.
 /// Keep route construction here so callers cannot supply arbitrary URLs.
 pub async fn video_lookup(
@@ -558,6 +646,66 @@ pub async fn video_lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explore_routes_are_bounded_and_media_specific() {
+        let path = |kind, params: Value, seed| {
+            serde_json::from_value::<Explore>(params)
+                .unwrap()
+                .path(kind, seed)
+        };
+        for (kind, params, expected) in [
+            ("movie", json!({}), "movie/popular?page=1"),
+            (
+                "movie",
+                json!({"category":"trending","page":500}),
+                "trending/movie/week?page=500",
+            ),
+            (
+                "tv",
+                json!({"category":"on_the_air"}),
+                "tv/on_the_air?page=1",
+            ),
+            (
+                "tv",
+                json!({"category":"recommendations"}),
+                "tv/123/recommendations?page=1",
+            ),
+            (
+                "movie",
+                json!({"category":"genre","genreId":28,"sortBy":"revenue.desc"}),
+                "discover/movie?with_genres=28&sort_by=revenue.desc&page=1",
+            ),
+            (
+                "tv",
+                json!({"category":"genre","genreId":10765,"sortBy":"first_air_date.desc"}),
+                "discover/tv?with_genres=10765&sort_by=first_air_date.desc&page=1",
+            ),
+        ] {
+            assert_eq!(
+                path(kind, params, Some(123)).unwrap().as_deref(),
+                Some(expected)
+            );
+        }
+        assert!(
+            path("movie", json!({"category":"recommendations"}), None)
+                .unwrap()
+                .is_none()
+        );
+        for params in [
+            json!({"category":"now_playing"}),
+            json!({"category":"../movie"}),
+            json!({"category":"genre"}),
+            json!({"category":"genre","genreId":28}),
+            json!({"category":"genre","genreId":16,"sortBy":"revenue.desc"}),
+            json!({"category":"genre","genreId":16,"sortBy":"popularity.desc&x=1"}),
+            json!({"page":0}),
+            json!({"page":501}),
+            json!({"genreId":16}),
+        ] {
+            assert!(path("tv", params, None).is_err());
+        }
+        assert!(serde_json::from_value::<Explore>(json!({"extra":"foo"})).is_err());
+    }
     #[test]
     fn prefer_complete_official_track_lists() {
         let data = json!({"releases":[

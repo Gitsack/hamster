@@ -1,11 +1,17 @@
 WITH filtered AS (
-    SELECT * FROM history
+    SELECT h.* FROM history h
     WHERE (cardinality($1::text[]) = 0 OR event_type = ANY($1))
     AND ($2::uuid IS NULL OR movie_id=$2)
     AND ($3::uuid IS NULL OR tv_show_id=$3)
     AND ($4::uuid IS NULL OR episode_id=$4)
     AND ($5::uuid IS NULL OR album_id=$5)
     AND ($6::uuid IS NULL OR book_id=$6)
+    AND ($9::text = '' OR strpos(lower(h.source_title),lower($9)) > 0
+        OR EXISTS(SELECT 1 FROM movies m WHERE m.id=h.movie_id AND strpos(lower(m.title),lower($9))>0)
+        OR EXISTS(SELECT 1 FROM episodes e WHERE e.id=h.episode_id AND strpos(lower(e.title),lower($9))>0)
+        OR EXISTS(SELECT 1 FROM tv_shows s WHERE s.id=coalesce(h.tv_show_id,(SELECT e.tv_show_id FROM episodes e WHERE e.id=h.episode_id)) AND strpos(lower(s.title),lower($9))>0)
+        OR EXISTS(SELECT 1 FROM albums a WHERE a.id=h.album_id AND strpos(lower(a.title),lower($9))>0)
+        OR EXISTS(SELECT 1 FROM books b WHERE b.id=h.book_id AND strpos(lower(b.title),lower($9))>0))
 ), page AS (
     SELECT * FROM filtered ORDER BY created_at DESC, id LIMIT $7 OFFSET $8
 )

@@ -27,7 +27,6 @@ const TvActions = lazy(() => import('./TvActions'))
 const PlaybackSettings = lazy(() => import('./PlaybackSettings'))
 const Naming = lazy(() => import('./Naming'))
 const RenameItem = lazy(() => import('./Naming').then((m) => ({ default: m.RenameItem })))
-const Tracks = lazy(() => import('./Tracks'))
 const MediaFiles = lazy(() => import('./MediaFiles'))
 const Connections = lazy(() => import('./Connections'))
 const Enrich = lazy(() => import('./Enrich'))
@@ -45,8 +44,8 @@ const Prowlarr = lazy(() => import('./Prowlarr'))
 const Account = lazy(() => import('./Account'))
 const Discover = lazy(() => import('./Discover'))
 const LibrarySearch = lazy(() => import('./LibrarySearch'))
-const ActivityNavigation = lazy(() =>
-  import('./Activity').then((m) => ({ default: m.ActivityNavigation }))
+const ImportNavigation = lazy(() =>
+  import('./Activity').then((m) => ({ default: m.ImportNavigation }))
 )
 const Activity = lazy(() => import('./Activity'))
 const Admin = lazy(() => import('./Admin'))
@@ -72,12 +71,9 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
         {user.isAdmin && <SettingsTabs page={page} />}
         <Suspense fallback={<p role="status">Loading…</p>}>
           {user.isAdmin && (page === 'Imports' || page === 'Review') && (
-            <ActivityNavigation user={user} tab="Imports" />
+            <ImportNavigation user={user} request={request} />
           )}
           {page === 'Missing' && <Missing context={context} open={open} />}
-          {page === 'Tracks' && (
-            <Tracks request={request} writable={writable} user={user} open={open} />
-          )}
           {page === 'Overview' && <Home context={context} />}
           {page === 'Watchlist' && (
             <Watchlist request={request} writable={writable} user={user} open={open} />

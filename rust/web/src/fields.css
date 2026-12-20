@@ -1,0 +1,197 @@
+/* Shared field surfaces. Individual forms own their layout and icon spacing. */
+:root {
+  --field-edge: color-mix(in srgb, var(--ink) 8%, var(--line));
+  --field-surface: light-dark(#fff, #1a1a1f);
+  --field-ring: color-mix(in srgb, var(--accent) 19%, transparent);
+}
+
+input {
+  accent-color: var(--accent);
+}
+
+:is(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']), textarea, select) {
+  color: var(--ink);
+  caret-color: var(--accent);
+  background-color: var(--field-surface);
+  border: 1px solid var(--field-edge);
+  border-radius: 9px;
+  box-shadow: 0 1px 2px #0000000a;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+:is(input, textarea)::placeholder {
+  color: color-mix(in srgb, var(--dim) 91%, var(--field-surface));
+  opacity: 1;
+}
+:is(
+    input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']),
+    textarea,
+    select
+  ):hover:enabled {
+  border-color: color-mix(in srgb, var(--ink) 32%, var(--line));
+}
+select:enabled:hover {
+  background-color: color-mix(in srgb, var(--field-surface) 94%, var(--ink));
+}
+:is(
+    input:not([type='checkbox'], [type='radio'], [type='range'], [type='file']),
+    textarea,
+    select
+  ):is(:focus, :focus-visible):enabled {
+  outline: 2px solid transparent;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--field-ring);
+}
+:is(input, textarea, select):is(:user-invalid, [aria-invalid='true']):enabled {
+  border-color: var(--red);
+  --field-ring: color-mix(in srgb, var(--red) 18%, transparent);
+}
+:is(input, textarea, select):disabled {
+  cursor: not-allowed;
+  color: var(--dim);
+  background-color: var(--tray);
+  border-color: var(--line);
+  opacity: 0.75;
+}
+:is(.search, .select, .activity-query):focus-within > svg {
+  color: var(--accent);
+}
+input[type='file'] {
+  height: auto;
+  border: 1px dashed var(--field-edge);
+  border-radius: 9px;
+  padding: 5px;
+  color: var(--dim);
+  font-size: 13px;
+}
+input::file-selector-button {
+  border: none;
+  border-radius: 6px;
+  padding: 7px 11px;
+  margin-right: 10px;
+  background: var(--tray);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+input::file-selector-button:hover {
+  color: var(--accent);
+}
+
+/* Keep native keyboard, form submission, labels and type-ahead. */
+select option,
+select optgroup {
+  font: 480 14px/1.4 var(--sans);
+  color: var(--ink);
+  background-color: var(--panel);
+}
+select option:checked {
+  color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 13%, var(--panel));
+  font-weight: 620;
+}
+select option:disabled {
+  color: var(--dim);
+}
+
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  select,
+  .select select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+  select {
+    align-items: center;
+    gap: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    padding-inline-end: 11px;
+  }
+  select::picker-icon {
+    content: '';
+    color: var(--dim);
+    flex: none;
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    clip-path: polygon(15% 34%, 24% 25%, 50% 51%, 76% 25%, 85% 34%, 50% 69%);
+    transition: transform 0.15s;
+  }
+  select:open::picker-icon {
+    transform: rotate(180deg);
+    color: var(--accent);
+  }
+  .select select::picker-icon {
+    display: none;
+  }
+  .select:has(select:open) svg:last-child {
+    transform: rotate(180deg);
+  }
+  select::picker(select) {
+    margin-block: 5px;
+    padding: 5px;
+    border-radius: 12px;
+    border: 1px solid var(--field-edge);
+    background-color: light-dark(white, #202025);
+    color: var(--ink);
+    box-shadow:
+      0 12px 36px light-dark(#18152c21, #0006),
+      0 2px 6px #0001;
+    min-inline-size: min(max(anchor-size(width), 11rem), calc(100vw - 24px));
+    max-inline-size: min(max(anchor-size(width), 26rem), calc(100vw - 24px));
+    max-block-size: min(24rem, 55dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--field-edge) transparent;
+  }
+  select option {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 36px;
+    border-radius: 7px;
+    padding: 8px 11px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    background: transparent;
+    cursor: pointer;
+  }
+  select option::checkmark {
+    order: 1;
+    margin-inline-start: auto;
+    content: '';
+    width: 13px;
+    height: 8px;
+    flex: none;
+    transform: translateY(-2px) rotate(-45deg);
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+  }
+  select option:enabled:is(:hover, :focus-visible) {
+    background-color: color-mix(in srgb, var(--accent) 19%, var(--panel));
+    color: var(--ink);
+  }
+  select option:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  select option:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+  select optgroup {
+    background-color: transparent;
+    padding: 4px;
+    color: var(--dim);
+    font-weight: 600;
+  }
+  @media (pointer: coarse) {
+    select option {
+      min-height: 44px;
+    }
+  }
+}

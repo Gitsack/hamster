@@ -60,6 +60,7 @@ struct Filter {
     limit: Option<i32>,
     status: Option<String>,
     severity: Option<String>,
+    q: Option<String>,
     event_type: Option<String>,
     days: Option<i32>,
     movie_id: Option<Uuid>,
@@ -90,6 +91,8 @@ const COUNTS: &str = concat!(
     include_str!("classified.sql"),
     "
 SELECT json_build_object(
+ 'unreachable',(SELECT coalesce(json_agg(json_build_object('name',name,'type',type) ORDER BY priority,name),'[]'::json)
+    FROM download_clients WHERE enabled AND id=ANY($1::uuid[])),
  'active',count(*) FILTER(WHERE status IN ('queued','downloading','paused')),
  'failed',count(*) FILTER(WHERE severity='error' AND NOT archived),
  'archived',count(*) FILTER(WHERE archived),
@@ -140,6 +143,7 @@ async fn queue_history(State(pool): State<PgPool>, Query(f): Query<Filter>) -> R
 }
 async fn counts(State(pool): State<PgPool>) -> Reply {
     sqlx::query_scalar(COUNTS)
+        .bind(monitor::unreachable().await)
         .fetch_one(&pool)
         .await
         .map(Json)
@@ -174,6 +178,7 @@ async fn history(State(pool): State<PgPool>, Query(f): Query<Filter>) -> Reply {
         .bind(f.book_id)
         .bind(f.limit())
         .bind(f.offset())
+        .bind(f.q.as_deref().map(str::trim).unwrap_or(""))
         .fetch_one(&pool)
         .await
         .map_err(database)?;

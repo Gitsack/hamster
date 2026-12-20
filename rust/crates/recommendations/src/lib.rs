@@ -1,4 +1,5 @@
 //! Account-scoped feedback and previously generated recommendation pools.
+mod external;
 mod justwatch;
 mod refresh;
 mod streaming;

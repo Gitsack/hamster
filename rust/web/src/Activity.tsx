@@ -1,7 +1,26 @@
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RefreshCw,
+  History,
+  ListVideo,
+  FolderInput,
+  Archive,
+  ArchiveRestore,
+  CircleCheck,
+  CircleAlert,
+  Clock3,
+  Trash2,
+  Search,
+  ArrowDownToLine,
+  FilePen,
+  PackageCheck,
+  WifiOff,
+  ArrowRight,
+  ChevronRight,
+  SlidersHorizontal,
+  Server,
+  type LucideIcon,
   Pause,
   Play,
   X,
@@ -14,7 +33,8 @@ import {
   Tv,
 } from 'lucide-react'
 import type { Api } from './api'
-import type { User } from './types'
+import { ReleaseDialog } from './ReleaseDialog'
+import type { User, Target } from './types'
 import './activity.css'
 
 type Props = { user: User; request: Api; writable: boolean }
@@ -26,6 +46,7 @@ type Counts = {
   importing: number
   stuckImporting: number
   unmatchedPending: number
+  unreachable?: { name: string; type: string }[]
 }
 type Entry = {
   id: string
@@ -58,6 +79,7 @@ type Entry = {
     episodeNumber?: number
     episodeTitle?: string
   }
+  startedAt?: string
   createdAt?: string
   completedAt?: string
   updatedAt?: string
@@ -83,7 +105,20 @@ function queueHref(view: (typeof queueViews)[number]) {
   return view === 'Queue' ? activityPath : activityPath + '/' + view.toLowerCase()
 }
 
-export function ActivityNavigation({
+function useActivityCounts(request: Api, user: User) {
+  return useQuery({
+    queryKey: ['activityCounts', user.id],
+    queryFn: ({ signal }) => request<Counts>('activity/counts', undefined, signal),
+    refetchInterval: 15000,
+  })
+}
+
+export function ImportNavigation({ request, user }: Pick<Props, 'request' | 'user'>) {
+  const counts = useActivityCounts(request, user)
+  return <ActivityNavigation tab="Imports" user={user} counts={counts.data} />
+}
+
+function ActivityNavigation({
   user,
   tab,
   counts,
@@ -93,22 +128,26 @@ export function ActivityNavigation({
   counts?: Counts
 }) {
   const review = location.hash.startsWith('#/tools/review')
-  const alert = counts && counts.failed + counts.stuckImporting
-  const queue = counts && counts.active + counts.importing + counts.failed
+  const outages = counts?.unreachable?.length ?? 0
+  const alert = counts && counts.failed + counts.stuckImporting + outages
+  const queue = counts && counts.active + counts.importing + counts.failed + outages
   return (
     <>
       <nav className="section-tabs activity-nav" aria-label="Activity">
         <a href={activityPath} aria-current={tab === 'Queue' ? 'page' : undefined}>
+          <ListVideo />
           Queue
           {!!queue && <span data-alert={!!alert}>{queue}</span>}
         </a>
         {user.isAdmin && (
           <a href="#/tools/imports" aria-current={tab === 'Imports' ? 'page' : undefined}>
+            <FolderInput />
             Imports
             {!!counts?.unmatchedPending && <span>{counts.unmatchedPending}</span>}
           </a>
         )}
         <a href={historyPath} aria-current={tab === 'History' ? 'page' : undefined}>
+          <History />
           History
         </a>
       </nav>
@@ -139,14 +178,31 @@ function mediaTarget(media: Entry['media']) {
       href: '#/tvshows/' + media.tvShowId,
       title: [media.tvShowTitle, code, media.episodeTitle].filter(Boolean).join(' · '),
       icon: Tv,
+      target: { section: 'tvshows', id: media.tvShowId } as Target,
+      query: media.tvShowTitle,
     }
   }
   if (media?.movieId)
-    return { href: '#/movies/' + media.movieId, title: media.movieTitle, icon: Film }
+    return {
+      href: '#/movies/' + media.movieId,
+      title: media.movieTitle,
+      icon: Film,
+      target: { section: 'movies', id: media.movieId } as Target,
+    }
   if (media?.bookId)
-    return { href: '#/books/' + media.bookId, title: media.bookTitle, icon: BookOpen }
+    return {
+      href: '#/books/' + media.bookId,
+      title: media.bookTitle,
+      icon: BookOpen,
+      target: { section: 'books', id: media.bookId } as Target,
+    }
   if (media?.albumId)
-    return { href: '#/albums/' + media.albumId, title: media.albumTitle, icon: Disc3 }
+    return {
+      href: '#/albums/' + media.albumId,
+      title: media.albumTitle,
+      icon: Disc3,
+      target: { section: 'albums', id: media.albumId } as Target,
+    }
 }
 
 function ActivityArt({ row }: { row: Entry }) {
@@ -179,12 +235,6 @@ function eta(s?: number) {
   return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'
 }
 
-const eventLabels: Record<string, string> = {
-  download_completed: 'Downloaded',
-  download_failed: 'Download failed',
-  import_completed: 'Imported',
-  import_failed: 'Import failed',
-}
 function historyDetail(row: Entry) {
   const data = row.data
   if (row.eventType === 'grabbed' && typeof data?.indexer === 'string') return data.indexer
@@ -193,7 +243,7 @@ function historyDetail(row: Entry) {
 }
 
 function size(value?: string) {
-  if (value == null) return ''
+  if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return ''
   const n = Number(value)
   if (n < 1024) return n + ' B'
   if (n < 1024 ** 2) return Math.round(n / 1024) + ' KB'
@@ -204,65 +254,290 @@ function path(tab: Tab, page: number, severity: string) {
   const base = tab === 'History' ? 'history?' : 'queue/history?status=' + tab.toLowerCase() + '&'
   return base + 'limit=40&page=' + page + (tab === 'Failed' ? '&severity=' + severity : '')
 }
-function date(value?: string) {
-  return value
-    ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-    : ''
+const states: Record<string, [string, LucideIcon, string]> = {
+  grabbed: ['Grabbed', ArrowDownToLine, 'accent'],
+  queued: ['Queued', Clock3, 'dim'],
+  downloading: ['Downloading', Download, 'accent'],
+  paused: ['Paused', Pause, 'amber'],
+  importing: ['Importing', FolderInput, 'accent'],
+  completed: ['Completed', CircleCheck, 'green'],
+  download_completed: ['Downloaded', CircleCheck, 'green'],
+  import_completed: ['Imported', PackageCheck, 'green'],
+  failed: ['Failed', CircleAlert, 'red'],
+  download_failed: ['Download failed', CircleAlert, 'red'],
+  import_failed: ['Import failed', CircleAlert, 'red'],
+  deleted: ['Deleted', Trash2, 'dim'],
+  renamed: ['Renamed', FilePen, 'dim'],
+  stuck: ['Import stalled', Clock3, 'amber'],
+  info: ['In library', CircleCheck, 'dim'],
+  warning: ['Skipped', ArrowRight, 'amber'],
 }
+function timeLabel(value: string) {
+  const d = new Date(value)
+  const minutes = Math.floor((Date.now() - d.valueOf()) / 60000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return minutes + 'm ago'
+  if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago'
+  return d.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+  })
+}
+function dayLabel(value?: string) {
+  if (!value) return 'Earlier'
+  const day = new Date(value),
+    now = new Date()
+  if (day.toDateString() === now.toDateString()) return 'Today'
+  now.setDate(now.getDate() - 1)
+  if (day.toDateString() === now.toDateString()) return 'Yesterday'
+  return day.toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  })
+}
+function EntryRow({
+  row,
+  manage,
+  busy,
+  archived,
+  change,
+  archive,
+  search,
+}: {
+  row: Entry
+  manage: boolean
+  busy: boolean
+  archived: boolean
+  change: (endpoint: string, method?: string) => Promise<void>
+  archive: (ids: string[]) => void
+  search: (item: { target?: Target; title: string }) => void
+}) {
+  const media = mediaTarget(row.media)
+  const source = row.title || row.sourceTitle
+  const title = media?.title || source || 'Library event'
+  const status = row.eventType || row.status || ''
+  const paused = status === 'paused'
+  const active = paused || status === 'downloading' || status === 'queued'
+  const canChange = active && manage && row.clientType && commands.includes(row.clientType)
+  const failed = status === 'failed' || status.endsWith('_failed')
+  const key = row.stuck
+    ? 'stuck'
+    : status === 'failed' && (row.severity === 'info' || row.severity === 'warning')
+      ? row.severity
+      : status
+  const [label, Icon, tone] = states[key] ?? [status.replaceAll('_', ' '), Clock3, 'dim']
+  const error =
+    row.errorMessage ||
+    (failed && typeof row.data?.error === 'string' ? row.data.error : null) ||
+    (row.stuck
+      ? 'No progress for over ten minutes.'
+      : failed
+        ? 'No failure reason was recorded.'
+        : null)
+  const date = active
+    ? row.startedAt || row.createdAt
+    : row.completedAt || row.updatedAt || row.createdAt
+  const pct = Math.min(100, Math.max(0, Number(row.progress) || 0))
+  const left = !paused && eta(row.eta)
+  const detail = historyDetail(row)
+  const inspect = source && source !== title
+  const stamp = date && (
+    <time dateTime={date} title={new Date(date).toLocaleString()}>
+      {row.eventType
+        ? new Date(date).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+        : (active ? (row.startedAt ? 'Started ' : 'Queued ') : '') + timeLabel(date)}
+    </time>
+  )
+  return (
+    <article className="activity-transfer" data-tone={tone}>
+      <ActivityArt row={row} />
+      <div className="activity-main">
+        <strong>{media?.title ? <a href={media.href}>{title}</a> : title}</strong>
+        <div className="activity-meta">
+          {stamp}
+          {row.downloadClient && (
+            <span>
+              <Server />
+              {row.downloadClient}
+            </span>
+          )}
+          {row.quality && <b>{row.quality}</b>}
+          {detail && <span>{detail}</span>}
+          {row.size != null && <span>{size(row.size)}</span>}
+          {inspect && (
+            <details>
+              <summary title={source}>
+                <ChevronRight />
+                Source
+              </summary>
+              <p>{source}</p>
+            </details>
+          )}
+        </div>
+        {active && (
+          <div className="activity-meter">
+            <progress value={pct} max={100} aria-label={'Download progress for ' + title} />
+            <b>{Math.round(pct)}%</b>
+            {row.remaining != null && <span>{size(row.remaining)} left</span>}
+            {left && (
+              <span>
+                <Clock3 />
+                {left}
+              </span>
+            )}
+          </div>
+        )}
+        {error &&
+          (error.length > 130 ? (
+            <details className="activity-error">
+              <summary>{error.slice(0, 120)}…</summary>
+              <p>{error}</p>
+            </details>
+          ) : (
+            <p className="activity-error">{error}</p>
+          ))}
+      </div>
+      <span className="activity-state">
+        <Icon />
+        {label}
+      </span>
+      <div className="activity-actions">
+        {canChange && (
+          <>
+            <button
+              className="icon"
+              disabled={busy}
+              title={paused ? 'Resume' : 'Pause'}
+              aria-label={(paused ? 'Resume ' : 'Pause ') + title}
+              onClick={() => change('queue/' + row.id + (paused ? '/resume' : '/pause'))}
+            >
+              {paused ? <Play /> : <Pause />}
+            </button>
+            {row.clientType !== 'nzbget' && (
+              <button
+                className="icon"
+                disabled={busy}
+                title="Cancel download"
+                aria-label={'Cancel ' + title}
+                onClick={() => {
+                  if (confirm('Cancel “' + title + '” and keep its files?'))
+                    void change('queue/' + row.id, 'DELETE')
+                }}
+              >
+                <X />
+              </button>
+            )}
+          </>
+        )}
+        {manage && failed && !archived && (media?.title || source) && (
+          <button
+            className="icon"
+            title="Search again"
+            aria-label={'Search again for ' + title}
+            onClick={() => search({ title: media?.query || title, target: media?.target })}
+          >
+            <Search />
+          </button>
+        )}
+        {manage && status === 'failed' && (
+          <button
+            className="icon"
+            title={archived ? 'Restore' : 'Archive'}
+            aria-label={(archived ? 'Restore ' : 'Archive ') + title}
+            disabled={busy}
+            onClick={() => archive([row.id])}
+          >
+            {archived ? <ArchiveRestore /> : <Archive />}
+          </button>
+        )}
+        {manage && row.stuck && (
+          <a href="#/tools/imports" title="Open import tools" aria-label="Open import tools">
+            <FolderInput />
+          </a>
+        )}
+      </div>
+    </article>
+  )
+}
+
 export default function Activity({ request, writable, user }: Props) {
   const [route, params] = location.hash.split('?')
   const tab = tabs.find((tab) => route.endsWith('/' + tab.toLowerCase())) ?? 'Queue'
+  const history = tab === 'History',
+    overview = tab === 'Queue'
   const query = new URLSearchParams(params)
   const filter = eventFilters.find((f) => f.id === query.get('event')) ?? eventFilters[0]
   const severity =
     ['all', 'attention', 'routine', 'archived'].find((s) => s === query.get('severity')) ?? 'all'
+  const archived = severity === 'archived' && tab === 'Failed'
+  const term = history ? query.get('q')?.trim() || '' : ''
   const page = Math.max(1, Math.min(100000, Number.parseInt(query.get('page') ?? '', 10) || 1))
-  const setPage = (next: number) => {
-    query.set('page', String(next))
-    location.hash = route + '?' + query.toString()
+  function update(key: string, value: string) {
+    const next = new URLSearchParams(query)
+    if (key !== 'page') next.delete('page')
+    if (value) next.set(key, value)
+    else next.delete(key)
+    location.hash = route + (next.size ? '?' + next : '')
   }
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
-  useEffect(() => setNotice(''), [route])
+  const [search, setSearch] = useState<{ target?: Target; title: string }>()
+  useEffect(() => {
+    setNotice('')
+    setSearch(undefined)
+  }, [route])
+  const cache = useQueryClient()
   const manage = writable && user.isAdmin
-  const counts = useQuery({
-    queryKey: ['activityCounts', user.id],
-    queryFn: ({ signal }) => request<Counts>('activity/counts', undefined, signal),
-    refetchInterval: 15000,
-  })
+  const counts = useActivityCounts(request, user)
+  const stats = counts.data
   const summary = useQuery({
-    enabled: tab === 'History',
+    enabled: history,
     queryKey: ['activity-summary', user.id],
     queryFn: ({ signal }) =>
       request<{ summary: Record<string, number> }>('history/summary?days=7', undefined, signal),
   })
-  const failures =
-    (summary.data?.summary.download_failed ?? 0) + (summary.data?.summary.import_failed ?? 0)
+  const totals = summary.data?.summary
+  const failures = (totals?.download_failed ?? 0) + (totals?.import_failed ?? 0)
   const url =
     path(tab, page, severity) +
-    (tab === 'History' && filter.events ? '&eventType=' + filter.events : '')
+    (history && filter.events ? '&eventType=' + filter.events : '') +
+    (term ? '&q=' + encodeURIComponent(term) : '')
   const rows = useQuery({
     queryKey: ['activity', user.id, url],
     queryFn: async ({ signal }): Promise<Page> => {
       const data = await request<Entry[] | Page>(url, undefined, signal)
       return Array.isArray(data) ? { data } : data
     },
-    refetchInterval: tab === 'Queue' || tab === 'Importing' ? 10000 : false,
+    refetchInterval: overview || tab === 'Importing' ? 10000 : false,
+  })
+  const attention = useQuery({
+    queryKey: ['activity', user.id, 'attention'],
+    enabled: overview && !!stats?.failed,
+    queryFn: ({ signal }) =>
+      request<Page>('queue/history?status=failed&severity=attention&limit=3', undefined, signal),
+    refetchInterval: 15000,
+  })
+  const importing = useQuery({
+    queryKey: ['activity', user.id, 'moving'],
+    enabled: overview && !!stats?.importing,
+    queryFn: ({ signal }) =>
+      request<Page>('queue/history?status=importing&limit=200', undefined, signal),
+    refetchInterval: 10000,
+  })
+  const idle = overview && rows.data?.data.length === 0 && !stats?.importing
+  const recent = useQuery({
+    queryKey: ['activity', user.id, 'recent'],
+    enabled: idle,
+    queryFn: ({ signal }) =>
+      request<Page>('queue/history?status=completed&limit=3', undefined, signal),
   })
   const meta = rows.data?.meta
   useEffect(() => {
-    if (meta && meta.lastPage < page) setPage(Math.max(meta.lastPage, 1))
+    if (meta && meta.lastPage < page) update('page', String(Math.max(meta.lastPage, 1)))
   }, [meta, page])
-  const stats = counts.data
-  const badges = stats
-    ? {
-        Queue: stats.active,
-        Importing: stats.importing,
-        Failed: stats.failed + stats.failedRoutine,
-        Completed: undefined,
-        History: undefined,
-      }
-    : null
   async function change(endpoint?: string, method = 'POST', body?: object) {
     setBusy(true)
     setNotice('')
@@ -271,24 +546,156 @@ export default function Activity({ request, writable, user }: Props) {
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not update the queue.')
     } finally {
-      await Promise.all([rows.refetch(), counts.refetch(), tab === 'History' && summary.refetch()])
+      await Promise.all(
+        ['activity', 'activityCounts', 'activity-summary'].map((key) =>
+          cache.invalidateQueries({ queryKey: [key, user.id] })
+        )
+      )
       setBusy(false)
     }
   }
+  function archive(ids: string[]) {
+    if (
+      ids.length > 1 &&
+      !confirm(
+        (archived ? 'Restore ' : 'Archive ') +
+          ids.length +
+          ' failures on this page? No files will change.'
+      )
+    )
+      return
+    void change(
+      'queue/clear-failed?severity=' + (archived ? 'all' : overview ? 'attention' : severity),
+      'POST',
+      { ids, restore: archived }
+    )
+  }
+  const render = (row: Entry) => (
+    <EntryRow
+      key={row.id}
+      {...{ row, manage, busy, archived, change, archive }}
+      search={setSearch}
+    />
+  )
+  const entries = rows.data?.data ?? []
+  const imports = overview && stats?.importing ? (importing.data?.data ?? []) : []
+  const stalled = imports.filter((i) => i.stuck)
+  const moving = imports.filter((i) => !i.stuck)
+  const issues =
+    (stats?.failed ?? 0) + (stats?.stuckImporting ?? 0) + (stats?.unreachable?.length ?? 0)
+  const groups = new Map<string, Entry[]>()
+  if (history)
+    for (const entry of entries) {
+      const day = dayLabel(entry.createdAt)
+      if (!groups.has(day)) groups.set(day, [])
+      groups.get(day)!.push(entry)
+    }
+  const queueIcons = {
+    Queue: Download,
+    Importing: FolderInput,
+    Failed: CircleAlert,
+    Completed: CircleCheck,
+  }
+  const queueBadges = {
+    Queue: stats?.active,
+    Importing: stats?.importing,
+    Failed: stats ? stats.failed + stats.failedRoutine : undefined,
+    Completed: undefined,
+  }
+  const error =
+    notice ||
+    rows.error?.message ||
+    counts.error?.message ||
+    (overview &&
+      ((!!stats?.failed && attention.error?.message) ||
+        (!!stats?.importing && importing.error?.message)))
+  const summaryItems = [
+    ['grabbed', 'Grabbed', totals?.grabbed ?? 0, ArrowDownToLine],
+    ['downloaded', 'Downloaded', totals?.download_completed ?? 0, Download],
+    ['imported', 'Imported', totals?.import_completed ?? 0, PackageCheck],
+    ['failures', 'Failed', failures, CircleAlert],
+  ] as const
   return (
     <section className="activity-panel">
-      <ActivityNavigation
-        tab={tab === 'History' ? 'History' : 'Queue'}
-        user={user}
-        counts={stats}
-      />
       <div className="activity-controls">
-        {tab === 'History' ? (
-          <div className="activity-filter">
+        <ActivityNavigation tab={history ? 'History' : 'Queue'} user={user} counts={stats} />
+        <div className="activity-sync">
+          {!history && rows.dataUpdatedAt > 0 && (
+            <small>
+              Updated{' '}
+              {new Date(rows.dataUpdatedAt).toLocaleTimeString(undefined, {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              })}
+            </small>
+          )}
+          <button
+            disabled={busy}
+            onClick={() => change(manage && !history ? 'queue/refresh' : undefined)}
+          >
+            <RefreshCw className={busy ? 'activity-spin' : ''} />
+            {manage && !history ? 'Sync clients' : 'Refresh'}
+          </button>
+        </div>
+      </div>
+      {history ? (
+        <>
+          <section className="activity-rollup">
+            <h2>Last 7 days</h2>
+            {summary.error ? (
+              <p role="alert">Couldn’t load the seven-day summary.</p>
+            ) : (
+              <div>
+                {summaryItems.map(([id, label, count, Icon]) => (
+                  <a
+                    key={id}
+                    href={historyPath + '?event=' + id}
+                    data-event={id}
+                    title={'View all ' + label.toLowerCase() + ' events'}
+                  >
+                    <Icon />
+                    <strong>{totals ? count.toLocaleString() : '—'}</strong>
+                    <span>{label}</span>
+                  </a>
+                ))}
+              </div>
+            )}
+          </section>
+          <div className="activity-controls">
+            <form
+              className="activity-query"
+              role="search"
+              key={term}
+              onSubmit={(e) => {
+                e.preventDefault()
+                update('q', String(new FormData(e.currentTarget).get('query') ?? '').trim())
+              }}
+            >
+              <Search />
+              <input
+                name="query"
+                placeholder="Search history"
+                aria-label="Search history"
+                defaultValue={term}
+                maxLength={120}
+              />
+              {term && (
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="Clear search"
+                  onClick={() => update('q', '')}
+                >
+                  <X />
+                </button>
+              )}
+              <button type="submit">Search</button>
+            </form>
             <select
               aria-label="Filter events"
               value={filter.id}
-              onChange={(e) => (location.hash = historyPath + '?event=' + e.target.value)}
+              onChange={(e) => update('event', e.target.value)}
             >
               {eventFilters.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -296,207 +703,205 @@ export default function Activity({ request, writable, user }: Props) {
                 </option>
               ))}
             </select>
-            {summary.data && (
-              <span>
-                Last 7 days · <b>{summary.data.summary.grabbed ?? 0}</b> grabbed ·{' '}
-                <b>{summary.data.summary.import_completed ?? 0}</b> imported ·{' '}
-                <a href={historyPath + '?event=failures'} data-alert={!!failures}>
-                  {failures} failed
-                </a>
-              </span>
-            )}
           </div>
-        ) : (
-          <nav className="subtabs activity-switch" aria-label="Queue view">
-            {queueViews.map((view) => (
+        </>
+      ) : (
+        <nav className="subtabs activity-switch" aria-label="Queue view">
+          {queueViews.map((view) => {
+            const Icon = queueIcons[view]
+            return (
               <a key={view} href={queueHref(view)} aria-current={tab === view ? 'page' : undefined}>
-                {view === 'Queue' ? 'Active' : view}
-                {!!badges?.[view] && (
-                  <span data-alert={view === 'Failed' && !!stats?.failed}>{badges[view]}</span>
+                <Icon />
+                {view === 'Queue' ? 'Overview' : view}
+                {!!queueBadges[view] && (
+                  <span data-alert={view === 'Failed' && !!stats?.failed}>{queueBadges[view]}</span>
                 )}
               </a>
-            ))}
-          </nav>
-        )}
-        <button
-          disabled={busy}
-          onClick={() => change(manage && tab !== 'History' ? 'queue/refresh' : undefined)}
-        >
-          <RefreshCw />
-          {manage && tab !== 'History' ? 'Sync clients' : 'Refresh'}
-        </button>
-      </div>
-      {user.isAdmin && !!stats?.unmatchedPending && tab === 'Queue' && (
-        <a className="activity-warning" href="#/tools/review">
-          <FolderSearch />
-          {stats.unmatchedPending} unmatched {stats.unmatchedPending === 1 ? 'file' : 'files'} to
-          review
-        </a>
+            )
+          })}
+        </nav>
       )}
-      {stats && stats.stuckImporting > 0 && (tab === 'Queue' || tab === 'Importing') && (
-        <p className="activity-warning">
-          {stats.stuckImporting} {stats.stuckImporting === 1 ? 'import has' : 'imports have'} had no
-          updates for ten minutes.
+      {error && (
+        <p role="alert">
+          {error}
+          <button onClick={() => change()}>Retry</button>
         </p>
       )}
-      {tab === 'Queue' && user.isAdmin && (
-        <Maintenance
-          request={request}
-          writable={writable}
-          reload={() => change()}
-          disabled={busy}
-        />
+      {overview && (
+        <>
+          {stats && issues > 0 && (
+            <section className="activity-group">
+              <div className="activity-heading">
+                <h2>
+                  <CircleAlert />
+                  Needs attention <span>{issues}</span>
+                </h2>
+                {stats.failed > 0 && (
+                  <a href={queueHref('Failed') + '?severity=attention'}>
+                    All errors <ArrowRight />
+                  </a>
+                )}
+              </div>
+              <div className="activity-list">
+                {stats.unreachable?.map((c) => (
+                  <div key={c.name} className="activity-note" data-tone="red">
+                    <WifiOff />
+                    <div>
+                      <strong>{c.name} unreachable</strong>
+                      <p>{c.type}</p>
+                    </div>
+                    {user.isAdmin && <a href="#/tools/download-clients">Settings</a>}
+                  </div>
+                ))}
+                {!!stats.failed && attention.data?.data.map(render)}
+                {stalled.slice(0, 3).map(render)}
+                {stats.stuckImporting > 3 || stats.stuckImporting > stalled.length ? (
+                  <a className="activity-note" href={queueHref('Importing')}>
+                    {stats.stuckImporting} stalled imports <ArrowRight />
+                  </a>
+                ) : null}
+                {attention.isFetching && !attention.data && <p role="status">Checking errors…</p>}
+              </div>
+            </section>
+          )}
+          {user.isAdmin && !!stats?.unmatchedPending && (
+            <a className="activity-note" href="#/tools/review">
+              <FolderSearch />
+              {stats.unmatchedPending} unmatched {stats.unmatchedPending === 1 ? 'file' : 'files'}{' '}
+              to review <ArrowRight />
+            </a>
+          )}
+          <div className="activity-heading">
+            <h2>Transfers {rows.data && <span>{entries.length + moving.length}</span>}</h2>
+            {!!stats?.importing && (
+              <a href={queueHref('Importing')}>
+                {stats.importing} importing <ArrowRight />
+              </a>
+            )}
+          </div>
+        </>
       )}
       {tab === 'Failed' && (
         <div className="activity-controls">
-          <label>
-            Failure type{' '}
-            <select
-              value={severity}
-              onChange={(e) => (location.hash = route + '?severity=' + e.target.value)}
-            >
-              <option value="all">All failures</option>
-              <option value="attention">Needs attention</option>
-              <option value="routine">Routine</option>
-              <option value="archived">Archived ({stats?.archived ?? 0})</option>
-            </select>
-          </label>
-          {manage && !!rows.data?.data.length && (
-            <button
-              disabled={busy}
-              onClick={() => {
-                const ids = rows.data.data.map((r) => r.id)
-                const restore = severity === 'archived'
-                if (
-                  confirm(
-                    (restore ? 'Restore ' : 'Archive ') +
-                      ids.length +
-                      ' failures on this page? No files will change.'
-                  )
-                ) {
-                  void change(
-                    'queue/clear-failed?severity=' + (restore ? 'all' : severity),
-                    'POST',
-                    { ids, restore }
-                  )
-                }
-              }}
-            >
-              {severity === 'archived' ? 'Restore page' : 'Archive page'}
+          <select
+            aria-label="Failure type"
+            value={severity}
+            onChange={(e) => update('severity', e.target.value)}
+          >
+            <option value="all">All failures</option>
+            <option value="attention">Needs attention ({stats?.failed ?? 0})</option>
+            <option value="routine">Routine ({stats?.failedRoutine ?? 0})</option>
+            <option value="archived">Archived ({stats?.archived ?? 0})</option>
+          </select>
+          {manage && entries.length > 0 && (
+            <button disabled={busy} onClick={() => archive(entries.map((r) => r.id))}>
+              {archived ? <ArchiveRestore /> : <Archive />}
+              {archived ? 'Restore page' : 'Archive page'}
             </button>
           )}
         </div>
       )}
-      {tab === 'History' && summary.error && (
-        <p role="alert">Couldn’t load the seven-day summary.</p>
+      {rows.isPending && (
+        <div className="activity-skeleton" role="status" aria-label="Loading activity">
+          <i />
+          <i />
+          <i />
+        </div>
       )}
-      {(notice || rows.error || counts.error) && (
-        <p role="alert">{notice || rows.error?.message || counts.error?.message}</p>
-      )}
-      {rows.isPending && <p role="status">Loading activity…</p>}
-      {rows.data && !rows.data.data.length && (
+      {rows.data && !entries.length && (!overview || (!moving.length && !importing.isLoading)) && (
         <div className="activity-clear">
           <Inbox />
-          {tab === 'Queue'
-            ? 'No active downloads'
-            : tab === 'History'
-              ? filter.id === 'all'
-                ? 'No events yet'
-                : 'No matching events'
-              : 'No ' + tab.toLowerCase() + ' downloads'}
+          <strong>
+            {overview
+              ? 'No active downloads'
+              : history
+                ? filter.id === 'all' && !term
+                  ? 'No events yet'
+                  : 'No matching events'
+                : tab === 'Importing'
+                  ? 'No imports running'
+                  : 'No ' + tab.toLowerCase() + ' downloads'}
+          </strong>
+          {history && (filter.id !== 'all' || term) ? (
+            <a href={historyPath}>Clear filters</a>
+          ) : overview ? (
+            <p>New downloads appear here as soon as they reach a client.</p>
+          ) : null}
         </div>
       )}
-      {rows.data?.data.map((row) => {
-        const active = tab === 'Queue'
-        const paused = row.status === 'paused'
-        const canChange = active && manage && row.clientType && commands.includes(row.clientType)
-        const target = mediaTarget(row.media)
-        const source = row.title || row.sourceTitle
-        const title = target?.title || source || 'Library event'
-        const status = row.eventType || row.status || ''
-        const label = row.stuck
-          ? 'Needs attention'
-          : (eventLabels[status] ?? status.replaceAll('_', ' '))
-        const pct = Math.min(100, Math.max(0, Number(row.progress) || 0))
-        const alert = row.severity === 'error' || row.stuck || status.endsWith('_failed')
-        const failure =
-          row.errorMessage || (alert && typeof row.data?.error === 'string' ? row.data.error : null)
-        const metadata = [
-          row.downloadClient,
-          row.quality,
-          historyDetail(row),
-          size(row.size),
-          active && row.remaining != null ? size(row.remaining) + ' left' : null,
-          active && !paused && eta(row.eta),
-          !active && date(row.completedAt || row.updatedAt || row.createdAt),
-        ]
-          .filter(Boolean)
-          .join(' · ')
-        return (
-          <article className="activity-row activity-transfer" key={row.id}>
-            <ActivityArt row={row} />
-            <div className="activity-main">
-              <strong>{target?.title ? <a href={target.href}>{title}</a> : title}</strong>
-              {metadata && <small>{metadata}</small>}
-              {active && <progress value={pct} max={100} aria-label={title} />}
-              {failure && <p className="activity-error">{failure}</p>}
-              {source && source !== title && (
-                <details>
-                  <summary>Source</summary>
-                  <p>{source}</p>
-                </details>
-              )}
-            </div>
-            <span
-              className="activity-state"
-              data-alert={alert}
-              data-finished={status === 'completed' || status.endsWith('_completed')}
-            >
-              {label}
-              {active && ' · ' + Math.round(pct) + '%'}
-            </span>
-            {canChange && (
-              <div className="activity-actions">
-                <button
-                  className="icon"
-                  disabled={busy}
-                  title={paused ? 'Resume' : 'Pause'}
-                  aria-label={(paused ? 'Resume ' : 'Pause ') + title}
-                  onClick={() => change('queue/' + row.id + (paused ? '/resume' : '/pause'))}
-                >
-                  {paused ? <Play /> : <Pause />}
-                </button>
-                {row.clientType !== 'nzbget' && (
-                  <button
-                    className="icon"
-                    disabled={busy}
-                    title="Cancel download"
-                    aria-label={'Cancel ' + title}
-                    onClick={() => {
-                      if (window.confirm('Cancel “' + title + '” and keep its files?'))
-                        void change('queue/' + row.id, 'DELETE')
-                    }}
-                  >
-                    <X />
-                  </button>
-                )}
+      {history
+        ? [...groups].map(([day, items]) => (
+            <section className="activity-group" key={day}>
+              <div className="activity-heading">
+                <h2>{day}</h2>
               </div>
-            )}
-          </article>
-        )
-      })}
-      {meta && meta.lastPage > 1 && (
+              <div className="activity-list">{items.map(render)}</div>
+            </section>
+          ))
+        : !!(entries.length || moving.length) && (
+            <div className="activity-list">
+              {entries.map(render)}
+              {moving.slice(0, 4).map(render)}
+            </div>
+          )}
+      {overview && !!stats?.failedRoutine && (
+        <a className="activity-note" href={queueHref('Failed') + '?severity=routine'}>
+          <Archive />
+          <div>
+            {stats.failedRoutine} routine {stats.failedRoutine === 1 ? 'failure' : 'failures'}
+            <p>Skipped or already in the library</p>
+          </div>
+          <ArrowRight />
+        </a>
+      )}
+      {idle && !!recent.data?.data.length && (
+        <section className="activity-group">
+          <div className="activity-heading">
+            <h2>Recently completed</h2>
+            <a href={queueHref('Completed')}>
+              View all <ArrowRight />
+            </a>
+          </div>
+          <div className="activity-list">{recent.data.data.map(render)}</div>
+        </section>
+      )}
+      {overview && user.isAdmin && (
+        <Maintenance
+          request={request}
+          writable={writable}
+          disabled={busy}
+          reload={() => change()}
+        />
+      )}
+      {meta && meta.total > 0 && (
         <div className="activity-pages">
-          <button disabled={page <= 1} onClick={() => setPage(page - 1)}>
-            Previous
-          </button>
+          {meta.lastPage > 1 && (
+            <button disabled={page <= 1} onClick={() => update('page', String(page - 1))}>
+              Previous
+            </button>
+          )}
           <span>
-            {page} / {meta.lastPage} · {meta.total.toLocaleString()} total
+            {meta.lastPage > 1 && page + ' / ' + meta.lastPage + ' · '}
+            {meta.total.toLocaleString()} total
           </span>
-          <button disabled={page >= meta.lastPage} onClick={() => setPage(page + 1)}>
-            Next
-          </button>
+          {meta.lastPage > 1 && (
+            <button
+              disabled={page >= meta.lastPage}
+              onClick={() => update('page', String(page + 1))}
+            >
+              Next
+            </button>
+          )}
         </div>
+      )}
+      {search && (
+        <ReleaseDialog
+          initialQuery={search.title}
+          target={search.target}
+          request={request}
+          writable={writable}
+          close={() => setSearch(undefined)}
+        />
       )}
     </section>
   )
@@ -592,18 +997,24 @@ function Maintenance({
   }
   return (
     <details className="activity-manage" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>Requests and queue checks</summary>
+      <summary>
+        <SlidersHorizontal /> Requests and queue checks <ChevronRight />
+      </summary>
       {data && (
-        <p>
-          Monitor {data.monitor.paused ? 'paused' : data.monitor.enabled ? 'on' : 'off'}
-          {' · '}
-          {data.counts.enabledClients} {data.counts.enabledClients === 1 ? 'client' : 'clients'}{' '}
-          enabled
-          {' · '}
-          {data.counts.untracked} untracked
-          {' · '}
-          {data.counts.missingOutput} missing output paths
-        </p>
+        <div className="activity-diagnostics">
+          <span>
+            Monitor <b>{data.monitor.paused ? 'Paused' : data.monitor.enabled ? 'On' : 'Off'}</b>
+          </span>
+          <span>
+            Enabled clients <b>{data.counts.enabledClients}</b>
+          </span>
+          <span>
+            Untracked <b>{data.counts.untracked}</b>
+          </span>
+          <span>
+            Missing output paths <b>{data.counts.missingOutput}</b>
+          </span>
+        </div>
       )}
       {status && (
         <div className="activity-maint-row">

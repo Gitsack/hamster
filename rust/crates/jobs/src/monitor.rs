@@ -45,6 +45,12 @@ use uuid::Uuid;
 
 // Serialize polling and user-initiated changes in this worker. Never hold a
 // database connection across a remote call.
+// Only publish client identifiers from a completed poll. Never expose remote responses.
+static UNREACHABLE: Mutex<Vec<Uuid>> = Mutex::const_new(Vec::new());
+pub(super) async fn unreachable() -> Vec<Uuid> {
+    UNREACHABLE.lock().await.clone()
+}
+
 static BUSY: Mutex<()> = Mutex::const_new(());
 fn occupied() -> Error {
     error(
@@ -99,12 +105,17 @@ async fn refresh_clients(pool: &PgPool) -> Result<(), Error> {
             WHERE enabled AND EXISTS(SELECT 1 FROM downloads WHERE download_client_id=c.id AND external_id IS NOT NULL AND status IN ('queued','paused','downloading')) ORDER BY priority")
         .fetch_all(pool).await.map_err(database)?;
     let mut failed = false;
+    let mut outages = Vec::new();
     for (id, kind, settings) in clients {
         if let Err((status, _)) = poll(pool, id, &kind, &settings).await {
             tracing::warn!(%status,%id,"Download client refresh failed");
+            if status == StatusCode::BAD_GATEWAY {
+                outages.push(id);
+            }
             failed = true;
         }
     }
+    *UNREACHABLE.lock().await = outages;
     if failed {
         return Err(inaccessible());
     }

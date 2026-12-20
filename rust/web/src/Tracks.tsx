@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { CatalogCover } from './CatalogCover'
-import { Search, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Heading, LibraryFilter, LibrarySort } from './LibraryControls'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Api } from './api'
 import { asDetail } from './catalog'
 import { MediaActions } from './Player'
@@ -24,16 +25,6 @@ type Song = {
   albumId?: string
   id?: string
 }
-type Recording = {
-  musicbrainzId: string
-  title: string
-  artistName: string
-  albumTitle: string | null
-  duration: number | null
-  albumId?: string
-  fileId?: string
-}
-
 function SongRow({ song, open }: { song: Song } & Pick<Props, 'open'>) {
   const { title, artist, album, albumId, duration, id } = song
   const row: DetailRow = {
@@ -80,18 +71,15 @@ function SongRow({ song, open }: { song: Song } & Pick<Props, 'open'>) {
 const pageSize = 50
 export default function Tracks({ request, user, open, writable }: Props) {
   const order = useSort('music-files', { request, user, writable })
-  const [external, setExternal] = useState(false)
   const [text, setText] = useState('')
-  const [artist, setArtist] = useState('')
   const [{ q, offset }, setPage] = useState({ q: '', offset: 0 })
   useEffect(() => {
-    if (external || q === text.trim()) return
+    if (q === text.trim()) return
     const handle = setTimeout(() => setPage({ q: text.trim(), offset: 0 }), 200)
     return () => clearTimeout(handle)
-  }, [text, q, external])
+  }, [text, q])
   const local = useQuery({
     queryKey: ['library', user.id, 'tracks', q, offset, order.sort],
-    enabled: !external,
     queryFn: ({ signal }) =>
       request<Song[]>(
         'tracks/files?' +
@@ -105,113 +93,54 @@ export default function Tracks({ request, user, open, writable }: Props) {
         signal
       ),
   })
-  const remote = useMutation({
-    mutationFn: (params: URLSearchParams) => request<Recording[]>('tracks/search?' + params),
-    retry: false,
-  })
-  const state = external ? remote : local
   return (
-    <div className="song-search">
-      <div role="group" aria-label="Search source">
-        <button aria-pressed={!external} onClick={() => setExternal(false)}>
-          Library
-        </button>
-        <button aria-pressed={external} onClick={() => setExternal(true)}>
-          MusicBrainz
-        </button>
-      </div>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (external && !remote.isPending && text.trim().length >= 2)
-            remote.mutate(new URLSearchParams({ q: text.trim(), artist: artist.trim() }))
-        }}
-      >
-        <input
-          type="search"
-          aria-label="Find songs"
-          placeholder={external ? 'Song title' : 'Song, artist or album'}
-          maxLength={200}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value)
-            remote.reset()
-          }}
-        />
-        {!external && (
-          <select
-            aria-label="Sort tracks"
-            value={order.sort}
-            onChange={(e) => {
-              order.change(e.target.value)
+    <div className="library-collection">
+      <div className="toolbar">
+        <Heading section="tracks" />
+        <LibraryFilter noun="tracks" query={text} change={setText} />
+        <div className="controls">
+          <LibrarySort
+            noun="tracks"
+            sort={order.sort}
+            sortNames={order.options}
+            change={(value) => {
+              order.change(value)
               setPage({ q, offset: 0 })
             }}
-          >
-            {order.options.map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
-        )}
-        {external && (
-          <>
-            <input
-              aria-label="Artist"
-              placeholder="Artist (optional)"
-              maxLength={200}
-              value={artist}
-              onChange={(e) => {
-                setArtist(e.target.value)
-                remote.reset()
-              }}
-            />
-            <button className="primary" disabled={remote.isPending || text.trim().length < 2}>
-              <Search /> Search
-            </button>
-          </>
-        )}
-      </form>
-      {external && remote.isIdle && (
-        <p>
-          Enter at least two characters to search MusicBrainz. You can play matches in your library.
-        </p>
-      )}
-      {state.isPending && <p role="status">Finding songs…</p>}
-      {order.error && <p role="alert">{order.error}</p>}
-      {state.error && <p role="alert">{state.error.message}</p>}
-      {state.data?.length === 0 && (
-        <p role="status">
-          {!external && !q ? 'No tracks yet. Import music to listen here.' : 'No songs found.'}
-        </p>
-      )}
-      <ul>
-        {external
-          ? remote.data?.map((hit) => (
-              <SongRow
-                key={hit.musicbrainzId}
-                song={{ ...hit, id: hit.fileId, album: hit.albumTitle, artist: hit.artistName }}
-                open={open}
-              />
-            ))
-          : local.data
-              ?.slice(0, pageSize)
-              .map((song) => <SongRow key={song.id} song={song} open={open} />)}
-      </ul>
-      {!external && (offset > 0 || (local.data?.length ?? 0) > pageSize) && (
-        <div>
-          <button disabled={!offset} onClick={() => setPage({ q, offset: offset - pageSize })}>
-            <ChevronLeft />
-            Previous
-          </button>
-          <span>Page {offset / pageSize + 1}</span>
-          <button
-            disabled={(local.data?.length ?? 0) <= pageSize}
-            onClick={() => setPage({ q, offset: offset + pageSize })}
-          >
-            Next
-            <ChevronRight />
-          </button>
+          />
         </div>
-      )}
+      </div>
+      <div className="song-search">
+        {local.isPending && <p role="status">Finding tracks…</p>}
+        {order.error && <p role="alert">{order.error}</p>}
+        {local.error && <p role="alert">{local.error.message}</p>}
+        {local.data?.length === 0 && (
+          <p role="status">
+            {!q ? 'No tracks yet. Import music to listen here.' : 'No matching tracks.'}
+          </p>
+        )}
+        <ul>
+          {local.data?.slice(0, pageSize).map((song) => (
+            <SongRow key={song.id} song={song} open={open} />
+          ))}
+        </ul>
+        {(offset > 0 || (local.data?.length ?? 0) > pageSize) && (
+          <div>
+            <button disabled={!offset} onClick={() => setPage({ q, offset: offset - pageSize })}>
+              <ChevronLeft />
+              Previous
+            </button>
+            <span>Page {offset / pageSize + 1}</span>
+            <button
+              disabled={(local.data?.length ?? 0) <= pageSize}
+              onClick={() => setPage({ q, offset: offset + pageSize })}
+            >
+              Next
+              <ChevronRight />
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   )
 }

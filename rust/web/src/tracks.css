@@ -4,22 +4,14 @@
   gap: 14px;
 }
 .song-search > div,
-.song-search form,
 .song-search li {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
-.song-search button[aria-pressed='true'] {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--tray);
-}
-.song-search input {
-  flex: 1 1 155px;
-}
 .song-search ul {
+  margin: 18px 0 0;
   padding: 0;
   list-style: none;
 }

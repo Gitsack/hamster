@@ -1,5 +1,5 @@
 use super::*;
-use hamster_discovery::video_lookup;
+use hamster_discovery::{Explore, video_genres, video_lookup};
 use std::collections::HashMap;
 
 pub(super) fn router() -> Router<PgPool> {
@@ -10,6 +10,7 @@ pub(super) fn router() -> Router<PgPool> {
     for (prefix, kind, category) in [("movies", "movie", "movies"), ("tvshows", "tv", "tv")] {
         routes = routes.merge(
             Router::new()
+                .route(&format!("/{prefix}/discover"), get(discover))
                 .route(&format!("/{prefix}/similar"), get(similar))
                 .route(&format!("/{prefix}/{{id}}/similar"), get(similar))
                 .route(&format!("/recommendations/{category}"), get(lanes))
@@ -139,16 +140,67 @@ async fn similar(
     Ok(Json(json!({"results":rows,"tmdbId":id})))
 }
 
+async fn recent_seed(pool: &PgPool, user: Uuid, kind: &str) -> Result<Option<u32>, Error> {
+    let id = sqlx::query_scalar::<_, String>(
+        "SELECT external_id FROM recommendation_feedback WHERE user_id=$1 AND media_type=$2
+         AND action IN ('interested','requested') AND external_id ~ '^[1-9][0-9]{0,8}$'
+         ORDER BY created_at DESC, id LIMIT 1",
+    )
+    .bind(user)
+    .bind(kind)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    Ok(id.and_then(|v| v.parse().ok()))
+}
+
+async fn discover(
+    Extension(user): Extension<User>,
+    Extension(kind): Extension<&'static str>,
+    State(pool): State<PgPool>,
+    Query(query): Query<Explore>,
+) -> Reply {
+    let seed = if query.personal() {
+        recent_seed(&pool, user.id, kind).await?
+    } else {
+        None
+    };
+    let unavailable = || Json(json!({"results":[],"page":1,"totalPages":0,"unavailable":true}));
+    let Some(data) = query.fetch(&pool, kind, seed).await? else {
+        return Ok(unavailable());
+    };
+    let (Some(page @ 1..=500), Some(total)) = (data["page"].as_u64(), data["total_pages"].as_u64())
+    else {
+        return Ok(unavailable());
+    };
+    if !data["results"].is_array() {
+        return Ok(unavailable());
+    }
+    let reason = if query.personal() {
+        "Based on your recent picks"
+    } else {
+        "Explore on TMDB"
+    };
+    let results = enrich(&pool, user.id, kind, data, reason, false).await?;
+    Ok(Json(
+        json!({"results":results,"page":page,"totalPages":total.min(500)}),
+    ))
+}
+
 async fn lanes(
     Extension(user): Extension<User>,
     Extension(kind): Extension<&'static str>,
     State(pool): State<PgPool>,
     Query(query): Query<Search>,
 ) -> Reply {
-    if query.source.is_some_and(|s| s != "tmdb") {
-        return Ok(Json(json!({"lanes":[]})));
+    match query.source.as_deref() {
+        Some(source @ ("simkl" | "justwatch")) => {
+            return super::external::lanes(&pool, user.id, kind, source).await;
+        }
+        None | Some("tmdb") => (),
+        _ => return Ok(Json(json!({"lanes":[]}))),
     }
-    let seed=sqlx::query_scalar::<_,String>("SELECT external_id FROM recommendation_feedback WHERE user_id=$1 AND media_type=$2 AND action IN ('interested','requested') AND external_id ~ '^[1-9][0-9]{0,8}$' ORDER BY created_at DESC LIMIT 1").bind(user.id).bind(kind).fetch_optional(&pool).await.map_err(db)?.and_then(|v|v.parse().ok());
+    let seed = recent_seed(&pool, user.id, kind).await?;
     let mut lanes = Vec::new();
     let mut feeds = vec![("popular", 0, "Popular now"), ("top_rated", 0, "Top rated")];
     if let Some(id) = seed {
@@ -214,7 +266,7 @@ pub(super) async fn enrich(
             .and_then(|s| s.get(..4))
             .and_then(|s| s.parse::<i32>().ok());
         results.push(json!({"tmdbId":if string_ids{json!(external)}else{json!(id)},"title":title,"year":year,
-            "posterUrl":image(&row["poster_path"],"w342"),"rating":row["vote_average"],"genres":[],"overview":row["overview"],"reason":reason,
+            "posterUrl":image(&row["poster_path"],"w342"),"rating":row["vote_average"],"genres":video_genres(row),"overview":row["overview"],"reason":reason,
             "inLibrary":library_id.is_some(),"libraryId":library_id,"requested":requested,"hasFile":has_file,"saved":action.as_deref()==Some("interested")}));
     }
     Ok(results)
@@ -223,6 +275,38 @@ pub(super) async fn enrich(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn discover_precedes_dynamic_detail_routes() {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        let app = Router::new()
+            .route("/movies/{id}", get(|| async { StatusCode::NO_CONTENT }))
+            .route("/tvshows/{id}", get(|| async { StatusCode::NO_CONTENT }))
+            .merge(router())
+            .layer(Extension(User {
+                id: Uuid::nil(),
+                email: String::new(),
+                full_name: None,
+                is_admin: false,
+            }))
+            .with_state(pool);
+        for prefix in ["movies", "tvshows"] {
+            for (suffix, status) in [
+                ("discover?page=501", StatusCode::UNPROCESSABLE_ENTITY),
+                ("discover?anything=x", StatusCode::BAD_REQUEST),
+                (
+                    "00000000-0000-0000-0000-000000000000",
+                    StatusCode::NO_CONTENT,
+                ),
+            ] {
+                let request = Request::get(format!("/{prefix}/{suffix}"))
+                    .body(Body::empty())
+                    .unwrap();
+                assert_eq!(app.clone().oneshot(request).await.unwrap().status(), status);
+            }
+        }
+    }
     #[test]
     fn show_details_include_art_and_episode_metadata() {
         let show = details(json!({

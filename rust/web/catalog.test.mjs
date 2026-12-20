@@ -80,6 +80,10 @@ test('artist discography keeps release IDs and availability separate from artist
 
 test('legacy dashboard, media and library bookmarks open the corresponding view', () => {
   const id = '00000000-0000-0000-0000-000000000001'
+  assert.equal(
+    legacyRoute('/discover/tv/genre', '?genreId=80&sortBy=vote_average.desc'),
+    'tools/discover/tvshows?genreId=80&sortBy=vote_average.desc&lane=genre'
+  )
   assert.equal(legacyRoute('/dashboard', ''), 'tools/overview')
   assert.equal(legacyRoute('/settings/download-clients', ''), 'tools/download-clients')
   assert.equal(legacyRoute('/settings/profile', ''), 'tools/account')

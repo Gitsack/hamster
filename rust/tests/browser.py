@@ -9,6 +9,8 @@ def check_width(page):
     assert widths and all(a >= b for a,b in widths), widths
 
 def check_discovery(page):
+    from urllib.parse import parse_qs, urlsplit
+
     requests=[]
     def record(req):
         if any(path in req.url for path in ('/qualityprofiles','/rootfolders','/indexers/search','/queue/grab')):
@@ -24,7 +26,43 @@ def check_discovery(page):
     page.route('**/api/v1/watch-providers/batch',lambda r:r.fulfill(json={'providers':{}}))
     page.route('**/api/v1/discovery/search?*',lambda r:r.fulfill(json=[
         dict(title='Long Way Home',year=2024,providerId='154',overview='A trip across the ocean.')]))
+    titles={}
+    def discover(route):
+        url=urlsplit(route.request.url)
+        params=parse_qs(url.query)
+        category=params['category'][0]
+        number=int(params['page'][0])
+        media='Show' if '/tvshows/' in url.path else 'Movie'
+        if category=='genre':
+            category=f"{params['genreId'][0]} {params['sortBy'][0]}"
+        title=f'{media} {category} {number}'
+        tmdb_id=titles.setdefault(title,500+len(titles))
+        route.fulfill(json=dict(page=number,totalPages=2 if category=='popular' else 1,
+                                results=[dict(tmdbId=tmdb_id,title=title,year=2025)]))
+    page.route('**/api/v1/movies/discover?*',discover)
+    page.route('**/api/v1/tvshows/discover?*',discover)
+    page.route('**/api/v1/recommendations/*',lambda r:r.fulfill(json={'lanes':[]}))
     page.goto('http://127.0.0.1:43337/search')
+    for category in ('popular','now_playing','trending','top_rated','recommendations'):
+        page.get_by_role('button',name=f'Movie {category} 1').wait_for()
+    page.get_by_role('link',name='See all popular movies').click()
+    grid=page.locator('.explore-grid')
+    grid.get_by_role('button',name='Movie popular 1').wait_for()
+    more=page.get_by_role('button',name='Show more',exact=True)
+    more.click()
+    grid.get_by_role('button',name='Movie popular 2').wait_for()
+    assert grid.get_by_role('button',name='Movie popular 1').is_visible()
+    assert not more.count()
+    page.get_by_role('link',name='Back to Explore').click()
+    page.get_by_role('link',name='Comedy',exact=True).click()
+    grid.get_by_role('button',name='Movie 35 popularity.desc 1').wait_for()
+    page.get_by_label('Sort suggestions').select_option(label='Top rated')
+    grid.get_by_role('button',name='Movie 35 vote_average.desc 1').wait_for()
+    sources=page.get_by_role('group',name='Search source')
+    sources.get_by_role('button',name='TV shows').click()
+    page.get_by_role('button',name='Show on_the_air 1').wait_for()
+    sources.get_by_role('button',name='Movies').click()
+    page.get_by_role('button',name='Movie popular 1').wait_for()
     page.get_by_role('button',name='Winter Song',exact=False).click()
     page.locator('dialog h3').get_by_text('Winter Song').wait_for()
     page.keyboard.press('Escape')
@@ -63,8 +101,106 @@ def check_discovery(page):
     page.locator('.discover-result').wait_for()
     page.remove_listener('request',record)
     for pat in ('capabilities','for-you','for-you/extras/movie/*','watch-providers/links?*',
-                'watch-providers/batch','discovery/search?*'):
+                'watch-providers/batch','discovery/search?*','movies/discover?*',
+                'tvshows/discover?*','recommendations/*'):
         page.unroute('**/api/v1/'+pat)
+
+def check_activity(page):
+    from urllib.parse import parse_qs, urlsplit
+
+    original = page.viewport_size
+    title = 'Harbor Lights'
+    source = 'Harbor.Lights.2024.1080p.' + 'LongReleaseName' * 5 + '.mkv'
+    requests = []
+    def mock(route):
+        url = urlsplit(route.request.url)
+        path = url.path.removeprefix('/api/v1/')
+        params = parse_qs(url.query)
+        if path == 'activity/counts':
+            data = dict(active=1, importing=0, failed=0, failedRoutine=0, archived=0,
+                        stuckImporting=0, unmatchedPending=2,
+                        unreachable=[dict(name='Backup client', type='sabnzbd')])
+        elif path == 'queue':
+            data = [dict(id='job', title=source, media=dict(movieId='movie', movieTitle=title),
+                         status='downloading', progress=42, eta=120, clientType='transmission',
+                         downloadClient='Primary client', size='1073741824', remaining='622770258')]
+        elif path == 'history/summary':
+            data = dict(summary=dict(grabbed=11, import_completed=7, download_failed=2, import_failed=1))
+        elif path == 'history':
+            requests.append(params)
+            data = dict(data=[dict(id='entry', eventType='import_completed',
+                                  createdAt='2026-03-15T13:00:00Z', data=dict(filesImported=2),
+                                  sourceTitle=title if params.get('q') == ['harbor lights'] else 'Nightfall')])
+        elif path == 'imports/roots':
+            data = [dict(id='root', name='Films', media='movies')]
+        elif path == 'files/browse-completed':
+            data = dict(entries=[dict(relativePath='done/' + source, kind='movie')],
+                        importing=[], truncated=False, skipped=0)
+        elif path == 'downloadclients':
+            data = [dict(id='client', name='Primary client')]
+        elif path == 'downloadclients/client/browse':
+            folder = params.get('path', [''])[0]
+            data = (dict(path='/downloads/done', parentPath='/downloads',
+                         items=[dict(name=source, path='/downloads/done/' + source,
+                                     isDirectory=False, size=1048576)]) if folder == '/downloads/done'
+                    else dict(path='/downloads', items=[
+                        dict(name='done', path='/downloads/done', isDirectory=True)]))
+        elif path == 'unmatched/stats':
+            data = dict(pending=2, ignored=0, matched=0)
+        elif path == 'unmatched':
+            data = [dict(id='movie', fileName=source, relativePath='done/' + source,
+                         mediaType='movies', rootFolderId='root', size='1048576'),
+                    dict(id='song', fileName='Sunrise.flac', mediaType='music')]
+        else:
+            return route.fallback()
+        route.fulfill(json=data)
+
+    def fits():
+        assert page.locator('.ws-body').evaluate('el=>el.scrollWidth <= el.clientWidth+1'), page.url
+        assert page.evaluate('document.body.scrollWidth <= innerWidth'), page.url
+
+    page.route('**/api/v1/**', mock)
+    try:
+        page.set_viewport_size(dict(width=320, height=800))
+        # A separate document keeps these fixtures out of later React Query caches.
+        page.goto('http://127.0.0.1:43337/?qa=activity#/tools/activity')
+        nav = page.locator('.activity-nav')
+        page.get_by_text('Backup client unreachable', exact=True).wait_for()
+        assert page.get_by_label('Download progress for ' + title).evaluate('el=>el.value') == 42
+        page.locator('.activity-transfer').get_by_text('Source', exact=True).click()
+        page.get_by_text(source, exact=True).wait_for()
+        fits()
+        nav.get_by_role('link', name='History').click()
+        page.locator('[data-event="failures"]').get_by_text('3', exact=True).wait_for()
+        page.locator('.activity-rollup [data-event="imported"]').click()
+        page.get_by_label('Search history').fill('harbor lights')
+        page.get_by_label('Search history').press('Enter')
+        page.get_by_text(title, exact=True).wait_for()
+        page.get_by_text('2 files', exact=True).wait_for()
+        assert requests[-1].get('eventType') == ['import_completed'], requests
+        fits()
+        nav.get_by_role('link', name='Imports').click()
+        page.get_by_label('Registered folder').wait_for()
+        fits()
+        page.get_by_role('button', name='Downloads', exact=True).click()
+        page.get_by_text(source, exact=True).wait_for()
+        fits()
+        page.get_by_role('button', name='Browse client', exact=True).click()
+        page.get_by_label('Download client', exact=True).select_option('client')
+        page.get_by_role('button', name='done', exact=True).click()
+        page.get_by_role('link', name='Download ' + source).wait_for()
+        fits()
+        page.get_by_role('button', name='Up', exact=True).click()
+        page.get_by_role('button', name='done', exact=True).wait_for()
+        page.get_by_role('link', name='Review', exact=True).click()
+        page.get_by_text('Sunrise.flac', exact=True).wait_for()
+        fits()
+        page.get_by_label('Media on this page').select_option('movies')
+        assert not page.get_by_text('Sunrise.flac', exact=True).count()
+        page.get_by_text(source, exact=True).wait_for()
+    finally:
+        page.unroute('**/api/v1/**', mock)
+        page.set_viewport_size(original)
 
 def check_track_playback(page):
     # A local audio fixture keeps the transport running during navigation checks.
@@ -77,11 +213,27 @@ def check_track_playback(page):
     page.route('**/api/v1/playback/stream/fixture*',lambda r:r.fulfill(
         content_type='audio/wav',body=audio.getvalue()))
     page.goto('http://127.0.0.1:43337/#/tools/tracks')
-    page.get_by_label('Find songs').fill('Open Sea')
+    page.locator('.library-collection .toolbar h1').get_by_text('Tracks',exact=True).wait_for()
+    assert page.locator('.heading.subtabs > *').all_text_contents() == ['Albums','Artists','Tracks']
+    assert not page.get_by_text('MusicBrainz',exact=True).count()
+    assert page.locator('.library-collection').evaluate('el=>el.scrollWidth <= el.clientWidth+1')
+    page.locator('.heading').get_by_role('link', name='Albums').click()
+    page.locator('h1').get_by_text('Albums',exact=True).wait_for()
+    page.locator('.heading').get_by_role('link', name='Artists').click()
+    page.locator('h1').get_by_text('Artists',exact=True).wait_for()
+    page.locator('.heading').get_by_role('link', name='Tracks').click()
+    sort = page.get_by_label('Sort tracks')
+    if page.evaluate("CSS.supports('appearance','base-select')"):
+        sort.click()
+        assert sort.evaluate("""el => el.matches(':open') &&
+            getComputedStyle(el).appearance === 'base-select' &&
+            el.options[0].getBoundingClientRect().width > 0""")
+        page.keyboard.press('Escape')
+    page.get_by_label('Search tracks').fill('Open Sea')
     page.get_by_role('button',name='Play Open Sea',exact=True).click()
     page.get_by_role('button',name='Pause',exact=True).wait_for()
     assert page.url.endswith('#/tools/tracks'),page.url
-    assert page.get_by_label('Find songs').input_value() == 'Open Sea'
+    assert page.get_by_label('Search tracks').input_value() == 'Open Sea'
     page.get_by_role('button',name='Close player').click()
     page.unroute('**/api/v1/tracks/files?*')
     page.unroute('**/api/v1/playback/stream/fixture*')
@@ -326,12 +478,13 @@ with sync_playwright() as pw:
     p.locator('.movie').first.wait_for()
     check_streaming(p)
     check_track_playback(p)
+    check_activity(p)
     p.route('**/api/v1/settings/watch-providers?*',lambda route:route.fulfill(json={'providers':[]}))
     for slug in ('overview','watchlist','for-you','calendar','discover','releases','activity',
                  'activity/history','imports','review','tags','lists','settings','media',
                  'download-clients','users','quality','indexers','discovery','formats','naming',
                  'playback','versions','connections','prowlarr','integrations','system','account',
-                 'tracks','missing'):
+                 'missing'):
         p.goto('http://127.0.0.1:43337/#/tools/'+slug)
         p.wait_for_function("document.querySelector('.ws-body') && !document.querySelector('.ws-body').innerText.includes('Loading…')")
         p.wait_for_load_state('networkidle')

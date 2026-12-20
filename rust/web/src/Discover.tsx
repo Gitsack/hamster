@@ -16,7 +16,7 @@ import {
 } from 'lucide-react'
 import type { Api } from './api'
 import { sections, type Section } from './types'
-import { PosterTile } from './PosterTile'
+import Explore from './Explore'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
 import Releases from './Search'
@@ -37,7 +37,7 @@ type VideoInfo = {
   genres?: string[]
   rating?: number
 }
-type Match = VideoInfo & {
+export type Match = VideoInfo & {
   title: string
   year?: number
   creator?: string
@@ -78,10 +78,12 @@ const tabs = [
 
 export default function Discover({ enabled, ...props }: Props) {
   const [route, query] = location.hash.split('?')
-  const initial = route.split('/').at(-1) as Mode
+  const selected = route.split('/').at(-1) as Mode
   const allowed = (kind: Mode) =>
     kind === 'direct' || (enabled ?? sections).includes(kind === 'tracks' ? 'albums' : kind)
-  const [selected, setSelected] = useState(initial)
+  function setSelected(option: Mode) {
+    location.hash = '/tools/discover/' + option
+  }
   const kind =
     Object.hasOwn(media, selected) && allowed(selected)
       ? selected
@@ -333,109 +335,6 @@ function trackLength(seconds: number) {
   return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
 }
 
-type Video = VideoInfo & {
-  title: string
-  tmdbId: number
-  year?: number
-  posterUrl?: string
-  overview?: string
-  libraryId?: string
-}
-type Feed = { lanes: { key: string; label: string; items: Video[] }[] }
-function Browse({
-  userId,
-  request,
-  kind,
-  choose,
-}: {
-  userId: string
-  request: Api
-  kind: 'movies' | 'tvshows'
-  choose: (item: Match) => void
-}) {
-  // Fetch external recommendations only after the viewer asks to browse.
-  const source = kind === 'movies' ? 'movies' : 'tv'
-  const feed = useQuery({
-    queryKey: ['discover-lanes', source],
-    queryFn: ({ signal }) => request<Feed>('recommendations/' + source, undefined, signal),
-    enabled: false,
-  })
-  // Reuse the dashboard's saved pool before contacting an external feed.
-  const picks = useQuery({
-    queryKey: ['recommendations', userId, 'for-you'],
-    enabled: !feed.data,
-    queryFn: ({ signal }) =>
-      request<{ cards: (Video & { mediaType: string; externalId: string })[] }>(
-        'for-you',
-        undefined,
-        signal
-      ),
-  })
-  const waiting =
-    picks.data?.cards
-      ?.filter(
-        (item) =>
-          item.mediaType === (kind === 'movies' ? 'movie' : 'tv') &&
-          /^[1-9]\d*$/.test(item.externalId)
-      )
-      .slice(0, 12)
-      .map((item) => ({ ...item, tmdbId: Number(item.externalId) })) ?? []
-  const lanes = feed.data?.lanes ?? [{ key: 'saved', label: 'For you', items: waiting }]
-  return (
-    <>
-      {lanes
-        .filter((l) => l.items.length)
-        .map((lane) => (
-          <section className="discover-lane" key={lane.key}>
-            <h2>{lane.label}</h2>
-            <div>
-              {lane.items.map((item) => (
-                <PosterTile
-                  key={item.tmdbId}
-                  section={kind}
-                  title={item.title}
-                  id={String(item.tmdbId)}
-                  poster={item.posterUrl}
-                  year={item.year}
-                  request={request}
-                  library={!!item.libraryId}
-                  open={() =>
-                    choose({
-                      title: item.title,
-                      libraryId: item.libraryId,
-                      year: item.year,
-                      image: item.posterUrl,
-                      providerId: String(item.tmdbId),
-                      overview: item.overview,
-                      rating: item.rating,
-                      genres: item.genres,
-                    })
-                  }
-                />
-              ))}
-            </div>
-          </section>
-        ))}
-      {!feed.data && (
-        <div className="discover-browse">
-          <h2>Explore {labels[kind].toLowerCase()}</h2>
-          <p>
-            Browse popular and top-rated picks. TMDB can use a recent save or request to suggest
-            similar titles.
-          </p>
-          <button disabled={feed.isFetching} onClick={() => void feed.refetch()}>
-            {feed.isFetching ? 'Finding suggestions…' : 'Browse suggestions'}
-          </button>
-          {feed.error && <p role="alert">{feed.error.message}</p>}
-        </div>
-      )}
-      {feed.data && !lanes.some((l) => l.items.length) && (
-        <p>No suggestions available. Try searching by title.</p>
-      )}
-    </>
-  )
-}
-
 function Catalog({
   userId,
   request,
@@ -493,19 +392,7 @@ function Catalog({
     if (selected?.providerId) {
       const providerId = selected.providerId
       setAdded((previous) => ({ ...previous, [providerId]: id }))
-      if (video)
-        cache.setQueryData<Feed>(
-          ['discover-lanes', kind === 'movies' ? 'movies' : 'tv'],
-          (old) =>
-            old && {
-              lanes: old.lanes.map((lane) => ({
-                ...lane,
-                items: lane.items.map((item) =>
-                  String(item.tmdbId) === providerId ? { ...item, libraryId: id } : item
-                ),
-              })),
-            }
-        )
+      if (video) void cache.invalidateQueries({ queryKey: ['explore', userId, kind] })
     }
     choose()
     setSuccess({ title, id })
@@ -517,7 +404,7 @@ function Catalog({
         <input
           aria-label="Search catalog"
           type="search"
-          placeholder={'Search ' + labels[kind].toLowerCase() + ' on ' + provider}
+          placeholder={'Search ' + labels[kind].toLowerCase()}
           maxLength={128}
           value={term}
           disabled={busy}
@@ -527,9 +414,20 @@ function Catalog({
             choose()
           }}
         />
-        <button className="primary" disabled={busy || !term.trim()}>
+        <button aria-label="Search" className="primary" disabled={busy || !term.trim()}>
           <Search />
-          {busy ? 'Searching…' : 'Search'}
+          <span>{busy ? 'Searching…' : 'Search'}</span>
+        </button>
+        <button
+          className="manual-add"
+          type="button"
+          aria-label="Add manually"
+          title="Add manually"
+          onClick={() => setManual(true)}
+          disabled={busy || !writable}
+        >
+          <Plus />
+          <span>Add manually</span>
         </button>
       </form>
       <div className="discover-top">
@@ -542,12 +440,10 @@ function Catalog({
                 : 'No matches. Try fewer words.'
             : busy
               ? 'Searching ' + provider + '…'
-              : provider}
+              : video && !term
+                ? ''
+                : provider}
         </p>
-        <button onClick={() => setManual(true)} disabled={busy || !writable}>
-          <Plus />
-          Add manually
-        </button>
       </div>
       {success && (
         <p role="status">
@@ -558,7 +454,7 @@ function Catalog({
         </p>
       )}
       {!hits && !term && video && (
-        <Browse userId={userId} request={request} kind={kind} choose={choose} />
+        <Explore userId={userId} request={request} kind={kind} choose={choose} added={added} />
       )}
       {hits?.map((hit, i) => (
         <button className="discover-result" key={hit.providerId ?? i} onClick={() => choose(hit)}>

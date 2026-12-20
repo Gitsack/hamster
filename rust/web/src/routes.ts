@@ -27,6 +27,15 @@ export function legacyRoute(path: string, search: string) {
   if (tools[path]) return 'tools/' + tools[path]
   const params = new URLSearchParams(search)
   if (path === '/activity/history') return 'tools/activity/history' + search
+  const explore = path.match(/^\/(?:discover|explore)(?:\/(movies|tv)(?:\/([a-z_-]+))?)?$/)
+  if (explore) {
+    if (explore[2]) params.set('lane', explore[2])
+    return (
+      'tools/discover/' +
+      (explore[1] === 'tv' ? 'tvshows' : 'movies') +
+      (params.size ? '?' + params : '')
+    )
+  }
   if (path === '/search') {
     const music: Record<string, string> = {
       artist: 'artists',
