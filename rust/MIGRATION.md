@@ -2,6 +2,19 @@
 
 Use the original Hamster 1.46.0 Compose directory, project name, PostgreSQL 16 volume and .env. Keep a separate backup of your database, configuration and media. Use a recent Docker Compose v2 with support for `!reset` and `--wait`. The scripts assume the repository's service names and paths. Review [behavior differences](COMPATIBILITY.md) and [feature limitations](README.md#scope-and-compatibility) before switching. Test custom integrations on an isolated copy.
 
+## Release channels
+
+The rewrite PR prepares the switch. Release Please should propose 2.0.0 for the breaking change. Review the version before merging the separate release PR. Publication runs after release creation and successful checks.
+
+| Tag | Image |
+| --- | --- |
+| `rust-alpha` | Tested preview from rust-rewrite |
+| `1`, `1.46`, `1.46.0` | Original Bun application |
+| `2`, `2.0`, `2.0.0` | Rust starting with the stable 2.0.0 release |
+| `latest` | Newest stable version, moving to Rust at 2.0.0 |
+
+Pin a known 1.x version before automatic updates if you depend on the original scheduler or integrations. An existing container keeps its current image until it is recreated. The root Dockerfile and plain local Compose build still build the original app. For stable Rust with the repository overrides, set HAMSTER_RUST_IMAGE to the published version tag. For a fresh install follow [Rust initialization](README.md#start-a-new-library-with-docker-compose).
+
 ## Try it first
 
 From the repository root on the Docker host with the original service running, check out the rust-rewrite branch and run

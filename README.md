@@ -1,6 +1,6 @@
 # Hamster
 
-> **Rust alpha** — See [the standalone Rust server and redesigned web app](rust/README.md) for setup and tests. Existing installations can use the [Docker Compose migration guide](rust/MIGRATION.md). The instructions below cover the original application.
+> **Docker upgrade notice** · Stable 2.0.0 switches `ghcr.io/gitsack/hamster:latest` to Rust. To stay on the original app, pin a tested 1.x version such as `ghcr.io/gitsack/hamster:1.46.0` before updating. See the [Compose migration guide](rust/MIGRATION.md), [behavior changes](rust/COMPATIBILITY.md) and [Rust setup](rust/README.md). The instructions below cover the original application.
 
 A self-hosted media management application for organizing and streaming your personal media library.
 

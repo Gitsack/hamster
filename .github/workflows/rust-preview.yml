@@ -5,8 +5,16 @@ on:
   pull_request:
     paths: ['docker-compose*.yml', 'rust/**', 'start/routes.ts', 'database/migrations/**', '.github/workflows/rust-preview.yml']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      publish_latest:
+        type: boolean
+        required: true
 concurrency:
-  group: rust-preview-${{ github.ref }}
+  group: rust-preview-${{ inputs.version || github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -25,6 +33,7 @@ jobs:
           --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - run: bash .github/scripts/test-release-target.sh
       - run: apt-get update && apt-get install -y ffmpeg socat && sh rust/install-postgres-client.sh
       - run: echo "/usr/local/cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
@@ -89,3 +98,18 @@ jobs:
           docker push "$HAMSTER_RUST_IMAGE"
           docker tag "$HAMSTER_RUST_IMAGE" ghcr.io/gitsack/hamster:rust-alpha
           docker push ghcr.io/gitsack/hamster:rust-alpha
+      - name: Publish tested stable Rust release
+        if: inputs.version != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Gitsack/hamster'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          PUBLISH_LATEST: ${{ inputs.publish_latest }}
+        run: |
+          [[ $VERSION =~ ^([2-9]|[1-9][0-9]+)\.[0-9]+\.[0-9]+$ ]]
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tags=("$VERSION" "${VERSION%.*}" "${VERSION%%.*}")
+          if [[ $PUBLISH_LATEST == true ]]; then tags+=(latest); fi
+          for tag in "${tags[@]}"; do
+            docker tag "$HAMSTER_RUST_IMAGE" "ghcr.io/gitsack/hamster:$tag"
+            docker push "ghcr.io/gitsack/hamster:$tag"
+          done
