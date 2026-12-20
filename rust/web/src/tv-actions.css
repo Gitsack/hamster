@@ -108,3 +108,10 @@ dialog.episode-editor {
 .episode-editor li [aria-pressed='true'] {
   color: var(--accent);
 }
+.episode-editor button.episode-remove {
+  width: 32px;
+  flex: none;
+}
+.episode-editor button.episode-remove:hover {
+  color: var(--red);
+}

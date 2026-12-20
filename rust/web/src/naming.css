@@ -1,0 +1,73 @@
+.naming,
+.naming form,
+.naming label,
+.naming output,
+.rename-plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.naming {
+  max-width: 680px;
+  margin-inline: auto;
+}
+.naming label,
+.naming output {
+  gap: 6px;
+}
+.naming input,
+.naming output,
+.naming-vars button {
+  font-family: var(--mono);
+}
+.naming form div,
+.rename-plan div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.naming output,
+.rename-plan {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.naming output small,
+.rename-plan li span {
+  color: var(--dim);
+}
+.naming [role='alert'],
+.item-tools [role='alert'] {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.rename-plan {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.rename-plan ul {
+  padding: 0;
+  max-height: min(34dvh, 350px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.rename-plan li {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 10px;
+  padding-block: 10px;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 600px) {
+  .rename-plan li {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+  .rename-plan li svg {
+    transform: rotate(90deg);
+  }
+}

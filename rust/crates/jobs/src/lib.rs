@@ -1,5 +1,6 @@
 //! Cached activity plus explicitly enabled polling of configured download clients.
 pub mod client;
+mod maintenance;
 mod monitor;
 
 use axum::{
@@ -18,6 +19,9 @@ use uuid::Uuid;
 pub fn router() -> Router<PgPool> {
     Router::new()
         .route("/queue", get(queue))
+        .route("/queue/debug", get(maintenance::debug))
+        .route("/queue/clear-failed", post(maintenance::archive))
+        .route("/queue/deduplicate", post(maintenance::deduplicate))
         .route("/queue/completed", get(completed))
         .route("/queue/failed", get(failed))
         .route("/queue/history", get(queue_history))
@@ -87,8 +91,9 @@ const COUNTS: &str = concat!(
     "
 SELECT json_build_object(
  'active',count(*) FILTER(WHERE status IN ('queued','downloading','paused')),
- 'failed',count(*) FILTER(WHERE severity='error'),
- 'failedRoutine',count(*) FILTER(WHERE severity IN ('info','warning')),
+ 'failed',count(*) FILTER(WHERE severity='error' AND NOT archived),
+ 'archived',count(*) FILTER(WHERE archived),
+ 'failedRoutine',count(*) FILTER(WHERE severity IN ('info','warning') AND NOT archived),
  'importing',count(*) FILTER(WHERE status='importing'),
  'stuckImporting',count(*) FILTER(WHERE stuck),
  'unmatchedPending',(SELECT count(*) FROM unmatched_files WHERE status='pending')
@@ -96,6 +101,7 @@ SELECT json_build_object(
 );
 async fn list(pool: &PgPool, statuses: &[&str], filter: Option<&Filter>) -> Reply {
     let severity = match filter.and_then(|f| f.severity.as_deref()) {
+        Some("archived") => "archived",
         Some("attention") => "attention",
         Some("routine") => "routine",
         _ => "all",

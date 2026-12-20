@@ -1,0 +1,45 @@
+.simkl-connection {
+  max-width: 680px;
+  margin-inline: auto;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.simkl-connection h2 {
+  font-size: 17px;
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+}
+.simkl-connection :is(details, div) > p {
+  margin-top: 8px;
+}
+.simkl-connection p:not([role]) {
+  color: var(--dim);
+}
+.simkl-connection a {
+  color: var(--accent);
+}
+.simkl-connection summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.simkl-connection code {
+  display: block;
+  width: fit-content;
+  padding: 10px 18px;
+  font: 600 24px var(--mono);
+  letter-spacing: 0.12em;
+  background: var(--tray);
+  border-radius: 8px;
+  margin-block: 16px;
+}
+.simkl-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.simkl-actions input {
+  flex: 1;
+}

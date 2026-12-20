@@ -19,6 +19,7 @@ dialog.workspace[open] {
 }
 .ws-head,
 .ws-nav,
+.item-actions,
 .item-tools {
   display: flex;
   align-items: center;
@@ -41,7 +42,8 @@ dialog.workspace[open] {
   flex-shrink: 0;
 }
 .ws-nav button,
-.item-tools button {
+.item-actions > button,
+.item-tools > button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -67,12 +69,85 @@ dialog.workspace[open] {
   flex: 1;
   overscroll-behavior: contain;
 }
+.item-actions,
 .item-tools {
   flex-wrap: wrap;
+  min-width: 0;
 }
-.item-tools button[aria-pressed='true'] {
+.item-actions:empty,
+.item-tools[hidden] {
+  display: none;
+}
+.media-buttons + .item-actions,
+.sheet-body .item-actions + .similar-panel {
+  margin-top: -14px;
+}
+.sheet-body .item-actions + .similar-panel {
+  margin-bottom: 0;
+}
+.item-actions button[aria-pressed='true'],
+.item-manage[aria-expanded='true'] {
   color: var(--accent);
 }
+.item-actions .item-manage {
+  color: var(--dim);
+  margin-left: auto;
+  border-color: transparent;
+}
+.item-actions .item-manage[aria-expanded='true'] {
+  background: var(--tray);
+  color: var(--ink);
+}
+.item-manage[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.item-tools {
+  flex: 1 1 100%;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.item-tools .item-tags {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.item-tools .item-tags select {
+  width: auto;
+}
+.item-tools > p {
+  flex-basis: 100%;
+  font-size: 13px;
+}
+.item-tools .version-disclosure {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.item-tools .version-disclosure summary {
+  padding-block: 5px;
+}
+@media (max-width: 440px) {
+  .item-actions,
+  .item-tools {
+    gap: 6px;
+  }
+  .item-actions > button,
+  .item-tools > button {
+    gap: 5px;
+    padding-inline: 8px;
+  }
+  .item-actions > button:not(.item-manage) svg {
+    display: none;
+  }
+}
+@media (max-width: 365px) {
+  .item-actions > button,
+  .item-tools > button {
+    font-size: 12px;
+    padding-inline: 7px;
+  }
+}
+
 @media (max-width: 600px) {
   dialog.workspace {
     width: 100%;

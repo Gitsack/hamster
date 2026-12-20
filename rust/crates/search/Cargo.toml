@@ -5,6 +5,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
+hamster-formats = { path = "../formats" }
+regex = "1"
 hamster-integrations = { path = "../integrations" }
 axum.workspace = true
 base64 = "0.22"

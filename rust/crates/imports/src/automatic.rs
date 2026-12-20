@@ -91,7 +91,12 @@ async fn ready(conn: &mut PgConnection, id: Uuid) -> Result<Option<Ready>, Error
         .map_err(db)
 }
 
-async fn attempt(pool: &PgPool, downloads: &Path, media: &Path, id: Uuid) -> Result<bool, Error> {
+pub(super) async fn attempt(
+    pool: &PgPool,
+    downloads: &Path,
+    media: &Path,
+    id: Uuid,
+) -> Result<bool, Error> {
     let Ok(_permit) = COPY.try_acquire() else {
         return Ok(false);
     };
@@ -105,6 +110,7 @@ async fn attempt(pool: &PgPool, downloads: &Path, media: &Path, id: Uuid) -> Res
         return Ok(false);
     }
     let Some(row) = ready(&mut tx, id).await? else {
+        tx.rollback().await.map_err(db)?;
         return Ok(false);
     };
     let kind = match row.1.as_str() {
@@ -263,6 +269,18 @@ async fn single_file_worker() {
         .unwrap();
     assert!(!tick().await.unwrap());
     tx.rollback().await.unwrap();
+    sqlx::query("UPDATE downloads SET nzb_info=$2 WHERE id=$1")
+        .bind(id)
+        .bind(json!({"manualImportOnly":true}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!tick().await.unwrap());
+    sqlx::query("UPDATE downloads SET nzb_info=NULL WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(tick().await.unwrap());
     assert!(!tick().await.unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), "original");
@@ -276,6 +294,7 @@ async fn single_file_worker() {
         .await
         .unwrap();
     assert_eq!(status, "completed");
+    super::cleanup::exercise(&pool, id, &src, &dst).await;
     for table in ["downloads", "movies", "root_folders"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE id=$1"))
             .bind(id)

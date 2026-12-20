@@ -1,5 +1,8 @@
 //! Account-scoped feedback and previously generated recommendation pools.
+mod justwatch;
 mod refresh;
+mod streaming;
+mod video;
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -34,6 +37,9 @@ fn db(err: sqlx::Error) -> Error {
 
 pub fn router() -> Router<PgPool> {
     Router::new()
+        .merge(video::router())
+        .merge(justwatch::router())
+        .merge(streaming::router())
         .route("/for-you", get(deck))
         .route("/for-you/refresh", post(refresh::refresh))
         .route("/for-you/preferences", put(preferences))

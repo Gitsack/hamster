@@ -122,7 +122,7 @@ const INPUT: &[&str] = &[
     "mov,matroska,avi,asf,flv,mpeg,mpegts,ogg",
 ];
 const IO: &str = "Could not access a regular file in the movie folder.";
-async fn probe(file: &mut File) -> Result<(f64, Value)> {
+pub(super) async fn probe(file: &mut File) -> Result<(f64, Value)> {
     const ERR: &str = "Cannot verify video streams and duration.";
     file.rewind().map_err(|_| IO)?;
     let out = tokio::time::timeout(

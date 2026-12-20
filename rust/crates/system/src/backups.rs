@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use percent_encoding::percent_decode_str;
 use rustix::fs::{Mode, OFlags};
 use serde_json::{Value, json};
+use sqlx::Connection;
 use std::{
     env,
     fs::{File, Metadata},
@@ -94,7 +95,7 @@ pub(super) async fn list() -> Result<Json<Value>, Error> {
     }
     items.sort_by(|a, b| b["createdAt"].as_str().cmp(&a["createdAt"].as_str()));
     Ok(Json(
-        json!({"directory":dir,"running":SLOT.available_permits()==0,"backups":items}),
+        json!({"directory":dir,"running":SLOT.available_permits()==0,"backups":items,"restoreEnabled":env::var_os("HAMSTER_RESTORE_URL").is_some()}),
     ))
 }
 fn decode(value: &str) -> Result<String, Error> {
@@ -229,6 +230,98 @@ pub(super) async fn download(Path(name): Path<String>) -> Result<Response, Error
         body,
     )
         .into_response())
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Confirm {
+    confirm: String,
+}
+pub(super) async fn remove(
+    Path(name): Path<String>,
+    Json(c): Json<Confirm>,
+) -> Result<StatusCode, Error> {
+    if c.confirm != name {
+        return Err(error(StatusCode::BAD_REQUEST, "Confirm the archive name"));
+    }
+    let _guard = SLOT
+        .try_acquire()
+        .map_err(|_| error(StatusCode::CONFLICT, "Archive operation running"))?;
+    let dir = directory().await?;
+    tokio::task::spawn_blocking(move || {
+        let (_file, _) = open(&dir, &name)?;
+        std::fs::remove_file(dir.join(name)).map_err(|_| unavailable())?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+// Only a server-configured, empty recovery database. No --clean or --create.
+pub(super) async fn restore(
+    Path(name): Path<String>,
+    Json(c): Json<Confirm>,
+) -> Result<Json<Value>, Error> {
+    if c.confirm != name {
+        return Err(error(StatusCode::BAD_REQUEST, "Confirm the archive name"));
+    }
+    let _guard = SLOT
+        .try_acquire()
+        .map_err(|_| error(StatusCode::CONFLICT, "Archive operation running"))?;
+    let url = env::var("HAMSTER_RESTORE_URL").map_err(|_| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Configure a separate recovery database",
+        )
+    })?;
+    let dir = directory().await?;
+    let (file, _) = tokio::task::spawn_blocking(move || open(&dir, &name))
+        .await
+        .map_err(|_| unavailable())??;
+    let mut cmd = Command::new("pg_restore");
+    configure(&mut cmd, &url)?;
+    let dest = Url::parse(&url).map_err(|_| invalid_db())?;
+    let db = decode(dest.path().trim_start_matches('/'))?;
+    if !db.starts_with("hamster_recovery_")
+        || !db.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Use a hamster_recovery_ database",
+        ));
+    }
+    let mut conn = sqlx::postgres::PgConnection::connect(&url)
+        .await
+        .map_err(|_| invalid_db())?;
+    let empty:bool=sqlx::query_scalar("SELECT current_database()=$1 AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace='public'::regnamespace)").bind(&db).fetch_one(&mut conn).await.map_err(|_|invalid_db())?;
+    if !empty {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Recovery database must be empty",
+        ));
+    }
+    let result = timeout(
+        Duration::from_secs(600),
+        cmd.kill_on_drop(true)
+            .args([
+                "--no-owner",
+                "--no-privileges",
+                "--single-transaction",
+                "--exit-on-error",
+                "--dbname",
+                &db,
+            ])
+            .stdin(Stdio::from(file))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status(),
+    )
+    .await;
+    if !matches!(result,Ok(Ok(status)) if status.success()) {
+        return Err(error(
+            StatusCode::BAD_GATEWAY,
+            "Recovery failed. Verify the destination and pg_restore version.",
+        ));
+    }
+    Ok(Json(json!({"database":db})))
 }
 
 #[cfg(test)]

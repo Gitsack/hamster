@@ -112,7 +112,94 @@ async fn poll_and_change_tracked_downloads() {
         .unwrap()
         .0;
     assert_eq!(totals["summary"]["download_completed"], 1);
-    for action in [Action::Pause, Action::Resume, Action::Cancel] {
+    let user = || {
+        Extension(User {
+            id: Uuid::nil(),
+            full_name: None,
+            email: String::new(),
+            is_admin: true,
+        })
+    };
+    let state = || State(pool.clone());
+    let debug = maintenance::debug(state(), user()).await.unwrap().0;
+    assert_eq!(debug["counts"]["active"], 1);
+    for secret in [
+        "secret",
+        "/local",
+        "Mistake",
+        "Film",
+        "SABnzbd_nzo_1",
+        "example",
+    ] {
+        assert!(!debug.to_string().contains(secret));
+    }
+    let failure = sqlx::query_scalar("SELECT id FROM downloads WHERE status='failed'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let archive = |restore| {
+        maintenance::archive(
+            state(),
+            user(),
+            Query(Filter::default()),
+            Json(maintenance::Archive {
+                ids: vec![failure, id],
+                restore,
+            }),
+        )
+    };
+    assert_eq!(archive(false).await.unwrap().0["count"], 1);
+    assert_eq!(counts(state()).await.unwrap().0["failed"], 0);
+    assert_eq!(failed(state()).await.unwrap().0, json!([]));
+    let archived = queue_history(
+        state(),
+        Query(Filter {
+            status: Some("failed".into()),
+            severity: Some("archived".into()),
+            ..Filter::default()
+        }),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(archived["meta"]["total"], 1);
+    assert_eq!(archive(true).await.unwrap().0["count"], 1);
+    assert_eq!(counts(state()).await.unwrap().0["failed"], 1);
+    let movie = Uuid::new_v4();
+    sqlx::query("UPDATE downloads SET movie_id=$1 WHERE id=$2")
+        .bind(movie)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let extra:Uuid=sqlx::query_scalar("INSERT INTO downloads(movie_id,download_client_id,title,progress,external_id,created_at) VALUES($1,$2,'Film',91,'other',now()) RETURNING id").bind(movie).bind(client).fetch_one(&pool).await.unwrap();
+    let duplicates = |pause_id, keep_id| {
+        maintenance::deduplicate(
+            state(),
+            user(),
+            Json(maintenance::Choice { pause_id, keep_id }),
+        )
+    };
+    assert_eq!(
+        duplicates(None, None).await.unwrap().0["duplicates"][0]["pauseId"],
+        json!(id)
+    );
+    assert_eq!(
+        duplicates(Some(extra), Some(id)).await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        duplicates(Some(id), Some(extra)).await.unwrap().0["paused"],
+        1
+    );
+    assert!(!observed.load(Ordering::Relaxed));
+    assert_eq!(queue(state()).await.unwrap().0.as_array().unwrap().len(), 2);
+    sqlx::query("UPDATE downloads SET status='completed' WHERE id=$1")
+        .bind(extra)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for action in [Action::Resume, Action::Cancel] {
         assert_eq!(
             monitor::change(&pool, id, action).await.unwrap(),
             StatusCode::NO_CONTENT

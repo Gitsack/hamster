@@ -1,0 +1,209 @@
+use super::*;
+use hamster_discovery::video_lookup;
+use std::collections::HashMap;
+
+pub(super) fn router() -> Router<PgPool> {
+    let mut routes = Router::new()
+        .route("/for-you/extras/{kind}/{id}", get(extras))
+        .route("/for-you/lists/saved", get(watchlist).delete(clear_saved))
+        .route("/for-you/lists/requested", get(requested));
+    for (prefix, kind, category) in [("movies", "movie", "movies"), ("tvshows", "tv", "tv")] {
+        routes = routes.merge(
+            Router::new()
+                .route(&format!("/{prefix}/similar"), get(similar))
+                .route(&format!("/{prefix}/{{id}}/similar"), get(similar))
+                .route(&format!("/recommendations/{category}"), get(lanes))
+                .layer(Extension(kind)),
+        );
+    }
+    routes
+}
+
+async fn requested(Extension(user): Extension<User>, State(pool): State<PgPool>) -> Reply {
+    list(&pool, user.id, "requested").await
+}
+async fn clear_saved(Extension(user): Extension<User>, State(pool): State<PgPool>) -> Write {
+    forget(&pool, user.id, None, &["interested"]).await
+}
+
+pub(super) fn image(path: &Value, size: &str) -> Option<String> {
+    let path = path.as_str()?.strip_prefix('/')?;
+    if path.is_empty()
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(format!("https://image.tmdb.org/t/p/{size}/{path}"))
+}
+fn details(data: Value) -> Value {
+    let key = data["videos"]["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["site"] == "YouTube" && v["type"] == "Trailer")
+        .filter_map(|v| v["key"].as_str())
+        .find(|key| {
+            (6..=32).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        });
+    let cast:Vec<_>=data["credits"]["cast"].as_array().into_iter().flatten().take(8)
+        .map(|c|json!({"name":c["name"],"character":c["character"],"photo":image(&c["profile_path"],"w185")})).collect();
+    json!({"key":key,"cast":cast})
+}
+async fn extras(Path((kind, id)): Path<(String, u32)>) -> Reply {
+    if !matches!(kind.as_str(), "movie" | "tv") || id == 0 {
+        return Err(bad());
+    }
+    Ok(Json(details(video_lookup(&kind, id, "extras").await?)))
+}
+
+#[derive(Deserialize)]
+struct Search {
+    #[serde(rename = "tmdbId")]
+    id: Option<u32>,
+    source: Option<String>,
+}
+
+fn table(kind: &str) -> &'static str {
+    if kind == "movie" {
+        "movies"
+    } else {
+        "tv_shows"
+    }
+}
+
+async fn similar(
+    Extension(user): Extension<User>,
+    Extension(kind): Extension<&'static str>,
+    State(pool): State<PgPool>,
+    Path(params): Path<HashMap<String, String>>,
+    Query(query): Query<Search>,
+) -> Reply {
+    let id = if let Some(id) = query.id {
+        id
+    } else {
+        let local = Uuid::parse_str(params.get("id").ok_or_else(bad)?).map_err(|_| bad())?;
+        let tmdb = sqlx::query_scalar::<_, Option<String>>(&format!(
+            "SELECT tmdb_id FROM {} WHERE id=$1",
+            table(kind)
+        ))
+        .bind(local)
+        .fetch_optional(&pool)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"Title not found."})),
+            )
+        })?;
+        let Some(id) = tmdb.and_then(|s| s.parse::<u32>().ok()) else {
+            return Ok(Json(json!({"results":[],"tmdbId":null})));
+        };
+        id
+    };
+    if id == 0 {
+        return Err(bad());
+    }
+    let data = video_lookup(kind, id, "similar").await?;
+    let rows = enrich(&pool, user.id, kind, data, "Similar on TMDB", true).await?;
+    Ok(Json(json!({"results":rows,"tmdbId":id})))
+}
+
+async fn lanes(
+    Extension(user): Extension<User>,
+    Extension(kind): Extension<&'static str>,
+    State(pool): State<PgPool>,
+    Query(query): Query<Search>,
+) -> Reply {
+    if query.source.is_some_and(|s| s != "tmdb") {
+        return Ok(Json(json!({"lanes":[]})));
+    }
+    let seed=sqlx::query_scalar::<_,String>("SELECT external_id FROM recommendation_feedback WHERE user_id=$1 AND media_type=$2 AND action IN ('interested','requested') AND external_id ~ '^[1-9][0-9]{0,8}$' ORDER BY created_at DESC LIMIT 1").bind(user.id).bind(kind).fetch_optional(&pool).await.map_err(db)?.and_then(|v|v.parse().ok());
+    let mut lanes = Vec::new();
+    let mut feeds = vec![("popular", 0, "Popular now"), ("top_rated", 0, "Top rated")];
+    if let Some(id) = seed {
+        feeds.insert(0, ("recommendations", id, "Based on your recent picks"))
+    }
+    for (key, id, label) in feeds {
+        let data = video_lookup(kind, id, key).await?;
+        let items = enrich(&pool, user.id, kind, data, label, false).await?;
+        lanes.push(json!({"key":key,"label":label,"source":"tmdb","items":items}));
+    }
+    Ok(Json(json!({"lanes":lanes})))
+}
+pub(super) async fn enrich(
+    pool: &PgPool,
+    user: Uuid,
+    kind: &str,
+    data: Value,
+    reason: &str,
+    string_ids: bool,
+) -> Result<Vec<Value>, Error> {
+    let source = data["results"].as_array().ok_or_else(bad)?;
+    let ids: Vec<String> = source
+        .iter()
+        .take(20)
+        .filter_map(|r| r["id"].as_u64().map(|n| n.to_string()))
+        .collect();
+    let file = if kind == "movie" {
+        "m.has_file"
+    } else {
+        "EXISTS(SELECT FROM episodes e WHERE e.tv_show_id=m.id AND e.has_file)"
+    };
+    let sql = format!(
+        "SELECT k, m.id,coalesce(m.requested,false),coalesce({file},false),f.action FROM unnest($1::text[]) k LEFT JOIN {} m ON m.tmdb_id=k LEFT JOIN recommendation_feedback f ON f.external_id=k AND f.media_type=$2 AND f.user_id=$3",
+        table(kind)
+    );
+    let state = sqlx::query_as::<_, (String, Option<Uuid>, bool, bool, Option<String>)>(&sql)
+        .bind(ids)
+        .bind(kind)
+        .bind(user)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+    let mut results = Vec::new();
+    for row in source.iter().take(20) {
+        let Some(id) = row["id"].as_u64() else {
+            continue;
+        };
+        let external = id.to_string();
+        let Some((_, library_id, requested, has_file, action)) =
+            state.iter().find(|r| r.0 == external)
+        else {
+            continue;
+        };
+        if action.as_deref() == Some("skipped") || row["adult"] == true {
+            continue;
+        }
+        let Some(title) = row["title"].as_str().or_else(|| row["name"].as_str()) else {
+            continue;
+        };
+        let year = row["release_date"]
+            .as_str()
+            .or_else(|| row["first_air_date"].as_str())
+            .and_then(|s| s.get(..4))
+            .and_then(|s| s.parse::<i32>().ok());
+        results.push(json!({"tmdbId":if string_ids{json!(external)}else{json!(id)},"title":title,"year":year,
+            "posterUrl":image(&row["poster_path"],"w342"),"rating":row["vote_average"],"genres":[],"overview":row["overview"],"reason":reason,
+            "inLibrary":library_id.is_some(),"libraryId":library_id,"requested":requested,"hasFile":has_file,"saved":action.as_deref()==Some("interested")}));
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_trailers() {
+        let result = details(
+            json!({"credits":{"cast":vec![json!({"name":"Cast"});12]},"videos":{"results":[{"site":"YouTube","type":"Trailer","key":"../unsafe"},{"site":"YouTube","type":"Trailer","key":"Valid_1"}]}}),
+        );
+        assert_eq!(result["key"], "Valid_1");
+        assert_eq!(result["cast"].as_array().unwrap().len(), 8);
+    }
+}

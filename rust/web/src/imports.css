@@ -151,3 +151,14 @@
     grid-column: span 2;
   }
 }
+.import-tabs,
+.import-background {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.import-background button,
+.import-tabs button {
+  font-size: 12px;
+  padding: 0 10px;
+}

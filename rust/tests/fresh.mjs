@@ -17,13 +17,19 @@ assert.equal(url.search, '')
 const db = new pg.Client({ connectionString: url.href })
 const database = 'hamster_fresh_' + randomUUID().replaceAll('-', '')
 url.pathname = '/' + database
+const recovery = 'hamster_recovery_' + randomUUID().replaceAll('-', '')
+const recoveryUrl = new URL('/' + recovery, url)
+let hasRecovery = false
 const dir = await mkdtemp(join(tmpdir(), 'hamster-fresh-'))
 const binary = fileURLToPath(new URL('../target/debug/hamster-server', import.meta.url))
+const clientId = randomUUID()
 const email = 'admin@example.test'
 const password = randomUUID()
 const env = {
   ...process.env,
   DATABASE_URL: url.href,
+  HAMSTER_RESTORE_URL: recoveryUrl.href,
+  BACKUP_PATH: join(dir, 'backups'),
   HAMSTER_WRITABLE: 'true',
   HAMSTER_JOBS: 'false',
   HAMSTER_NOTIFICATIONS: 'false',
@@ -55,6 +61,9 @@ try {
   await db.connect()
   await db.query('CREATE DATABASE ' + database)
   created = true
+  await db.query('CREATE DATABASE ' + recovery)
+  hasRecovery = true
+  await mkdir(env.BACKUP_PATH)
   await mkdir(env.HAMSTER_MEDIA_ROOT)
   await mkdir(env.HAMSTER_DOWNLOAD_ROOT)
   const init = () =>
@@ -70,6 +79,10 @@ try {
   const fresh = new pg.Client({ connectionString: url.href })
   await fresh.connect()
   try {
+    await fresh.query(
+      "INSERT INTO download_clients (id,name,type,enabled,settings,created_at) VALUES ($1,'Fixture','sabnzbd',false,$2,now())",
+      [clientId, { localPath: env.HAMSTER_DOWNLOAD_ROOT }]
+    )
     const { rows } = await fresh.query('SELECT password FROM users WHERE is_admin')
     assert.ok(
       await new Scrypt({
@@ -101,6 +114,38 @@ try {
     jobs: false,
     media: ['music', 'movies', 'tv', 'books'],
   })
+  const memberEmail = 'member@example.test'
+  const member = await api('users', { email: memberEmail, password, isAdmin: false }, 'POST', 201)
+  await api('settings/local-access', { userId: member.id, enabled: true }, 'PUT')
+  const browser = async (path, cookie, body) =>
+    fetch(base + '/api/v1/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        'X-Hamster': '1',
+        'Content-Type': 'application/json',
+        ...(cookie ? { cookie } : {}),
+      },
+      body: JSON.stringify(body),
+    })
+  const signin = await browser('login', null, { email: memberEmail, password })
+  const cookie = signin.headers.get('set-cookie').split(';')[0]
+  assert.equal((await browser('settings/local-access', cookie)).status, 403)
+  const enrolled = await browser('user/household', cookie, {})
+  assert.equal(enrolled.status, 200)
+  const extended = enrolled.headers.get('set-cookie').split(';')[0]
+  assert.equal((await browser('me', cookie)).status, 401)
+  assert.equal((await browser('me', extended)).status, 200)
+  await api('settings/local-access', { enabled: false }, 'PUT')
+  assert.equal((await browser('me', extended)).status, 401)
+  await api(
+    'settings/subtitle-pruning',
+    { enabled: true, maxTracks: 4, keepLanguages: ['deu', 'eng'] },
+    'PUT'
+  )
+  assert.equal((await api('settings/subtitle-pruning')).options.maxTracks, 4)
+  await api('settings/media-type', { mediaType: 'books', enabled: false })
+  assert.ok(!(await api('capabilities')).media.includes('books'))
+  await api('settings/media-type', { mediaType: 'books', enabled: true })
   const key = await api('apikeys', { name: 'Catalog' }, 'POST', 201)
   const lookup = async (path) =>
     (await fetch(base + '/api/v1/' + path, { headers: { 'X-Api-Key': key.key } })).status
@@ -131,7 +176,15 @@ try {
     'libx264',
     original,
   ])
-  const plan = await api('imports/preview', { kind: 'movie', source, targetId: movie.id })
+  const client = 'downloadclients/' + clientId
+  assert.equal((await api(client + '/browse')).items[0].name, source)
+  const copy = await fetch(
+    base + '/api/v1/' + client + '/download?path=' + encodeURIComponent(source),
+    { headers: { Authorization: 'Bearer ' + token } }
+  )
+  assert.equal(copy.status, 200)
+  assert.deepEqual(Buffer.from(await copy.arrayBuffer()), await readFile(original))
+  const plan = await api(client + '/import', { kind: 'movie', path: source, targetId: movie.id })
   const result = await api('imports/confirm', { token: plan.token })
   assert.equal((await api('movies/' + movie.id)).movieFile.id, result.fileId)
   assert.deepEqual(await readFile(join(media, source)), await readFile(original))
@@ -144,8 +197,12 @@ try {
     (await readFile(original)).subarray(0, 64)
   )
   for (const path of [
+    'settings/naming-patterns',
+    'settings/playback',
     'calendar',
     'calendar?unmonitored=true',
+    'tracks/files',
+    'settings/accounts/simkl',
     'queue',
     'queue/failed',
     'queue/completed',
@@ -172,11 +229,29 @@ try {
     'mediaservers',
   ])
     await api(path)
+  const { backup } = await api('system/backup', {}, 'POST', 201)
+  const archive = 'system/backup/' + backup.name
+  const confirm = { confirm: backup.name }
+  assert.equal((await api(archive + '/restore', confirm)).database, recovery)
+  await api(archive + '/restore', confirm, 'POST', 409)
+  const restored = new pg.Client({ connectionString: recoveryUrl.href })
+  await restored.connect()
+  try {
+    assert.equal(
+      (await restored.query('SELECT title FROM movies WHERE id=$1', [movie.id])).rows[0].title,
+      'Bright River'
+    )
+  } finally {
+    await restored.end()
+  }
+  await api(archive, confirm, 'DELETE', 204)
+  assert.equal((await api('system/backup')).backups.length, 0)
   console.log(
-    'Passed Rust initialization, Adonis password verification, admin settings, manual addition, monitoring, import, playback and activity'
+    'Passed backup, isolated restore, Rust initialization, Adonis password verification, admin settings, manual addition, monitoring, import, playback and activity'
   )
 } finally {
   server?.kill()
+  if (hasRecovery) await db.query('DROP DATABASE ' + recovery + ' WITH (FORCE)')
   if (created) await db.query('DROP DATABASE ' + database + ' WITH (FORCE)')
   await db.end()
   await rm(dir, { recursive: true, force: true })

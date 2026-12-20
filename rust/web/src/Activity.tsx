@@ -10,6 +10,7 @@ type Counts = {
   active: number
   failed: number
   failedRoutine: number
+  archived: number
   importing: number
   stuckImporting: number
   unmatchedPending: number
@@ -89,11 +90,11 @@ export default function Activity({ request, writable, user }: Props) {
         History: undefined,
       }
     : null
-  async function change(endpoint?: string, method = 'POST') {
+  async function change(endpoint?: string, method = 'POST', body?: object) {
     setBusy(true)
     setNotice('')
     try {
-      if (endpoint) await request(endpoint, undefined, undefined, method)
+      if (endpoint) await request(endpoint, body, undefined, method)
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not update the queue.')
     } finally {
@@ -130,21 +131,56 @@ export default function Activity({ request, writable, user }: Props) {
           {stats.stuckImporting} imports have had no updates for ten minutes.
         </p>
       )}
+      {tab === 'Queue' && user.isAdmin && (
+        <Maintenance
+          request={request}
+          writable={writable}
+          reload={() => change()}
+          disabled={busy}
+        />
+      )}
       {tab === 'Failed' && (
-        <label>
-          Failure type{' '}
-          <select
-            value={severity}
-            onChange={(e) => {
-              setSeverity(e.target.value)
-              setPage(1)
-            }}
-          >
-            <option value="all">All failures</option>
-            <option value="attention">Needs attention</option>
-            <option value="routine">Routine</option>
-          </select>
-        </label>
+        <div className="activity-controls">
+          <label>
+            Failure type{' '}
+            <select
+              value={severity}
+              onChange={(e) => {
+                setSeverity(e.target.value)
+                setPage(1)
+              }}
+            >
+              <option value="all">All failures</option>
+              <option value="attention">Needs attention</option>
+              <option value="routine">Routine</option>
+              <option value="archived">Archived ({stats?.archived ?? 0})</option>
+            </select>
+          </label>
+          {manage && !!rows.data?.data.length && (
+            <button
+              disabled={busy}
+              onClick={() => {
+                const ids = rows.data.data.map((r) => r.id)
+                const restore = severity === 'archived'
+                if (
+                  confirm(
+                    (restore ? 'Restore ' : 'Archive ') +
+                      ids.length +
+                      ' failures on this page? No files will change.'
+                  )
+                ) {
+                  void change(
+                    'queue/clear-failed?severity=' + (restore ? 'all' : severity),
+                    'POST',
+                    { ids, restore }
+                  )
+                }
+              }}
+            >
+              {severity === 'archived' ? 'Restore page' : 'Archive page'}
+            </button>
+          )}
+        </div>
       )}
       {(notice || rows.error || counts.error) && (
         <p role="alert">{notice || rows.error?.message || counts.error?.message}</p>
@@ -247,5 +283,230 @@ export default function Activity({ request, writable, user }: Props) {
         </div>
       )}
     </section>
+  )
+}
+
+type Duplicate = {
+  pauseId: string
+  keepId: string
+  title: string
+  progress: number
+  keepProgress: number
+}
+type Requests = {
+  total: number
+  lastPage: number
+  running: boolean
+  items: { id: string; title: string; section: string; hasProfile: boolean }[]
+}
+type Preview = {
+  found: boolean
+  message?: string
+  confirmToken: string
+  client: { name: string }
+  profile: string
+  release: { title: string; score: number; indexer: string }
+}
+type Debug = {
+  counts: { enabledClients: number; untracked: number; missingOutput: number }
+  monitor: { enabled: boolean; paused: boolean }
+}
+function Maintenance({
+  request,
+  writable,
+  disabled,
+  reload,
+}: {
+  request: Api
+  writable: boolean
+  disabled: boolean
+  reload: () => Promise<void>
+}) {
+  const [open, setOpen] = useState(false)
+  const [page, setPage] = useState(1)
+  const [id, select] = useState('')
+  const [preview, setPreview] = useState<Preview>()
+  const [dupes, setDupes] = useState<Duplicate[]>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const busy = disabled || loading
+  const debug = useQuery({
+    enabled: open,
+    queryKey: ['queue', 'debug'],
+    queryFn: ({ signal }) => request<Debug>('queue/debug', undefined, signal),
+    staleTime: 0,
+  })
+  const requests = useQuery({
+    enabled: open,
+    queryKey: ['queue', 'requested', page],
+    queryFn: ({ signal }) =>
+      request<Requests>('queue/requested-status?page=' + page, undefined, signal),
+    staleTime: 0,
+  })
+  const status = requests.data
+  const item =
+    status?.items.find((i) => i.id === id) ??
+    status?.items.find((i) => i.hasProfile) ??
+    status?.items[0]
+  const data = debug.data
+  function reset() {
+    setPreview(undefined)
+    setError('')
+    setNotice('')
+  }
+  async function action(work: () => Promise<void>) {
+    if (!writable || busy) return
+    setLoading(true)
+    reset()
+    try {
+      await work()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Queue action unavailable.')
+    } finally {
+      setLoading(false)
+    }
+  }
+  async function review() {
+    const data = await request<{ duplicates: Duplicate[] }>('queue/deduplicate', {})
+    setDupes(data.duplicates)
+  }
+  async function refresh() {
+    await Promise.all([reload(), requests.refetch(), debug.refetch()])
+  }
+  return (
+    <details className="activity-manage" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Requests and queue checks</summary>
+      {data && (
+        <p>
+          {data.counts.enabledClients} enabled clients · Monitor{' '}
+          {data.monitor.paused ? 'paused' : data.monitor.enabled ? 'on' : 'off'} ·{' '}
+          {data.counts.untracked} untracked · {data.counts.missingOutput} missing output paths
+        </p>
+      )}
+      {status && (
+        <div className="activity-maint-row">
+          <strong>{status.total} missing requests</strong>
+          {item && (
+            <select
+              aria-label="Library request"
+              disabled={busy}
+              value={item.id}
+              onChange={(e) => {
+                select(e.target.value)
+                reset()
+              }}
+            >
+              {status.items.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.title}
+                  {entry.hasProfile ? '' : ' · No profile'}
+                </option>
+              ))}
+            </select>
+          )}
+          {item && writable && (
+            <button
+              disabled={busy || status.running || !item.hasProfile}
+              onClick={() =>
+                action(async () => {
+                  const result = await request<Preview>('queue/search-requested', {
+                    itemId: item.id,
+                  })
+                  if (result.found) setPreview(result)
+                  else setNotice(result.message || 'No eligible results.')
+                })
+              }
+            >
+              Preview match
+            </button>
+          )}
+        </div>
+      )}
+      {status && (page > 1 || page < status.lastPage) && (
+        <div className="activity-maint-row">
+          <button
+            disabled={busy || page <= 1}
+            onClick={() => {
+              reset()
+              setPage(page - 1)
+            }}
+          >
+            Previous
+          </button>
+          <button
+            disabled={busy || page >= status.lastPage}
+            onClick={() => {
+              reset()
+              setPage(page + 1)
+            }}
+          >
+            Next
+          </button>
+        </div>
+      )}
+      {item && !item.hasProfile && (
+        <p>Assign a quality profile or use Find releases on the library item.</p>
+      )}
+      {preview && (
+        <div className="activity-maint-row">
+          <div>
+            <strong>{preview.release.title}</strong>
+            <p>
+              {preview.profile} · {preview.release.score} pts · {preview.release.indexer} →{' '}
+              {preview.client.name}
+            </p>
+          </div>
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() =>
+              action(async () => {
+                await request('queue/search-requested', { confirmToken: preview.confirmToken })
+                setNotice('Added to queue.')
+                await refresh()
+              })
+            }
+          >
+            Confirm download
+          </button>
+          <button disabled={busy} onClick={reset}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {writable && (
+        <div className="activity-maint-row">
+          <button disabled={busy} onClick={() => action(review)}>
+            Check duplicates
+          </button>
+          {dupes?.length === 0 && <p>No exact duplicates on the same client.</p>}
+        </div>
+      )}
+      {dupes?.map((d) => (
+        <div key={d.pauseId} className="activity-maint-row">
+          <div>
+            <strong>{d.title}</strong>
+            <p>Keep {d.keepProgress}% running. You can resume the other copy later.</p>
+          </div>
+          <button
+            disabled={busy}
+            onClick={() =>
+              action(async () => {
+                await request('queue/deduplicate', { pauseId: d.pauseId, keepId: d.keepId })
+                await Promise.all([review(), refresh()])
+              })
+            }
+          >
+            Pause copy at {d.progress}%
+          </button>
+        </div>
+      ))}
+      {loading && <p role="status">Checking queue…</p>}
+      {notice && <p role="status">{notice}</p>}
+      {(error || debug.error || requests.error) && (
+        <p role="alert">{error || debug.error?.message || requests.error?.message}</p>
+      )}
+    </details>
   )
 }

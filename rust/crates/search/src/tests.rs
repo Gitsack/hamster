@@ -226,3 +226,409 @@ async fn client_receipts_from_local_servers() {
     }
     task.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Result<(), sqlx::Error> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    sqlx::raw_sql("SET search_path TO pg_temp,pg_catalog;")
+        .execute(&pool)
+        .await?;
+    for table in [
+        "indexers",
+        "prowlarr_configs",
+        "download_clients",
+        "webhooks",
+        "webhook_history",
+        "blacklisted_releases",
+        "downloads",
+        "movies",
+        "tv_shows",
+        "episodes",
+        "episode_files",
+        "book_files",
+        "movie_files",
+        "track_files",
+        "books",
+        "authors",
+        "albums",
+        "artists",
+        "quality_profiles",
+        "custom_formats",
+        "quality_profile_custom_formats",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING ALL)"
+        ))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::raw_sql("INSERT INTO quality_profiles(name,media_type,cutoff,items,created_at) VALUES('HD','tv',5,'[{\"id\":5,\"allowed\":true}]',now());
+ INSERT INTO custom_formats(name,specifications,created_at) VALUES('HEVC','[{\"implementation\":\"codec\",\"value\":\"x265\"}]',now());
+ INSERT INTO quality_profile_custom_formats(quality_profile_id,custom_format_id,score,created_at) SELECT p.id,f.id,30,now() FROM quality_profiles p CROSS JOIN custom_formats f;
+ INSERT INTO tv_shows(title,quality_profile_id,created_at) SELECT 'North',id,now() FROM quality_profiles;
+ INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,created_at) SELECT id,gen_random_uuid(),1,2,now() FROM tv_shows;
+ INSERT INTO movies(title,year,created_at) VALUES('North',2026,now());
+ INSERT INTO authors(name,created_at) VALUES('Author',now());
+ INSERT INTO books(author_id,title,created_at) SELECT id,'North',now() FROM authors;
+ INSERT INTO artists(name,created_at) VALUES('Artist',now());
+ INSERT INTO albums(artist_id,title,created_at) SELECT id,'North',now() FROM artists;").execute(&pool).await?;
+    let mock=Router::new().route("/api",get(||async{r#"<rss><channel>
+ <item><title>North.S01E01.1080p.WEB</title><enclosure length="123" url="/file?apikey=private"/></item>
+ <item><title>North.S01E02.1080p.WEB.x265</title><enclosure length="123" url="/file?apikey=private"/></item>
+ </channel></rss>"#}).post(|body:Bytes|async move{let id=if String::from_utf8_lossy(&body).contains("S01E01"){"SAB-1"}else{"SAB-2"};Json(json!({"status":true,"nzo_ids":[id]}))})).route("/file",get(||async{"<nzb/>"}));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_task = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    sqlx::query(
+        "INSERT INTO indexers(name,type,settings,created_at) VALUES('Test','newznab',$1,now())",
+    )
+    .bind(json!({"baseUrl":format!("http://{addr}"),"apiKey":"private"}))
+    .execute(&pool)
+    .await?;
+    let client:Uuid=sqlx::query_scalar("INSERT INTO download_clients(name,type,settings,created_at) VALUES('Test','sabnzbd',$1,now()) RETURNING id").bind(json!({"host":"127.0.0.1","port":addr.port(),"apiKey":"test"})).fetch_one(&pool).await?;
+    let user = User {
+        id: Uuid::new_v4(),
+        email: "test@example.invalid".into(),
+        is_admin: true,
+        full_name: None,
+    };
+    let app = router().layer(Extension(user)).with_state(pool.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let api = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = provider::http().unwrap();
+    for (section, table) in [
+        ("albums", "albums"),
+        ("books", "books"),
+        ("movies", "movies"),
+        ("tvshows", "tv_shows"),
+    ] {
+        let id: Uuid = sqlx::query_scalar(&format!("SELECT id FROM {table}"))
+            .fetch_one(&pool)
+            .await?;
+        let data: Value = http
+            .get(format!("{base}/{section}/{id}/releases"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(data.as_array().unwrap().len(), 2);
+        assert!(data[0]["score"].is_number());
+        assert!(!data.to_string().contains("private"));
+    }
+    let (show, episode): (Uuid, Uuid) = sqlx::query_as("SELECT tv_show_id,id FROM episodes")
+        .fetch_one(&pool)
+        .await?;
+    let path = format!("{base}/tvshows/{show}/episodes/{episode}");
+    let bad = format!(
+        "{base}/tvshows/{}/episodes/{episode}/releases",
+        Uuid::new_v4()
+    );
+    assert_eq!(
+        http.get(bad).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    let immediate = format!("{path}/search");
+    let best = |url: String, body: Value| http.post(url).json(&body).send();
+    let preview = || async {
+        best(immediate.clone(), json!({}))
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let selected = preview().await;
+    assert_eq!(selected["found"], true, "{selected}");
+    assert_eq!(selected["grabbed"], false);
+    assert_eq!(selected["release"]["score"], 1025);
+    assert_eq!(selected["client"]["id"], json!(client));
+    assert!(selected["release"]["token"].is_null());
+    let movie: Uuid = sqlx::query_scalar("SELECT id FROM movies")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        best(format!("{base}/movies/{movie}/search"), json!({}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        best(format!("{path}/redownload"), json!({}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("INSERT INTO blacklisted_releases(guid,indexer,title,reason,failure_type,blacklisted_at,expires_at,created_at)
+        VALUES ('test','Test','north.s01e02.1080p.web.x265','test','manual',now(),now()+interval '1 hour',now())")
+        .execute(&pool).await?;
+    assert_eq!(preview().await["found"], false);
+    let confirmation = json!({"confirmToken":selected["confirmToken"]});
+    assert_eq!(
+        best(immediate.clone(), confirmation.clone())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        best(immediate.clone(), confirmation)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::GONE
+    );
+    sqlx::raw_sql(
+        "UPDATE blacklisted_releases SET expires_at=now()-interval '1 minute';
+    UPDATE episodes SET requested=true;",
+    )
+    .execute(&pool)
+    .await?;
+    let show_search = format!("{base}/tvshows/{show}/search");
+    let scoped = best(show_search.clone(), json!({}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(scoped["episodeId"], json!(episode));
+    sqlx::query("UPDATE quality_profile_custom_formats SET score=-1")
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        best(show_search, json!({"confirmToken":scoped["confirmToken"]}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE quality_profile_custom_formats SET score=30")
+        .execute(&pool)
+        .await?;
+    let fetch = || async {
+        http.get(format!("{path}/releases?includeClients=true"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let data = fetch().await;
+    assert_eq!(data["profile"], "HD");
+    let rows = &data["results"];
+    assert_eq!(rows[0]["score"], 1025);
+    assert_eq!(rows[0]["accepted"], true);
+    assert_eq!(rows[1]["accepted"], false);
+    let send = |url: String, row: &Value, allow: bool| {
+        http.post(url)
+            .json(&json!({"token":row["token"],"downloadClientId":client,"overrideProfile":allow}))
+            .send()
+    };
+    let download = format!("{path}/download");
+    assert_eq!(
+        send(format!("{base}/tvshows/{show}/download"), &rows[0], true)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(download.clone(), &rows[1], false)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM downloads")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    let data = fetch().await;
+    let rows = &data["results"];
+    assert_eq!(
+        send(download.clone(), &rows[0], false)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send(download.clone(), &rows[0], false)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::GONE
+    );
+    assert_eq!(
+        send(download, &rows[1], true).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
+    let record: (Uuid, Uuid, String) =
+        sqlx::query_as("SELECT tv_show_id,episode_id,external_id FROM downloads")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(record, (show, episode, "SAB-2".into()));
+    sqlx::raw_sql("UPDATE downloads SET status='completed';UPDATE episodes SET has_file=true;")
+        .execute(&pool)
+        .await?;
+    let season = format!("{base}/tvshows/{show}/season/1/redownload");
+    let copy = || async {
+        best(season.clone(), json!({"downloadClientId":client}))
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(copy().await["found"], false);
+    sqlx::query("UPDATE downloads SET title='Earlier release'")
+        .execute(&pool)
+        .await?;
+    let again = copy().await;
+    assert_eq!(again["found"], true);
+    let receipt = best(
+        season.clone(),
+        json!({"confirmToken":again["confirmToken"]}),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    assert_eq!(receipt["grabbed"], true);
+    assert!(sqlx::query_scalar::<_,bool>("SELECT has_file AND nzb_info->>'manualImportOnly'='true' FROM episodes e JOIN downloads d ON e.id=d.episode_id WHERE d.status='queued'").fetch_one(&pool).await?);
+    let missing:Uuid=sqlx::query_scalar("INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,created_at) VALUES($1,gen_random_uuid(),1,1,now()) RETURNING id").bind(show).fetch_one(&pool).await?;
+    let profile: Uuid = sqlx::query_scalar("SELECT id FROM quality_profiles")
+        .fetch_one(&pool)
+        .await?;
+    let status = || async {
+        http.get(format!("{base}/queue/requested-status"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(status().await["total"], 0);
+    sqlx::query("UPDATE episodes SET requested=true WHERE id=$1")
+        .bind(missing)
+        .execute(&pool)
+        .await?;
+    let queue = format!("{base}/queue/search-requested");
+    let requested = status().await;
+    assert_eq!(requested["total"], 1);
+    assert_eq!(requested["items"][0]["id"], json!(missing));
+    let selected = best(queue.clone(), json!({}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(selected["found"], true);
+    assert_eq!(selected["grabbed"], false);
+    sqlx::query("UPDATE episodes SET requested=false WHERE id=$1")
+        .bind(missing)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        best(
+            queue.clone(),
+            json!({"confirmToken":selected["confirmToken"]})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE tv_shows SET quality_profile_id=NULL")
+        .execute(&pool)
+        .await?;
+    let path = format!("{base}/tvshows/{show}/episodes/{missing}/search");
+    let plan = best(
+        path.clone(),
+        json!({"qualityProfileId":profile,"downloadClientId":client}),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    assert_eq!(plan["found"], true);
+    assert_eq!(plan["release"]["title"], "North.S01E01.1080p.WEB");
+    assert_eq!(
+        best(path, json!({"confirmToken":plan["confirmToken"]}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CREATED
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT nzb_info='{}'::jsonb FROM downloads WHERE episode_id=$1"
+        )
+        .bind(missing)
+        .fetch_one(&pool)
+        .await?
+    );
+    sqlx::query("UPDATE downloads SET status='failed' WHERE episode_id=$1")
+        .bind(missing)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE episodes SET requested=true WHERE id=$1")
+        .bind(missing)
+        .execute(&pool)
+        .await?;
+    let selected = best(
+        queue.clone(),
+        json!({"itemId":missing,"qualityProfileId":profile}),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    assert_eq!(selected["found"], true);
+    assert_eq!(
+        best(queue, json!({"confirmToken":selected["confirmToken"]}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(status().await["total"], 0);
+    api.abort();
+    mock_task.abort();
+    Ok(())
+}

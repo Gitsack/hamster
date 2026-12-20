@@ -1,0 +1,35 @@
+.playback-settings {
+  width: min(100%, 760px);
+  margin: 0 auto;
+}
+.playback-settings p {
+  margin: 10px 0 20px;
+}
+.playback-settings fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  border: none;
+  padding: 0;
+  margin: 0;
+  gap: 16px;
+}
+.playback-settings label {
+  display: grid;
+  gap: 6px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.playback-settings .hls-enabled,
+.playback-settings form > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  grid-column: 1/-1;
+}
+.playback-settings input {
+  accent-color: var(--accent);
+  height: auto;
+}
+.playback-settings form > div {
+  justify-content: end;
+}

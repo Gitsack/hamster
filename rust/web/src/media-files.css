@@ -1,0 +1,62 @@
+dialog.media-links {
+  margin: auto;
+  padding: 20px;
+  max-height: 80dvh;
+  width: min(92vw, 540px);
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.media-links header,
+.media-links footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.media-links h2 {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.media-links p,
+.sync-links p {
+  color: var(--dim);
+  margin: 8px 0;
+  font-size: 13px;
+}
+.media-links section,
+.sync-links {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 14px;
+}
+.media-links code {
+  display: block;
+  color: var(--dim);
+  font: 13px var(--mono);
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.media-links footer {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.media-links [role='alert'],
+.sync-links [role='alert'] {
+  color: var(--red);
+}
+.media-links [role='status'],
+.sync-links [role='status'] {
+  color: var(--green);
+}
+.sync-links {
+  max-width: 680px;
+  margin-inline: auto;
+}
+.sync-links summary {
+  font-weight: 550;
+  cursor: pointer;
+}

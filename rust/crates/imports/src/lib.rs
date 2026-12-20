@@ -1,7 +1,11 @@
 //! Single-file imports. Mount inside the server's authenticated administrator guard.
 mod automatic;
+mod cleanup;
+mod client_files;
 pub use automatic::run;
 mod files;
+mod links;
+mod routes;
 mod scan;
 use axum::{
     Extension, Json, Router,
@@ -82,6 +86,10 @@ fn root(key: &str) -> Result<PathBuf, Error> {
 
 pub fn router() -> Router<PgPool> {
     Router::new()
+        .merge(client_files::router())
+        .merge(routes::router())
+        .merge(links::router())
+        .route("/files/cleanup-completed", post(cleanup::handle))
         .route("/imports/roots", get(scan::roots))
         .route("/imports/candidates", get(scan::candidates))
         .route("/imports/sources", get(sources))

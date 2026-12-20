@@ -83,3 +83,16 @@
 .version-disclosure[open] summary {
   margin-bottom: 10px;
 }
+.movie-versions > select {
+  width: 100%;
+  margin-bottom: 10px;
+}
+.version-switch {
+  display: flex;
+  gap: 6px;
+  margin-top: 18px;
+}
+.version-switch button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--tray);
+}

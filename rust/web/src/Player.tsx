@@ -1,3 +1,4 @@
+import Subtitles from './Subtitles'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Download,
@@ -231,7 +232,15 @@ function trackFor(item: ItemDetail, row?: DetailRow): Track | undefined {
   return { ...source.media, title: source.title, subtitle }
 }
 
-export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow }) {
+export function MediaActions({
+  item,
+  row,
+  onPlay,
+}: {
+  item: ItemDetail
+  row?: DetailRow
+  onPlay?: () => void
+}) {
   const commands = useContext(Commands)!
   const [added, setAdded] = useState(false)
   const track = trackFor(item, row)
@@ -240,6 +249,7 @@ export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow 
   if (!track && !download && !playAll) return null
   const bookmark = track && commands.journal.find(track.src)
   function play(resume?: Bookmark) {
+    onPlay?.()
     if (!row && track) return commands.play({ tracks: [track], index: 0, resume })
     const playable = item.rows?.filter((r) => r.media) ?? []
     const tracks = playable.map((r) => trackFor(item, r)!)
@@ -407,7 +417,7 @@ function Player(props: Session & { minimized: boolean; setMinimized: (value: boo
   )
 }
 
-type Source = { transcode: boolean; start: number }
+type Source = { transcode: boolean; start: number; hls?: boolean }
 function Transport({
   queue,
   journal,
@@ -429,7 +439,7 @@ function Transport({
   const media = useRef<HTMLMediaElement | null>(null)
   const video = track.kind === 'video'
   const Element = video ? 'video' : 'audio'
-  const offset = source.transcode ? source.start : 0
+  const offset = source.transcode && !source.hls ? source.start : 0
   const next = queue.index + 1 < queue.tracks.length
 
   useEffect(() => {
@@ -439,7 +449,7 @@ function Transport({
   // An unsupported container may never send loadedmetadata. Ask the server for
   // its duration only when the user actually chooses transcoding.
   useEffect(() => {
-    if (!video || !source.transcode) return
+    if (!video || !source.transcode || source.hls) return
     const controller = new AbortController()
     fetch(track.src + '/info', { signal: controller.signal })
       .then((response) => (response.ok ? response.json() : null))
@@ -451,7 +461,7 @@ function Transport({
         /* Keep the catalog duration or relative seek controls. */
       })
     return () => controller.abort()
-  }, [video, source.transcode, track.src])
+  }, [video, source.transcode, source.hls, track.src])
 
   useEffect(() => {
     function flush() {
@@ -481,27 +491,66 @@ function Transport({
       url.searchParams.set('transcode', '1')
       url.searchParams.set('start', String(source.start))
     }
-    node.src = url.href
     setPosition(source.start)
     setWaiting(true)
-    start(node)
+    let closed = false
+    let session = ''
+    function release() {
+      if (!session) return
+      void fetch('/api/v1/playback/hls/' + session, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: { 'X-Hamster': '1' },
+        keepalive: true,
+        redirect: 'error',
+      }).catch(() => {})
+      session = ''
+    }
+    if (source.hls) {
+      const [, kind, id] =
+        track.src.match(/^\/api\/v1\/playback\/(movie|episode)\/([a-zA-Z0-9_-]+)$/) ?? []
+      void fetch('/api/v1/playback/hls', {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json', 'X-Hamster': '1' },
+        body: JSON.stringify({ kind, id }),
+      })
+        .then(async (r) => {
+          if (!r.ok) throw Error()
+          const data = await r.json()
+          if (!/^[a-f0-9-]{36}$/.test(data.sessionId)) throw Error()
+          session = data.sessionId
+          if (closed) {
+            release()
+            return
+          }
+          setTotal(data.duration)
+          node.src = '/api/v1/playback/hls/' + session + '/master.m3u8'
+          start(node)
+        })
+        .catch(() => {
+          if (!closed) setSource({ transcode: true, start: source.start })
+        })
+    } else {
+      node.src = url.href
+      start(node)
+    }
     return () => {
+      closed = true
+      release()
       if (!node.ended && node.currentTime > 0)
-        journal.mark(
-          track.src,
-          (source.transcode ? source.start : 0) + node.currentTime,
-          source.transcode
-        )
+        journal.mark(track.src, offset + node.currentTime, source.transcode)
       node.pause()
       node.removeAttribute('src')
       node.load()
     }
-  }, [source, track.src, journal])
+  }, [source, track.src, journal, offset])
 
   function seek(value: number) {
     const target = Math.max(0, Math.min(value, total ? Math.max(0, total - 0.1) : value))
     setDrag(undefined)
-    if (source.transcode) setSource({ transcode: true, start: target })
+    if (source.transcode && !source.hls) setSource({ transcode: true, start: target })
     else if (media.current && media.current.readyState >= 1) media.current.currentTime = target
   }
   function toggle() {
@@ -521,7 +570,7 @@ function Transport({
         aria-label={track.title}
         onLoadedMetadata={(event) => {
           const node = event.currentTarget
-          if (!source.transcode) {
+          if (!source.transcode || source.hls) {
             if (Number.isFinite(node.duration) && node.duration > 0) setTotal(node.duration)
             if (source.start > 0) node.currentTime = source.start
           }
@@ -553,6 +602,10 @@ function Transport({
           if (next) select(queue.index + 1)
         }}
         onError={() => {
+          if (source.hls) {
+            setSource({ transcode: true, start: position })
+            return
+          }
           void checkSession?.().catch(() => {})
           setPlaying(false)
           setWaiting(false)
@@ -633,13 +686,24 @@ function Transport({
           />
           <span>{total ? clock(total) : '—'}</span>
         </div>
-        <button
-          className="play-mode"
-          title={source.transcode ? 'Switch to direct playback' : 'Transcode on the server'}
-          onClick={() => setSource({ transcode: !source.transcode, start: position })}
-        >
-          {source.transcode ? 'Play direct' : 'Transcode'}
-        </button>
+        <div className="play-mode playback-modes">
+          {video && <Subtitles src={track.src} offset={offset} video={media} />}
+          <button
+            title={source.transcode ? 'Switch to direct playback' : 'Transcode on the server'}
+            onClick={() =>
+              setSource({
+                transcode: !source.transcode,
+                start: position,
+                hls:
+                  !source.transcode &&
+                  video &&
+                  !!media.current?.canPlayType('application/vnd.apple.mpegurl'),
+              })
+            }
+          >
+            {source.transcode ? 'Play direct' : 'Transcode'}
+          </button>
+        </div>
         {children}
       </div>
     </>

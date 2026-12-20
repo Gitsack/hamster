@@ -139,3 +139,56 @@
     grid-template-columns: 1fr;
   }
 }
+.release-episode {
+  width: 100%;
+  margin-bottom: 10px;
+}
+.release-profile {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.release-verdict b {
+  color: var(--green);
+  font-weight: 600;
+}
+.release-verdict b[data-rejected='true'],
+.release-verdict .release-reason {
+  color: var(--amber);
+}
+.release-view .release-confirm {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.best-match {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.best-match summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.best-match p,
+.best-options {
+  margin-top: 10px;
+}
+.best-options {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.best-options label {
+  display: grid;
+  gap: 5px;
+  flex: 1 1 190px;
+  min-width: 0;
+}
+.best-proposal {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}

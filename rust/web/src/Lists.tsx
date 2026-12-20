@@ -302,8 +302,7 @@ function ListForm({
         </label>
       ) : (
         <small>
-          Uses “Plan to watch” from the existing Adonis cache. Live account refresh is unavailable
-          here.
+          Uses “Plan to watch” from the latest Simkl snapshot. Refresh it in Connections first.
         </small>
       )}
       <label>

@@ -1,0 +1,103 @@
+dialog.metadata-editor {
+  margin: auto;
+  inset: 0;
+  width: min(590px, 96vw);
+  max-height: 90dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg);
+  color: var(--ink);
+  padding: 20px;
+  box-shadow: 0 12px 64px #0002;
+}
+.metadata-editor::backdrop {
+  background: #0006;
+}
+.metadata-head,
+.metadata-editor form,
+.metadata-editor label,
+.metadata-buttons,
+.metadata-editor li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.metadata-head,
+.metadata-editor li {
+  justify-content: space-between;
+}
+.metadata-editor form input {
+  flex: 1;
+}
+.metadata-editor label,
+.metadata-editor p,
+.metadata-editor form,
+.metadata-buttons {
+  margin: 14px 0;
+  font-size: 13px;
+}
+.metadata-editor [role='status'] {
+  color: var(--green);
+}
+.metadata-editor [role='alert'] {
+  color: var(--red);
+}
+.metadata-buttons {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.metadata-editor ul {
+  list-style: none;
+  padding: 0;
+}
+.metadata-editor li,
+.metadata-options button {
+  padding: 10px 6px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  text-align: left;
+  width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  justify-content: space-between;
+}
+.metadata-options {
+  max-height: 30dvh;
+  overflow: auto;
+}
+.metadata-options span {
+  min-width: 0;
+}
+.metadata-options button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--tray);
+}
+.metadata-editor small {
+  display: block;
+  color: var(--dim);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.metadata-editor li small,
+.metadata-editor .icon {
+  flex: none;
+}
+.metadata-remove {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  margin-top: 18px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--dim);
+}
+.metadata-remove button {
+  color: var(--red);
+}

@@ -273,7 +273,11 @@ function Editor({
     try {
       await request(
         page + (row.id ? '/' + row.id : ''),
-        confirm ? undefined : body,
+        confirm
+          ? page === 'users'
+            ? { confirmEmail: form.get('confirmEmail') }
+            : undefined
+          : body,
         undefined,
         confirm ? 'DELETE' : row.id || general ? 'PUT' : 'POST'
       )
@@ -296,7 +300,11 @@ function Editor({
       <form className="setting-edit" onSubmit={submit}>
         <div className="settings-title">
           <h2 id="setting-title">
-            {general ? 'Enabled libraries' : (row.id ? 'Edit ' : 'Add ') + labels[page]}
+            {confirm
+              ? 'Remove ' + labels[page]
+              : general
+                ? 'Enabled libraries'
+                : (row.id ? 'Edit ' : 'Add ') + labels[page]}
           </h2>
           <button
             className="icon"
@@ -308,7 +316,20 @@ function Editor({
             <X />
           </button>
         </div>
-        {confirm ? (
+        {confirm && page === 'users' ? (
+          <>
+            <p>
+              This permanently removes the account, its API keys, preferences and recommendation
+              history. Shared media stays in the library.
+            </p>
+            <label>
+              <span>
+                Type <strong>{row.email}</strong> to confirm
+              </span>
+              <input name="confirmEmail" required autoComplete="off" spellCheck={false} />
+            </label>
+          </>
+        ) : confirm ? (
           <p>
             Remove <strong>{row.name}</strong> from Hamster? Files on disk will be kept.
           </p>
@@ -561,7 +582,7 @@ function Editor({
         )}
         {error && <p role="alert">{error}</p>}
         <div className="setting-actions">
-          {row.id && page !== 'users' && !confirm && (
+          {row.id && (page !== 'users' || row.isAdmin === false) && !confirm && (
             <button
               type="button"
               className="setting-remove"

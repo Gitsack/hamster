@@ -39,7 +39,7 @@ pub struct Stamp {
     dest: (u64, u64),
 }
 
-fn inspect(source: &File, dir: &File) -> io::Result<Stamp> {
+pub(super) fn inspect(source: &File, dir: &File) -> io::Result<Stamp> {
     let s = source.metadata()?;
     let d = dir.metadata()?;
     if !s.is_file() || s.len() == 0 {

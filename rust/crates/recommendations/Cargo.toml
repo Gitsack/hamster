@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 axum.workspace = true
+reqwest.workspace = true
 hamster-auth.workspace = true
 hamster-discovery = { path = "../discovery" }
 serde.workspace = true

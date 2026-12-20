@@ -1,3 +1,5 @@
+import DownloadCleanup from './DownloadCleanup'
+import { SyncAvailability } from './MediaFiles'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Copy, RefreshCw, Link2 } from 'lucide-react'
@@ -7,26 +9,147 @@ import './imports.css'
 type Preview = { token: string; title: string; destination: string; bytes: number }
 type Props = { request: Api; writable: boolean }
 
+type Source = { relativePath: string; kind: string }
+type Pending = { id: string; title: string; outputPath: string }
+type Inventory = { entries: Source[]; importing: Pending[]; truncated: boolean; skipped: number }
 export default function Imports({ request, writable }: Props) {
-  const [scan, setScan] = useState(true)
+  const [page, setPage] = useState('Scan a folder')
+  const [source, setSource] = useState<Source>()
   return (
     <>
-      {writable && (
-        <div className="import-tabs">
-          <button aria-pressed={scan} onClick={() => setScan(true)}>
-            Scan a folder
+      <div className="import-tabs">
+        {['Scan a folder', 'Downloads', ...(writable ? ['Choose a file'] : [])].map((label) => (
+          <button
+            key={label}
+            aria-pressed={page === label}
+            onClick={() => {
+              setSource(undefined)
+              setPage(label)
+            }}
+          >
+            {label}
           </button>
-          <button aria-pressed={!scan} onClick={() => setScan(false)}>
-            Choose a file
-          </button>
-        </div>
-      )}
-      {scan ? (
+        ))}
+      </div>
+      {page === 'Scan a folder' ? (
         <FolderScan request={request} writable={writable} />
+      ) : page === 'Downloads' ? (
+        <Downloads
+          request={request}
+          writable={writable}
+          choose={(item) => {
+            setSource(item)
+            setPage('Choose a file')
+          }}
+        />
       ) : (
-        <ImportForm request={request} />
+        <ImportForm request={request} initial={source} />
       )}
+      {writable && page === 'Scan a folder' && <SyncAvailability request={request} />}
     </>
+  )
+}
+
+function Downloads({ request, writable, choose }: Props & { choose: (item: Source) => void }) {
+  const cache = useQueryClient()
+  const [selected, setSelected] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const files = useQuery({
+    queryKey: ['imports', 'downloads'],
+    queryFn: ({ signal }) => request<Inventory>('files/browse-completed', undefined, signal),
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  })
+  async function run(id?: string) {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const response = await request<{ message: string }>(
+        id ? 'queue/' + id + '/import' : 'queue/scan-completed',
+        {}
+      )
+      setMessage(response.message)
+      setSelected('')
+      await files.refetch()
+      void cache.invalidateQueries({ queryKey: ['library'] })
+      void cache.invalidateQueries({ queryKey: ['imports', 'sources'] })
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="import-file">
+      <h2>Downloads</h2>
+      <p>Check completed transfers and files in the downloads folder. Imports keep originals in place.</p>
+      <fieldset disabled={busy || files.isFetching}>
+        <div className="import-heading">
+          <button onClick={() => void files.refetch()} type="button" aria-label="Refresh files">
+            <RefreshCw />
+          </button>
+          {writable && (
+            <button style={{ width: 'auto' }} type="button" onClick={() => void run()}>
+              Check clients
+            </button>
+          )}
+        </div>
+        {(busy || files.isFetching) && <small>Checking downloads…</small>}
+        {(error || files.error) && <p role="alert">{error || files.error?.message}</p>}
+        {message && <p role="status">{message}</p>}
+        {files.data && (
+          <>
+            <strong>Awaiting import · {files.data.importing.length}</strong>
+            {files.data.importing.map((row) => (
+              <div key={row.id} className="import-match">
+                <div>
+                  <span>{row.title}</span>
+                  {writable && selected !== row.id && (
+                    <button onClick={() => setSelected(row.id)}>Review</button>
+                  )}
+                </div>
+                <code>{row.outputPath}</code>
+                {selected === row.id && writable && (
+                  <div className="import-plan">
+                    <small>
+                      Copy this file only if it matches its linked library entry exactly. Folders
+                      and uncertain matches require manual selection.
+                    </small>
+                    <div className="import-actions">
+                      <button onClick={() => setSelected('')}>Cancel</button>
+                      <button className="primary" onClick={() => void run(row.id)}>
+                        Confirm import
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+            <strong>Other media files · {files.data.entries.length}</strong>
+            <small>Check that each transfer has finished before choosing a file.</small>
+            {(files.data.truncated || files.data.skipped > 0) && (
+              <small>Partial folder results. {files.data.skipped} entries could not be read.</small>
+            )}
+            {files.data.entries.map((item) => (
+              <div key={item.relativePath} className="import-match">
+                <div>
+                  <code>{item.relativePath}</code>
+                  {writable && (
+                    <button onClick={() => choose(item)}>
+                      Choose <ArrowRight />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+      </fieldset>
+      {writable && <DownloadCleanup request={request} refresh={() => void files.refetch()} />}
+    </section>
   )
 }
 
@@ -53,6 +176,30 @@ function FolderScan({ request, writable }: Props) {
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
   const [review, setReview] = useState<Preview & { path: string }>()
+  const scanStatus = useQuery({
+    queryKey: ['imports', 'scan-status', selected],
+    enabled: !!selected,
+    queryFn: ({ signal }) =>
+      request<{
+        status: string
+        isScanning: boolean
+        summary?: Record<string, { unregistered: number; truncated: boolean }>
+      }>('rootfolders/' + selected + '/scan-status', undefined, signal),
+    refetchInterval: (query) => (query.state.data?.isScanning ? 1500 : false),
+    staleTime: 0,
+  })
+  const stats = scanStatus.data?.summary?.[types.find((item) => item[0] === kind)?.[1] ?? '']
+  function background(all: boolean) {
+    reset()
+    void run(async () => {
+      const started = await request<{ message: string }>(
+        all ? 'rootfolders/scan-all' : 'rootfolders/' + selected + '/scan',
+        {}
+      )
+      setSuccess(started.message + ' Select a folder to review its status.')
+      void cache.invalidateQueries({ queryKey: ['imports', 'scan-status'] })
+    })
+  }
   const folder = roots.data?.find((row) => row.id === selected)
   function reset() {
     setReport(undefined)
@@ -156,6 +303,33 @@ function FolderScan({ request, writable }: Props) {
             {busy ? 'Working…' : 'Scan folder'}
           </button>
         </div>
+        {writable && (
+          <div className="import-background">
+            <button
+              disabled={!folder || scanStatus.data?.isScanning}
+              onClick={() => background(false)}
+            >
+              Check in background
+            </button>
+            <button
+              disabled={!roots.data?.length || scanStatus.data?.isScanning}
+              onClick={() => background(true)}
+            >
+              Check all folders
+            </button>
+          </div>
+        )}
+        {scanStatus.data && scanStatus.data.status !== 'idle' && (
+          <small>
+            Background scan · {scanStatus.data.status}
+            {stats && (
+              <>
+                {' '}
+                · {stats.unregistered} unregistered{stats.truncated ? ' (partial)' : ''}
+              </>
+            )}
+          </small>
+        )}
         {!writable && <small>Read only. Enable database writes to link a match.</small>}
         {(error || roots.error) && <p role="alert">{error || roots.error?.message}</p>}
         {success && <p role="status">{success}</p>}
@@ -213,11 +387,11 @@ function FolderScan({ request, writable }: Props) {
   )
 }
 
-function ImportForm({ request }: { request: Api }) {
+function ImportForm({ request, initial }: { request: Api; initial?: Source }) {
   const cache = useQueryClient()
   const [linkInPlace, setLink] = useState(false)
-  const [kind, setKind] = useState('movie')
-  const [source, setSource] = useState('')
+  const [kind, setKind] = useState(initial?.kind ?? 'movie')
+  const [source, setSource] = useState(initial?.relativePath ?? '')
   const [query, setQuery] = useState('')
   const [target, setTarget] = useState('')
   const [preview, setPreview] = useState<Preview>()

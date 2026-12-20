@@ -3,6 +3,8 @@
 mod handoff;
 mod management;
 mod provider;
+mod targeted;
+use targeted::{Context, Scope};
 
 use axum::{
     Extension, Json, Router,
@@ -40,11 +42,15 @@ fn decode(value: Value) -> Value {
 pub fn router() -> Router<PgPool> {
     Router::new()
         .merge(management::router())
+        .merge(targeted::router())
         .route("/indexers/search", get(search))
         .route("/queue/grab", post(grab))
 }
 
 struct Ticket {
+    scope: Option<Scope>,
+    rejected: bool,
+    plan: Option<targeted::selection::Plan>,
     token: Uuid,
     user: Uuid,
     created: Instant,
@@ -80,10 +86,19 @@ async fn search(
     State(pool): State<PgPool>,
     Query(search): Query<Search>,
 ) -> Result<Json<Value>, Error> {
-    let _slot = SEARCHES
+    run_search(user, pool, search.q, None).await
+}
+
+async fn run_search(
+    user: User,
+    pool: PgPool,
+    query: String,
+    context: Option<Context>,
+) -> Result<Json<Value>, Error> {
+    let slot = SEARCHES
         .try_acquire()
         .map_err(|_| error(StatusCode::TOO_MANY_REQUESTS, "Search busy"))?;
-    let query = search.q.trim();
+    let query = query.trim();
     if query.is_empty() || query.len() > 256 {
         return Err(error(
             StatusCode::BAD_REQUEST,
@@ -106,24 +121,43 @@ async fn search(
         groups.push(group)
     }
     groups.sort_by_key(|g| g.0);
+    // Keep regex parsing and scoring off the HTTP executor. Acquire the shared
+    // ticket cache only after scoring all hits.
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        finish_search(user, context, clients, count, groups)
+    })
+    .await
+    .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Search unavailable"))?
+}
+
+type Group = (usize, Uuid, String, Result<Vec<provider::Hit>, ()>);
+fn finish_search(
+    user: User,
+    mut context: Option<Context>,
+    clients: Vec<Value>,
+    count: usize,
+    groups: Vec<Group>,
+) -> Result<Json<Value>, Error> {
     let mut results = Vec::new();
     let mut skipped = Vec::new();
-    let mut tickets = CACHE
-        .lock()
-        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Search unavailable"))?;
-    tickets.retain(|t| t.created.elapsed() < Duration::from_secs(300));
+    let mut pending = Vec::new();
     for (_, source, name, hits) in groups {
         let Ok(hits) = hits else {
             skipped.push(name);
             continue;
         };
         for hit in hits.into_iter().take(500 - results.len()) {
+            let mut row = context
+                .as_mut()
+                .map(|ctx| ctx.score(&hit))
+                .unwrap_or_else(|| json!({"title":hit.title}));
             let token = hit.url.map(|url| {
                 let token = Uuid::new_v4();
-                if tickets.len() >= 4096 {
-                    tickets.pop_front();
-                }
-                tickets.push_back(Ticket {
+                pending.push(Ticket {
+                    scope: context.as_ref().map(|ctx| ctx.scope),
+                    rejected: row["accepted"] == false,
+                    plan: None,
                     token,
                     user: user.id,
                     created: Instant::now(),
@@ -135,14 +169,29 @@ async fn search(
                 });
                 token
             });
-            results.push(
-                json!({"token":token,"title":hit.title,"size":hit.size,"indexer":hit.provider,
-                "protocol":if hit.torrent{"torrent"}else{"usenet"}}),
-            );
+            row["token"] = json!(token);
+            row["size"] = json!(hit.size);
+            row["indexer"] = json!(hit.provider);
+            row["protocol"] = json!(if hit.torrent { "torrent" } else { "usenet" });
+            results.push(row);
         }
     }
+    if context.is_some() {
+        targeted::rank(&mut results)
+    }
+    let mut tickets = CACHE
+        .lock()
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Search unavailable"))?;
+    tickets.retain(|t| t.created.elapsed() < Duration::from_secs(300));
+    for t in pending {
+        if tickets.len() >= 4096 {
+            tickets.pop_front();
+        }
+        tickets.push_back(t);
+    }
+    drop(tickets);
     Ok(Json(
-        json!({"results":results,"skippedIndexers":skipped,"clients":clients,"sources":count}),
+        json!({"results":results,"skippedIndexers":skipped,"clients":clients,"sources":count,"profile":context.as_ref().map(|c|&c.profile["name"])}),
     ))
 }
 
@@ -153,7 +202,7 @@ struct Grab {
     download_client_id: Uuid,
     target: Option<Target>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy, PartialEq)]
 struct Target {
     section: Section,
     id: Uuid,
@@ -182,6 +231,15 @@ async fn grab(
     State(pool): State<PgPool>,
     Json(req): Json<Grab>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
+    dispatch(user, pool, req, None, false).await
+}
+async fn dispatch(
+    user: User,
+    pool: PgPool,
+    req: Grab,
+    scope: Option<Scope>,
+    override_profile: bool,
+) -> Result<(StatusCode, Json<Value>), Error> {
     let slot = GRABS
         .try_acquire()
         .map_err(|_| error(StatusCode::TOO_MANY_REQUESTS, "Queue busy"))?;
@@ -191,10 +249,31 @@ async fn grab(
             "Result expired or already used. Search again.",
         )
     })?;
+    if ticket.scope != scope || ticket.plan.is_some() {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Result belongs to another search. Search again.",
+        ));
+    }
+    if ticket.rejected && !override_profile {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Review the rejected release and explicitly override its warnings.",
+        ));
+    }
+    send_ticket(pool, ticket, req.download_client_id, req.target, slot).await
+}
+async fn send_ticket(
+    pool: PgPool,
+    ticket: Ticket,
+    client: Uuid,
+    target: Option<Target>,
+    slot: tokio::sync::SemaphorePermit<'static>,
+) -> Result<(StatusCode, Json<Value>), Error> {
     // Finish recording the client ID even if the submitting browser disconnects.
     tokio::spawn(async move {
         let _slot = slot;
-        enqueue(pool, ticket, req.download_client_id, req.target).await
+        enqueue(pool, ticket, client, target).await
     })
     .await
     .map_err(|_| {
@@ -228,12 +307,12 @@ async fn enqueue(
         return Err(error(StatusCode::BAD_REQUEST, "Incompatible client"));
     }
     let mut tx = pool.begin().await.map_err(db)?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower($1), 0))")
         .bind(&t.title)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    let blocked: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM blacklisted_releases WHERE title=$1 AND expires_at>clock_timestamp())")
+    let blocked: bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM blacklisted_releases WHERE lower(title)=lower($1) AND expires_at>clock_timestamp())")
         .bind(&t.title).fetch_one(&mut *tx).await.map_err(db)?;
     if blocked {
         return Err(error(
@@ -241,10 +320,16 @@ async fn enqueue(
             "Release blocked by the blacklist. Review the matching title before retrying.",
         ));
     }
-    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM downloads WHERE title=$1 AND status IN ('queued','downloading','paused','importing'))")
+    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM downloads WHERE lower(title)=lower($1) AND status IN ('queued','downloading','paused','importing'))")
         .bind(&t.title).fetch_one(&mut *tx).await.map_err(db)?;
     if exists {
         return Err(error(StatusCode::CONFLICT, "Already in the queue"));
+    }
+    if let Some(scope) = t.scope {
+        scope.lock_target(&mut tx).await?;
+        if let Some(plan) = &t.plan {
+            plan.recheck(&mut tx, scope, &t.title).await?;
+        }
     }
     // Insert before external I/O so a stale target FK fails before dispatch.
     let link = |section| {
@@ -254,11 +339,12 @@ async fn enqueue(
             .map(|t| t.id)
     };
     let id:Uuid=sqlx::query_scalar("INSERT INTO downloads(download_client_id,title,size_bytes,remaining_bytes,indexer_id,status,created_at,updated_at,
-            media_type,movie_id,tv_show_id,album_id,book_id)
-        VALUES ($1,$2,$3,$3,$4,'queued',now(),now(),$5,$6,$7,$8,$9) RETURNING id")
+            media_type,movie_id,tv_show_id,album_id,book_id,episode_id,nzb_info)
+        VALUES ($1,$2,$3,$3,$4,'queued',now(),now(),$5,$6,$7,$8,$9,$10,$11) RETURNING id")
         .bind(client).bind(&t.title).bind(t.size).bind((!source.prowlarr).then_some(source.id))
         .bind(target.as_ref().map(|t|t.section.media_type())).bind(link(Section::Movies)).bind(link(Section::Tvshows))
-        .bind(link(Section::Albums)).bind(link(Section::Books))
+        .bind(link(Section::Albums)).bind(link(Section::Books)).bind(t.scope.and_then(|scope|scope.episode))
+.bind(if t.plan.as_ref().is_some_and(|p|p.redownload){json!({"manualImportOnly":true})}else{json!({})})
         .fetch_one(&mut *tx).await.map_err(|e|if e.as_database_error().is_some_and(|e|e.is_foreign_key_violation()){
             error(StatusCode::CONFLICT,"Library item or client no longer exists")
         }else{db(e)})?;

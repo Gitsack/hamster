@@ -21,6 +21,10 @@ const IDLE: Duration = Duration::from_secs(30);
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
+pub async fn subtitle_input(probe: bool, file: File) -> Result<Command, StatusCode> {
+    input(if probe { "ffprobe" } else { "ffmpeg" }, file).await
+}
+
 async fn input(program: &str, file: File) -> Result<Command, StatusCode> {
     if !file.metadata().await.map_err(|_| INVALID)?.is_file() {
         return Err(INVALID);
@@ -74,13 +78,51 @@ pub async fn duration(file: File) -> Result<f64, StatusCode> {
         .ok_or(INVALID)
 }
 
+#[derive(Clone, Copy, Default)]
+pub enum Speed {
+    Quality,
+    #[default]
+    Balanced,
+    Fast,
+}
+#[derive(Clone, Copy, Default)]
+pub enum Height {
+    Sd,
+    Hd,
+    #[default]
+    FullHd,
+}
+#[derive(Clone, Copy, Default)]
+pub struct Video {
+    pub speed: Speed,
+    pub height: Height,
+}
+
 pub async fn stream(file: File, audio_only: bool, start: f64) -> Result<Response, StatusCode> {
+    configured(file, audio_only, start, Video::default(), false).await
+}
+
+pub const SEGMENT_SECONDS: u32 = 6;
+pub async fn configured(
+    file: File,
+    audio_only: bool,
+    start: f64,
+    video: Video,
+    segment: bool,
+) -> Result<Response, StatusCode> {
     if !start.is_finite() || !(0.0..=604800.0).contains(&start) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let slot = ENCODERS
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let slot = if segment {
+        timeout(Duration::from_secs(12), ENCODERS.acquire())
+            .await
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?
+            .map_err(|_| UNAVAILABLE)?
+    } else {
+        ENCODERS
+            .try_acquire()
+            .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?
+    };
     let mut cmd = input("ffmpeg", file).await?;
     cmd.args(["-nostdin", "-threads", "2", "-filter_threads", "1", "-ss"])
         .arg(format!("{start:.6}"))
@@ -107,16 +149,49 @@ pub async fn stream(file: File, audio_only: bool, start: f64) -> Result<Response
         ]);
         "audio/mpeg"
     } else {
-        cmd.args([
-            "-map","0:V:0","-map","0:a:0?",
-            "-vf","scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
-            "-c:v","libx264","-threads:v","2","-preset","veryfast","-crf","22",
+        let preset = match video.speed {
+            Speed::Quality => "fast",
+            Speed::Balanced => "veryfast",
+            Speed::Fast => "superfast",
+        };
+        let (w, h) = match video.height {
+            Height::Sd => (854, 480),
+            Height::Hd => (1280, 720),
+            Height::FullHd => (1920, 1080),
+        };
+        cmd.args(["-map","0:V:0","-map","0:a:0?","-vf"])
+            .arg(format!("scale=w='min({w},iw)':h='min({h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"))
+            .args(["-c:v","libx264","-threads:v","2","-preset",preset,"-crf","22",
             "-pix_fmt","yuv420p","-g","60","-maxrate","8M","-bufsize","16M",
-            "-c:a","aac","-b:a","160k",
-            "-movflags","+empty_moov+frag_keyframe+default_base_moof",
-            "-frag_duration","1000000","-f","mp4"
-        ]);
-        "video/mp4"
+            "-c:a","aac","-b:a","160k"]);
+        if segment {
+            // Each request encodes at most one independently decodable TS segment.
+            cmd.arg("-t")
+                .arg(SEGMENT_SECONDS.to_string())
+                .arg("-output_ts_offset")
+                .arg(format!("{start:.6}"))
+                .args([
+                    "-bf",
+                    "0",
+                    "-muxdelay",
+                    "0",
+                    "-mpegts_flags",
+                    "+initial_discontinuity",
+                    "-f",
+                    "mpegts",
+                ]);
+            "video/mp2t"
+        } else {
+            cmd.args([
+                "-movflags",
+                "+empty_moov+frag_keyframe+default_base_moof",
+                "-frag_duration",
+                "1000000",
+                "-f",
+                "mp4",
+            ]);
+            "video/mp4"
+        }
     };
     let mut child = cmd.arg("pipe:1").spawn().map_err(|_| UNAVAILABLE)?;
     let mut stdout = child.stdout.take().ok_or(UNAVAILABLE)?;

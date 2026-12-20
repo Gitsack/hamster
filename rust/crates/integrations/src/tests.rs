@@ -158,6 +158,27 @@ async fn masked_updates_and_local_history() -> Result<(), sqlx::Error> {
         assert_eq!(rows.as_array().unwrap().len(), 1);
         assert_eq!(rows[0]["success"], true);
         assert!(!rows.to_string().contains("secret"));
+        assert!(clear_log(&pool, kind, None, json!({})).await.is_err());
+        assert_eq!(
+            clear_log(
+                &pool,
+                kind,
+                Some(Uuid::new_v4()),
+                json!({"confirm":"clear-history"})
+            )
+            .await
+            .unwrap()
+            .0["deleted"],
+            0
+        );
+        assert_eq!(
+            clear_log(&pool, kind, None, json!({"confirm":"clear-history"}))
+                .await
+                .unwrap()
+                .0["deleted"],
+            1
+        );
+        assert_eq!(log(&pool, kind, None).await.unwrap().0, json!([]));
     }
     task.abort();
     Ok(())

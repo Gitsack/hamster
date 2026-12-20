@@ -3,7 +3,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::put,
+    routing::{post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,6 +43,26 @@ pub fn router() -> Router<PgPool> {
                 move |State(pool): State<PgPool>,
                       Path(id): Path<Uuid>,
                       Json(flags): Json<Flags>| update(pool, id, kind, flags),
+            ),
+        );
+    }
+    for (name, kind) in [("movies", Kind::Movie), ("books", Kind::Book)] {
+        routes = routes.route(
+            &format!("/{name}/{{id}}/request"),
+            post(
+                move |State(pool): State<PgPool>,
+                      Path(id): Path<Uuid>,
+                      Json(flags): Json<Flags>| {
+                    update(
+                        pool,
+                        id,
+                        kind,
+                        Flags {
+                            requested: Some(flags.requested.unwrap_or(true)),
+                            monitored: None,
+                        },
+                    )
+                },
             ),
         );
     }

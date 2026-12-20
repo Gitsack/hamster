@@ -11,8 +11,15 @@ import {
 import type { Api } from './api'
 import type { User } from './types'
 import './recommendations.css'
+import { Services, VideoDetails } from './Related'
 
-const tabs = { 'for-you': 'For you', 'watchlist': 'Watchlist', 'for-you/lists/skipped': 'Skipped' }
+const tabs = {
+  'for-you': 'For you',
+  'watchlist': 'Watchlist',
+  'recommendations/movies': 'Movies',
+  'recommendations/tv': 'TV',
+  'for-you/lists/skipped': 'Skipped',
+}
 const modes = {
   'for-you': 'Personalized',
   'new': 'New releases',
@@ -32,6 +39,8 @@ type Card = {
   subtitle?: string
   overview?: string
   reason?: string
+  saved?: boolean
+  inLibrary?: boolean
 }
 type Results = { cards?: Card[]; items?: Card[]; mode?: string; builtAt?: string }
 type Props = { request: Api; writable: boolean; user: User }
@@ -65,6 +74,9 @@ export default function Recommendations({ request, writable, user }: Props) {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [detail, setDetail] = useState('')
+  const [availability, setAvailability] = useState<Record<string, string>>({})
+  const browsing = page === 'recommendations/movies' || page === 'recommendations/tv'
   const personal = page === 'for-you'
   const saved = page === 'watchlist'
   const path = page + (personal && mode ? '?mode=' + mode : '')
@@ -75,11 +87,62 @@ export default function Recommendations({ request, writable, user }: Props) {
     error: loadError,
   } = useQuery({
     queryKey: [...account, path],
-    queryFn: ({ signal }) => request<Results>(path, undefined, signal),
+    queryFn: async ({ signal }): Promise<Results> => {
+      if (!browsing) return request<Results>(path, undefined, signal)
+      const feed = await request<{ lanes: { items: (Card & { tmdbId: number })[] }[] }>(
+        path,
+        undefined,
+        signal
+      )
+      const mediaType = page === 'recommendations/movies' ? 'movie' : 'tv'
+      const unique = new Map<number, Card>()
+      for (const row of feed.lanes.flatMap((l) => l.items)) {
+        if (!unique.has(row.tmdbId))
+          unique.set(row.tmdbId, {
+            ...row,
+            mediaType,
+            key: mediaType + ':' + row.tmdbId,
+            externalId: String(row.tmdbId),
+          })
+      }
+      return { cards: Array.from(unique.values()) }
+    },
   })
   const cards = (data?.cards ?? data?.items ?? []).filter(
     (card) => !type || card.mediaType === type
   )
+  const videos = cards
+    .filter((c) => ['movie', 'tv'].includes(c.mediaType) && /^[1-9]\d*$/.test(c.externalId))
+    .slice(0, 12)
+  async function checkStreaming() {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const names: Record<string, string> = {}
+      for (const kind of ['movie', 'tv']) {
+        const tmdbIds = videos.filter((c) => c.mediaType === kind).map((c) => c.externalId)
+        if (!tmdbIds.length) continue
+        const batch = await request<{ providers: Record<string, { name: string }[]> }>(
+          'watch-providers/batch',
+          { type: kind, tmdbIds }
+        )
+        for (const [id, services] of Object.entries(batch.providers))
+          names[kind + ':' + id] = services.map((s) => s.name).join(' · ')
+      }
+      setAvailability(names)
+      setNotice(
+        Object.keys(names).length +
+          ' of ' +
+          videos.length +
+          ' checked titles have offers on selected services. Availability by JustWatch.'
+      )
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   async function refresh() {
     if (!writable || busy || !data?.mode) return
     setBusy(true)
@@ -107,6 +170,7 @@ export default function Recommendations({ request, writable, user }: Props) {
     try {
       await request(endpoint, body, undefined, method)
       await cache.invalidateQueries({ queryKey: account })
+      await cache.invalidateQueries({ queryKey: ['similar'] })
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -140,6 +204,8 @@ export default function Recommendations({ request, writable, user }: Props) {
                 setPage(key)
                 setError('')
                 setType('')
+                setDetail('')
+                setAvailability({})
               }}
             >
               {tabs[key]}
@@ -166,18 +232,20 @@ export default function Recommendations({ request, writable, user }: Props) {
               ))}
             </select>
           )}
-          <select
-            aria-label="Filter by media"
-            value={type}
-            onChange={(e) => setType(e.target.value)}
-          >
-            <option value="">All media</option>
-            {Object.entries(types).map(([key, title]) => (
-              <option key={key} value={key}>
-                {title}
-              </option>
-            ))}
-          </select>
+          {!browsing && (
+            <select
+              aria-label="Filter by media"
+              value={type}
+              onChange={(e) => setType(e.target.value)}
+            >
+              <option value="">All media</option>
+              {Object.entries(types).map(([key, title]) => (
+                <option key={key} value={key}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
       {personal && writable && (
@@ -192,7 +260,32 @@ export default function Recommendations({ request, writable, user }: Props) {
           </button>
         </div>
       )}
-      {personal && notice && <p role="status">{notice}</p>}
+      <Services request={request} writable={writable} />
+      <div className="rec-actions">
+        {videos.length > 0 && writable && (
+          <button disabled={busy} onClick={checkStreaming}>
+            Check streaming · first {videos.length} titles
+          </button>
+        )}
+        {writable && (page === 'for-you/lists/skipped' || saved) && cards.length > 0 && (
+          <button
+            disabled={busy}
+            onClick={() => {
+              if (
+                window.confirm(
+                  saved
+                    ? 'Clear your entire watchlist across all media?'
+                    : 'Clear all skipped titles across all media?'
+                )
+              )
+                void write(saved ? 'for-you/lists/saved' : page, 'DELETE')
+            }}
+          >
+            {saved ? 'Clear watchlist' : 'Clear skipped titles'}
+          </button>
+        )}
+      </div>
+      {notice && <p role="status">{notice}</p>}
       {error || loadError ? <p role="alert">{error || loadError?.message}</p> : null}
       {isLoading ? (
         <p role="status">Loading…</p>
@@ -209,24 +302,28 @@ export default function Recommendations({ request, writable, user }: Props) {
               <div className="rec-empty">
                 <Bookmark />
                 <h2>
-                  {type
-                    ? 'No matches'
-                    : personal
-                      ? 'No suggestions available'
-                      : saved
-                        ? 'Your watchlist is empty'
-                        : 'No skipped titles'}
+                  {browsing
+                    ? 'No suggestions available'
+                    : type
+                      ? 'No matches'
+                      : personal
+                        ? 'No suggestions available'
+                        : saved
+                          ? 'Your watchlist is empty'
+                          : 'No skipped titles'}
                 </h2>
                 <p>
-                  {type
-                    ? 'Try another media type.'
-                    : personal
-                      ? writable
-                        ? 'Refresh to find titles, or try a different mode.'
-                        : 'Try a different mode or revisit skipped titles.'
-                      : saved
-                        ? 'Save a title from For you to keep it here.'
-                        : 'Titles you skip in For you will appear here.'}
+                  {browsing
+                    ? 'Try another catalog.'
+                    : type
+                      ? 'Try another media type.'
+                      : personal
+                        ? writable
+                          ? 'Refresh to find titles, or try a different mode.'
+                          : 'Try a different mode or revisit skipped titles.'
+                        : saved
+                          ? 'Save a title from For you to keep it here.'
+                          : 'Titles you skip in For you will appear here.'}
                 </p>
               </div>
             ) : (
@@ -243,9 +340,30 @@ export default function Recommendations({ request, writable, user }: Props) {
                       <h2>{card.title || 'Untitled'}</h2>
                       {card.reason && <p>{card.reason}</p>}
                       {card.overview && <p className="rec-summary">{card.overview}</p>}
+                      {card.inLibrary && <small>In library</small>}
+                      {availability[card.key] && <small>{availability[card.key]}</small>}
+                      {['movie', 'tv'].includes(card.mediaType) &&
+                        /^[1-9]\d*$/.test(card.externalId) && (
+                          <div>
+                            <button
+                              aria-expanded={detail === card.key}
+                              onClick={() => setDetail(detail === card.key ? '' : card.key)}
+                            >
+                              Cast &amp; streaming {detail === card.key ? '−' : '+'}
+                            </button>
+                            {detail === card.key && (
+                              <VideoDetails
+                                request={request}
+                                kind={card.mediaType}
+                                id={card.externalId}
+                                title={card.title}
+                              />
+                            )}
+                          </div>
+                        )}
                       {writable && (
                         <div className="rec-actions">
-                          {saved ? (
+                          {saved || card.saved ? (
                             <button disabled={busy} onClick={() => act(card, 'remove')}>
                               <BookmarkMinus />
                               Remove
@@ -258,7 +376,7 @@ export default function Recommendations({ request, writable, user }: Props) {
                                   Save
                                 </button>
                               )}
-                              {personal ? (
+                              {personal || browsing ? (
                                 <button disabled={busy} onClick={() => act(card, 'skip')}>
                                   <SkipForward />
                                   Skip

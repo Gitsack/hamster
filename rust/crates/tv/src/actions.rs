@@ -1,5 +1,5 @@
 use super::*;
-use axum::routing::post;
+use axum::routing::{delete, post};
 use serde::Deserialize;
 
 pub fn admin_router() -> Router<PgPool> {
@@ -13,6 +13,7 @@ pub fn admin_router() -> Router<PgPool> {
             post(episode_request),
         )
         .route("/tvshows/{id}/season/{number}/episodes", post(add))
+        .route("/tvshows/{id}/episodes/{episodeId}", delete(remove))
 }
 
 #[derive(Deserialize)]
@@ -60,7 +61,7 @@ async fn editing(
     if manual && tmdb.is_some_and(|s| !s.trim().is_empty()) {
         return Err(error(
             StatusCode::CONFLICT,
-            "Only manual shows accept new episodes.",
+            "Only manual shows allow changes to the episode list.",
         ));
     }
     Ok(tx)
@@ -174,17 +175,98 @@ async fn add(
             "An episode number already exists. Nothing was added.",
         ));
     }
-    sqlx::query("UPDATE seasons SET episode_count=(SELECT count(*) FROM episodes WHERE season_id=$1),
-        requested=EXISTS(SELECT FROM episodes WHERE season_id=$1 AND requested),updated_at=now() WHERE id=$1")
-        .bind(season).execute(&mut *tx).await.map_err(database_error)?;
-    sqlx::query("UPDATE tv_shows SET season_count=(SELECT count(*) FROM seasons WHERE tv_show_id=$1 AND season_number>0),
-        episode_count=(SELECT count(*) FROM episodes WHERE tv_show_id=$1),updated_at=now() WHERE id=$1")
-        .bind(id).execute(&mut *tx).await.map_err(database_error)?;
+    recount(&mut tx, id, season).await?;
     tx.commit().await.map_err(database_error)?;
     Ok((
         StatusCode::CREATED,
         Json(json!({"id":season,"seasonNumber":n,"added":added})),
     ))
+}
+
+async fn recount(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    season: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE seasons SET episode_count=(SELECT count(*) FROM episodes WHERE season_id=$1),
+        requested=EXISTS(SELECT FROM episodes WHERE season_id=$1 AND requested),updated_at=now() WHERE id=$1")
+        .bind(season).execute(&mut **tx).await.map_err(database_error)?;
+    sqlx::query("UPDATE tv_shows SET season_count=(SELECT count(*) FROM seasons WHERE tv_show_id=$1 AND season_number>0),
+        episode_count=(SELECT count(*) FROM episodes WHERE tv_show_id=$1),updated_at=now() WHERE id=$1")
+        .bind(id).execute(&mut **tx).await.map_err(database_error)?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Removal {
+    confirm: bool,
+}
+
+async fn remove(
+    Extension(user): Extension<User>,
+    State(pool): State<PgPool>,
+    Path((id, episode)): Path<(Uuid, Uuid)>,
+    Json(data): Json<Removal>,
+) -> Result<Json<Value>, ApiError> {
+    if !data.confirm {
+        return Err(error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Confirm episode removal first.",
+        ));
+    }
+    let mut tx = editing(&pool, &user, id, true).await?;
+    // Take the row lock before checking dependencies. New FK references then wait,
+    // and dependencies committed during the lock wait are visible to the DELETE.
+    let (season, manual, requested): (Uuid, bool, bool) = sqlx::query_as(
+        "SELECT s.id, e.tmdb_id IS NULL AND e.imdb_id IS NULL AND s.tmdb_id IS NULL
+            AND t.imdb_id IS NULL AND t.tvdb_id IS NULL, e.requested IS TRUE
+         FROM episodes e JOIN seasons s ON s.id=e.season_id AND s.tv_show_id=e.tv_show_id
+         JOIN tv_shows t ON t.id=e.tv_show_id
+         WHERE e.tv_show_id=$1 AND e.id=$2 FOR UPDATE OF s,e",
+    )
+    .bind(id)
+    .bind(episode)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| missing("Episode not found"))?;
+    if !manual {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Only manual episodes can be removed.",
+        ));
+    }
+    if requested {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Cancel the episode request first.",
+        ));
+    }
+    let deleted = sqlx::query(
+        "DELETE FROM episodes WHERE id=$1 AND tv_show_id=$2
+         AND has_file IS FALSE AND episode_file_id IS NULL
+         AND NOT EXISTS(SELECT FROM episode_files WHERE episode_id=$1)
+         AND NOT EXISTS(SELECT FROM downloads WHERE episode_id=$1)
+         AND NOT EXISTS(SELECT FROM history WHERE episode_id=$1)
+         AND NOT EXISTS(SELECT FROM media_versions WHERE episode_id=$1)
+         AND NOT EXISTS(SELECT FROM blacklisted_releases WHERE episode_id=$1)",
+    )
+    .bind(episode)
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(database_error)?
+    .rows_affected();
+    if deleted != 1 {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "This episode has a file or related activity and cannot be removed.",
+        ));
+    }
+    recount(&mut tx, id, season).await?;
+    tx.commit().await.map_err(database_error)?;
+    Ok(Json(json!({"id":episode,"removed":true})))
 }
 
 #[cfg(test)]

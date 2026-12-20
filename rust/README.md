@@ -28,7 +28,7 @@ Replace the example email with yours. Use an unprivileged user with access to th
 
 ## Native setup and migration checks
 
-Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg with ffprobe. Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
+Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg 7+ with ffprobe. Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
 
 ```bash
 npm --prefix web ci
@@ -49,21 +49,23 @@ The native server starts **read-only**. Use an existing migrated database with a
 | HAMSTER_JOBS | false | Poll enabled clients for tracked transfers when writable |
 | HAMSTER_AUTO_IMPORT | false | With jobs and writes enabled, import eligible existing and future single-file transfers |
 | HAMSTER_NOTIFICATIONS | false | Set to true to send configured grab, download and import events. Explicit tests can contact configured services in write mode. |
+| HAMSTER_RESTORE_URL | unset | Optional separate, empty PostgreSQL database for a restore drill. The database name must start with hamster_recovery_. |
 | BACKUP_PATH | unset | Private directory for pg_dump archives outside web and media roots |
 | TMDB_API_KEY | unset | Enable TMDB lookups |
 | SECURE_COOKIES | false | Set to true behind HTTPS |
 
-Sessions expire after eight hours or on restart. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against Adonis.
+Standard sessions expire after eight hours or on restart. In Account, an administrator can enable household enrollment for one non-administrator. That member can sign in and enroll a trusted browser for up to 30 days. Changing the policy, signing out or restarting invalidates enrollment. No IP-based automatic sign-in is enabled. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against Adonis.
 
 ## Scope and compatibility
 
-The Rust client uses new endpoints where workflows changed. A raw API replacement for third-party clients is still in progress. The original route audit runs against a disposable server as a guest. A protected response confirms routing only. It cannot certify matching payloads or behavior.
+The Rust client uses new endpoints where workflows changed. Existing integrations should test their requests against a disposable copy. The original create routes accept supported catalog inputs. Search-on-add flags never send downloads automatically. Album creation does not dispatch individual songs. Removal protects files and referenced records. See [the API differences](COMPATIBILITY.md) before migrating. A raw API replacement for third-party clients is still in progress. The original route audit runs against a disposable server as a guest. A protected response confirms routing only. It cannot certify matching payloads or behavior.
 
-- Playback supports direct byte ranges and FFmpeg fallback. Progress and the music queue are browser-local. HLS, hardware configuration and subtitle management from the original application are outstanding.
-- Release search and client handoff require explicit selection. Format scoring is a preview. Legacy automatic searches, upgrade rules, scheduled maintenance and full rename workflows are outstanding.
-- The monitor covers SABnzbd, NZBGet, Transmission, Deluge and qBittorrent. NZBGet cancellation is disabled. See [import safeguards](crates/imports/README.md) for directory, album and ambiguous downloads. The importer keeps original files.
-- Notifications use supported HTTP providers. SMTP delivery, full account linking and every legacy list source are outstanding. Test connections with disposable services first.
-- See [backup and recovery](crates/system/README.md) for the offline restore procedure. Web restore and destructive media cleanup are unavailable.
+- Direct playback supports byte ranges. FFmpeg provides CPU transcoding, HLS on supported browsers and an MP4 fallback. Progress and the music queue are browser-local. Embedded text subtitles are converted on demand to WebVTT. Track settings filter the player menu. Original tracks are left intact. GPU encoding, bitmap captions and automatic subtitle sidecar management remain outside this build.
+- [Release selection](crates/search/README.md) scores against profiles and custom formats. Best-match downloads require confirmation. Legacy unattended RSS searches, automatic upgrades and the full Adonis scheduler are still outstanding. The Rust task controls manage the download monitor. Other scheduled tasks are visible for reference.
+- The monitor covers SABnzbd, NZBGet, Transmission, Deluge and qBittorrent. NZBGet cancellation is disabled. See [import safeguards](crates/imports/README.md) for directory, album and ambiguous downloads. **File links** disconnects records without erasing media. Recoverable download cleanup requires a writable download mount. The Compose default mounts downloads read-only.
+- **Manage** in an item sheet includes metadata refresh, file links, tags and relevant version or rename actions. Naming changes stay inside the current directory and leave sidecars untouched. Movie and TV copies use explicit jobs. Profile batches process at most ten originals. Promotion swaps database references. Verify available space and keep backups.
+- Lists support manual IMDb export or CSV and a Simkl snapshot for movie and TV imports. Simkl account links use device authorization. Optional JustWatch links use an unofficial API and may fall back to TMDB. External providers depend on their credentials, service behavior and availability. HTTP notifications cover grabs, completed transfers and imports. SMTP delivery and the complete legacy provider set are outstanding.
+- See [backup and recovery](crates/system/README.md). Restore copy targets a separate empty database. It leaves the running library in place.
 
 ## Development and checks
 
@@ -77,4 +79,8 @@ npm --prefix web test
 npm --prefix web run build
 ```
 
-For PostgreSQL tests use only a disposable local database named `hamster_smoke`. Follow [the workflow](../.github/workflows/rust-preview.yml) to install the parent application's test dependencies, apply migrations, export DATABASE_URL and TEST_DATABASE_URL and build the server. The fresh test creates and drops a separate random database and needs CREATEDB. Use `SHOW_ROUTE_GAPS=1 node tests/fresh.mjs` to print missing method/path pairs. The schema snapshot comes from `scripts/schema.py`, run with pg_dump configured for an empty, freshly migrated test installation.
+For PostgreSQL tests use only a disposable local database named `hamster_smoke`. Follow [the workflow](../.github/workflows/rust-preview.yml) to install the parent application's test dependencies, apply migrations, export DATABASE_URL and TEST_DATABASE_URL and build the server. The fresh test creates and drops a separate random database and needs CREATEDB. The fresh test checks all 314 original API declarations and fails on unmatched methods or paths. It also checks a backup and isolated restore, so provide matching pg_dump and pg_restore binaries. For Chromium coverage, install Playwright for Python with Chromium and run `HAMSTER_BROWSER_TEST=1 node tests/smoke.mjs` after building the client. CHROMIUM_PATH can point to an existing Chromium executable. The schema snapshot comes from `scripts/schema.py`, run with pg_dump configured for an empty, freshly migrated test installation.
+
+## Build measurements
+
+One Linux run on a shared nine-vCPU workspace used Cargo 1.100.1, a warm registry, a fresh target directory and the debug profile. The clean server build took 55.85 seconds. Server edits took 4.19, 1.98 and 1.56 seconds. A change to the movie crate took 1.56, 1.91 and 1.82 seconds. An initial check took 18.82 seconds and an incremental check took 0.50 seconds. Other work ran concurrently. These numbers exclude downloads, the web build, release optimization and Docker image creation.

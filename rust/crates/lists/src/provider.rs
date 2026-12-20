@@ -65,8 +65,7 @@ fn csv_items(data: &[u8], show: bool) -> Result<Vec<ListVideo>, Error> {
 }
 
 fn snapshot(mut snapshot: Value, show: bool) -> Result<Vec<ListVideo>, Error> {
-    let invalid =
-        || bad("No cached Simkl watchlist. Refresh the connected account in Adonis first.");
+    let invalid = || bad("No cached Simkl watchlist. Refresh the watchlist in Connections first.");
     if let Some(s) = snapshot.as_str() {
         snapshot = serde_json::from_str(s).map_err(|_| invalid())?
     }

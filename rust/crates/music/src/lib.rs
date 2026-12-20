@@ -1,4 +1,5 @@
-//! Cached music metadata only. Never fetch or persist tracks on a GET.
+//! Local music catalog. Only explicit recording searches query MusicBrainz.
+mod tracks;
 use axum::{
     Extension, Json, Router,
     extract::{Path, Query, State},
@@ -17,6 +18,9 @@ pub fn router() -> Router<PgPool> {
         .route("/artists/{id}", get(artist))
         .route("/albums", get(albums))
         .route("/albums/{id}", get(album))
+        .route("/albums/{id}/files", get(tracks::album_files))
+        .route("/tracks/files", get(tracks::files))
+        .route("/tracks/search", get(tracks::search))
 }
 
 type Error = (StatusCode, Json<Value>);

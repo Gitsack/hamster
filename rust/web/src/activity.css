@@ -106,3 +106,30 @@
     max-width: 100%;
   }
 }
+.activity-manage {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--panel);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.activity-manage summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.activity-manage > p,
+.activity-maint-row {
+  margin-top: 12px;
+}
+.activity-maint-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.activity-maint-row > div,
+.activity-maint-row select {
+  min-width: 0;
+  flex: 1 1 190px;
+}

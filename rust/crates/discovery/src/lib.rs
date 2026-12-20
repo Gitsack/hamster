@@ -1,6 +1,8 @@
 //! Admin-only discovery and atomic additions. Provider requests always precede writes.
+mod collection;
+mod enrich;
 mod providers;
-pub use providers::recommend;
+pub use providers::{recommend, recording_search, video_lookup};
 mod store;
 
 use axum::{
@@ -154,6 +156,8 @@ impl Addition {
 
 pub fn router() -> Router<PgPool> {
     Router::new()
+        .merge(enrich::router())
+        .merge(collection::router())
         .route("/discovery/search", get(search))
         .route("/discovery", post(add))
 }
@@ -170,6 +174,14 @@ async fn add(
     State(pool): State<PgPool>,
     Json(mut item): Json<Addition>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
+    let groups = prepare(&mut item).await?;
+    let mut tx = pool.begin().await.map_err(db)?;
+    let id = store::insert(&mut tx, &item, &groups).await?;
+    tx.commit().await.map_err(db)?;
+    Ok((StatusCode::CREATED, Json(json!({"id":id}))))
+}
+
+async fn prepare(item: &mut Addition) -> Result<Vec<Group>, Error> {
     item.validate()?;
     let groups = if let (Tvshows, Some(id)) = (item.kind, item.data.provider_id.as_deref()) {
         providers::seasons(id).await?
@@ -194,10 +206,7 @@ async fn add(
     } else {
         Vec::new()
     };
-    let mut tx = pool.begin().await.map_err(db)?;
-    let id = store::insert(&mut tx, &item, &groups).await?;
-    tx.commit().await.map_err(db)?;
-    Ok((StatusCode::CREATED, Json(json!({"id":id}))))
+    Ok(groups)
 }
 
 /// A provider list contains titles rather than complete episode guides. Reuse

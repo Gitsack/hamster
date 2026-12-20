@@ -1,6 +1,7 @@
 , filtered AS (
     SELECT * FROM classified WHERE status = ANY($1)
-      AND ($2 = 'all' OR ($2 = 'attention' AND severity = 'error')
+      AND archived = ($2 = 'archived')
+      AND ($2 IN ('all','archived') OR ($2 = 'attention' AND severity = 'error')
         OR ($2 = 'routine' AND severity IN ('warning','info')))
 ), page AS (
     SELECT * FROM filtered ORDER BY

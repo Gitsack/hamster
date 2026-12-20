@@ -10,6 +10,8 @@ fn sample() -> Profile {
         quality: "small".into(),
         audio: "stereo".into(),
         subtitles: true,
+        for_movies: Some(true),
+        for_tv: Some(true),
     }
 }
 #[test]
@@ -83,6 +85,9 @@ async fn creates_and_plays_a_smaller_copy() -> Result<(), sqlx::Error> {
         .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
         .await?;
     sqlx::raw_sql("SET search_path TO pg_temp,pg_catalog;
+        CREATE TEMP TABLE tv_shows (LIKE public.tv_shows INCLUDING DEFAULTS);
+        CREATE TEMP TABLE episodes (LIKE public.episodes INCLUDING DEFAULTS);
+        CREATE TEMP TABLE episode_files (LIKE public.episode_files INCLUDING DEFAULTS);
         CREATE TEMP TABLE root_folders (LIKE public.root_folders INCLUDING DEFAULTS);
         CREATE TEMP TABLE movies (LIKE public.movies INCLUDING DEFAULTS);
         CREATE TEMP TABLE movie_files (LIKE public.movie_files INCLUDING DEFAULTS);
@@ -125,7 +130,7 @@ async fn creates_and_plays_a_smaller_copy() -> Result<(), sqlx::Error> {
     );
     let id: Uuid = serde_json::from_value(copy["id"].clone()).unwrap();
     let response = download(
-        State(pool),
+        State(pool.clone()),
         Path(id),
         Query(Options { play: true }),
         Method::GET,
@@ -138,5 +143,166 @@ async fn creates_and_plays_a_smaller_copy() -> Result<(), sqlx::Error> {
         .await
         .unwrap();
     assert_eq!(&bytes[4..8], b"ftyp");
+    assert!(
+        queue::launch(pool.clone(), profile_id, queue::Scope::Movies, 11)
+            .await
+            .is_err()
+    );
+    fs::write(tmp.path().join("Second.mkv"), &original).unwrap();
+    fs::write(tmp.path().join("TV.mkv"), &original).unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO movies(title,sort_title,root_folder_id,created_at)
+        SELECT 'Second','Second',id,now() FROM root_folders;
+        INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at)
+        SELECT id,'Second.mkv',120000,now() FROM movies WHERE title='Second';
+        INSERT INTO tv_shows(title,sort_title,root_folder_id,created_at)
+        SELECT 'TV','TV',id,now() FROM root_folders;
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,has_file,created_at)
+        SELECT id,gen_random_uuid(),1,1,true,now() FROM tv_shows;
+        INSERT INTO episode_files(episode_id,tv_show_id,relative_path,size_bytes,created_at)
+        SELECT id,tv_show_id,'TV.mkv',120000,now() FROM episodes;",
+    )
+    .execute(&pool)
+    .await?;
+    let Json(batch) = queue::launch(pool.clone(), profile_id, queue::Scope::Movies, 5)
+        .await
+        .unwrap();
+    assert_eq!(batch["queued"], 1);
+    drop(
+        tokio::time::timeout(Duration::from_secs(30), ENCODER.acquire())
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    assert!(tmp.path().join("Second - Mobile.mkv").exists());
+    let show: Uuid = sqlx::query_scalar("SELECT id FROM tv_shows")
+        .fetch_one(&pool)
+        .await?;
+    let episode: Uuid = sqlx::query_scalar("SELECT id FROM episodes")
+        .fetch_one(&pool)
+        .await?;
+    assert!(
+        queue::launch(
+            pool.clone(),
+            profile_id,
+            queue::Scope::Tv(Uuid::new_v4(), Some(episode), None),
+            1
+        )
+        .await
+        .is_err()
+    );
+    let Json(batch) = queue::launch(
+        pool.clone(),
+        profile_id,
+        queue::Scope::Tv(show, None, Some(1)),
+        5,
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch["queued"], 1);
+    drop(
+        tokio::time::timeout(Duration::from_secs(30), ENCODER.acquire())
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    let Json(tv) = queue::episodes(State(pool.clone()), Path(show))
+        .await
+        .unwrap();
+    assert_eq!(tv["versions"][0]["episode"]["id"], json!(episode));
+    assert_eq!(tv["versions"][0]["status"], "ready");
+    assert_eq!(fs::read(tmp.path().join("TV.mkv")).unwrap(), original);
+    assert_eq!(fs::read(tmp.path().join("Second.mkv")).unwrap(), original);
+    sqlx::query(r#"UPDATE movie_files SET quality='BluRay',media_info='{"codec":"ffv1"}' WHERE movie_id=$1"#).bind(movie).execute(&pool).await?;
+    sqlx::query("UPDATE episode_files SET size_bytes=$1")
+        .bind(original.len() as i64)
+        .execute(&pool)
+        .await?;
+    for (row, series, table, path, primary) in [
+        (copy, None, "movie_files", "Source.mkv", movie),
+        (
+            &tv["versions"][0],
+            Some(show),
+            "episode_files",
+            "TV.mkv",
+            episode,
+        ),
+    ] {
+        let uid: Uuid = serde_json::from_value(row["id"].clone()).unwrap();
+        let body = |action: &str, path: &str| {
+            Json(swap::Confirm {
+                version_id: uid,
+                confirm: action.into(),
+                path: path.into(),
+            })
+        };
+        let secondary = row["path"].as_str().unwrap();
+        let change = |action: &str, path: &str| {
+            let b = body(action, path);
+            let state = State(pool.clone());
+            async move {
+                match series {
+                    Some(show) => swap::episode(state, Path(show), b).await,
+                    None => swap::movie(state, Path(uid), b).await,
+                }
+            }
+        };
+        let key = if series.is_some() {
+            "episode_id"
+        } else {
+            "movie_id"
+        };
+        let query = format!(
+            "SELECT relative_path,size_bytes,quality,media_info::text,version_label FROM {table} WHERE {key}=$1"
+        );
+        let read = || {
+            sqlx::query_as::<_, (String, i64, Option<String>, Option<String>, Option<String>)>(
+                &query,
+            )
+            .bind(primary)
+            .fetch_one(&pool)
+        };
+        let before = read().await?;
+        assert!(
+            swap::episode(
+                State(pool.clone()),
+                Path(Uuid::new_v4()),
+                body("promote", secondary)
+            )
+            .await
+            .is_err()
+        );
+        assert!(change("restore", secondary).await.is_err());
+        assert_eq!(read().await?, before);
+        // Force failure of the second update and verify no primary change escaped.
+        sqlx::query("ALTER TABLE media_versions ADD CONSTRAINT force_failure CHECK (encoder <> 'rust-original')").execute(&pool).await?;
+        assert!(change("promote", secondary).await.is_err());
+        assert_eq!(read().await?, before);
+        sqlx::query("ALTER TABLE media_versions DROP CONSTRAINT force_failure")
+            .execute(&pool)
+            .await?;
+        let _ = change("promote", secondary).await.unwrap();
+        let after = read().await?;
+        assert_eq!(after.0, secondary);
+        assert_eq!(after.4.as_deref(), Some("Mobile"));
+        assert!(change("promote", secondary).await.is_err());
+        assert!(
+            swap::unlink(State(pool.clone()), Path(uid), body("unlink", path))
+                .await
+                .is_err()
+        );
+        let _ = change("restore", path).await.unwrap();
+        assert_eq!(read().await?, before);
+        assert!(
+            swap::unlink(State(pool.clone()), Path(uid), body("promote", secondary))
+                .await
+                .is_err()
+        );
+        let _ = swap::unlink(State(pool.clone()), Path(uid), body("unlink", secondary))
+            .await
+            .unwrap();
+        assert!(tmp.path().join(secondary).is_file());
+        assert_eq!(fs::read(tmp.path().join(path)).unwrap(), original);
+    }
     Ok(())
 }

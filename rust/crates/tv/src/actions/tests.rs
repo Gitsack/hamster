@@ -34,6 +34,18 @@ async fn non_admin_cannot_edit() {
     let mut reader = admin();
     reader.0.is_admin = false;
     assert_eq!(
+        remove(
+            reader.clone(),
+            State(pool.clone()),
+            Path((Uuid::nil(), Uuid::nil())),
+            Json(Removal { confirm: true })
+        )
+        .await
+        .unwrap_err()
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
         add(reader, State(pool), Path((Uuid::nil(), 1)), batch(1))
             .await
             .unwrap_err()
@@ -52,7 +64,16 @@ async fn manual_episodes_and_scoped_requests() -> Result<(), sqlx::Error> {
     sqlx::query("SET search_path TO pg_temp, pg_catalog")
         .execute(&pool)
         .await?;
-    for name in ["tv_shows", "seasons", "episodes"] {
+    for name in [
+        "tv_shows",
+        "seasons",
+        "episodes",
+        "episode_files",
+        "downloads",
+        "history",
+        "media_versions",
+        "blacklisted_releases",
+    ] {
         sqlx::query(&format!(
             "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES)"
         ))
@@ -132,6 +153,105 @@ async fn manual_episodes_and_scoped_requests() -> Result<(), sqlx::Error> {
             .fetch_one(&pool)
             .await?
     );
+    let delete = |show, episode, confirm| {
+        remove(
+            admin(),
+            State(pool.clone()),
+            Path((show, episode)),
+            Json(Removal { confirm }),
+        )
+    };
+    assert_eq!(
+        delete(id, ep, true).await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    let target: Uuid =
+        sqlx::query_scalar("SELECT id FROM episodes WHERE season_number=1 AND episode_number=2")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        delete(id, target, false).await.unwrap_err().0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        delete(other, target, true).await.unwrap_err().0,
+        StatusCode::CONFLICT
+    );
+    sqlx::query("UPDATE tv_shows SET tmdb_id=NULL WHERE id=$1")
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        delete(other, target, true).await.unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+    for field in [
+        "episode_file_id=gen_random_uuid()",
+        "tmdb_id='111'",
+        "requested=true",
+    ] {
+        sqlx::query(&format!("UPDATE episodes SET {field} WHERE id=$1"))
+            .bind(target)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            delete(id, target, true).await.unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        sqlx::query(
+            "UPDATE episodes SET episode_file_id=NULL, tmdb_id=NULL,requested=false WHERE id=$1",
+        )
+        .bind(target)
+        .execute(&pool)
+        .await?;
+    }
+    for (table, values) in [
+        (
+            "episode_files",
+            "(episode_id,tv_show_id,relative_path,size_bytes,created_at) VALUES($1,$1,'file.mkv',100,now())",
+        ),
+        (
+            "downloads",
+            "(episode_id,title,status,created_at) VALUES($1,'Show','queued',now())",
+        ),
+        (
+            "history",
+            "(episode_id,event_type,created_at) VALUES($1,'grabbed',now())",
+        ),
+        (
+            "media_versions",
+            "(episode_id,label,created_at) VALUES($1,'test',now())",
+        ),
+        (
+            "blacklisted_releases",
+            "(episode_id,guid,indexer,title,reason,failure_type,blacklisted_at,expires_at,created_at) VALUES($1,'1','test','Show','test','test',now(),now(),now())",
+        ),
+    ] {
+        sqlx::query(&format!("INSERT INTO {table} {values}"))
+            .bind(target)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            delete(id, target, true).await.unwrap_err().0,
+            StatusCode::CONFLICT,
+            "{table}"
+        );
+        assert_eq!(
+            sqlx::query(&format!("DELETE FROM {table} WHERE episode_id=$1"))
+                .bind(target)
+                .execute(&pool)
+                .await?
+                .rows_affected(),
+            1
+        );
+    }
+    assert_eq!(delete(id, target, true).await.unwrap().0["removed"], true);
+    assert_eq!(
+        delete(id, target, true).await.unwrap_err().0,
+        StatusCode::NOT_FOUND
+    );
+    let counts:(i32,i32,bool)=sqlx::query_as("SELECT t.episode_count,s.episode_count,s.requested FROM tv_shows t JOIN seasons s ON s.tv_show_id=t.id WHERE t.id=$1 AND s.season_number=1").bind(id).fetch_one(&pool).await?;
+    assert_eq!(counts, (5, 3, false));
     pool.close().await;
     Ok(())
 }

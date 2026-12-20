@@ -122,6 +122,27 @@ fn busy() -> Error {
         "Another lookup is in progress. Try again shortly.",
     )
 }
+pub async fn recording_search(q: &str, artist: &str) -> Result<Value, Error> {
+    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
+    let query = if artist.is_empty() {
+        q.to_owned()
+    } else {
+        format!("{q} AND artist:{artist}")
+    };
+    let c = client()?;
+    pace(&MUSIC, 1100).await;
+    let data = get(c.get("https://musicbrainz.org/ws/2/recording/").query(&[
+        ("query", query.as_str()),
+        ("limit", "25"),
+        ("fmt", "json"),
+    ]))
+    .await?;
+    if !data["recordings"].is_array() {
+        return Err(upstream());
+    }
+    Ok(data)
+}
+
 pub async fn search(kind: Kind, q: &str) -> Result<Vec<Metadata>, Error> {
     let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
     let c = client()?;
@@ -222,7 +243,7 @@ pub async fn seasons(id: &str) -> Result<Vec<Group>, Error> {
     .map_err(|_| upstream())?
 }
 
-fn track_groups(data: &Value) -> Result<Vec<Group>, Error> {
+fn track_groups(data: &Value) -> Result<(Vec<Group>, Vec<Value>), Error> {
     // Prefer a complete official edition, keeping its disc and track positions.
     let releases = data["releases"].as_array().ok_or_else(upstream)?;
     for official in [true, false] {
@@ -237,6 +258,7 @@ fn track_groups(data: &Value) -> Result<Vec<Group>, Error> {
                 continue;
             }
             let mut groups = Vec::<Group>::new();
+            let mut details = Vec::new();
             let mut total = 0;
             for (i, disc) in discs.iter().enumerate() {
                 let Some(tracks) = disc["tracks"].as_array() else {
@@ -266,6 +288,9 @@ fn track_groups(data: &Value) -> Result<Vec<Group>, Error> {
                     if entries.iter().any(|(pos, _)| *pos == n) {
                         continue 'edition;
                     }
+                    details.push(json!({"musicbrainzId":track["id"],"title":title,"position":n,
+                        "discNumber":number,"duration":track["length"].as_f64().map(|ms|(ms/1000.).round() as u64),
+                        "artistName":track["artist-credit"][0]["name"]}));
                     entries.push((n, title.chars().take(500).collect()));
                 }
                 groups.push(Group {
@@ -274,7 +299,7 @@ fn track_groups(data: &Value) -> Result<Vec<Group>, Error> {
                     entries,
                 });
             }
-            return Ok(groups);
+            return Ok((groups, details));
         }
     }
     Err(bad(
@@ -291,6 +316,9 @@ fn position(row: &Value, index: usize) -> i32 {
 }
 
 pub async fn tracks(id: &str) -> Result<Vec<Group>, Error> {
+    Ok(track_data(id).await?.0)
+}
+pub async fn track_data(id: &str) -> Result<(Vec<Group>, Vec<Value>), Error> {
     let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
     let c = client()?;
     pace(&MUSIC, 1100).await;
@@ -308,6 +336,36 @@ pub async fn tracks(id: &str) -> Result<Vec<Group>, Error> {
         )
     })?;
     track_groups(&data)
+}
+
+pub async fn metadata(kind: Kind, id: &str, related: bool) -> Result<Value, Error> {
+    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
+    let c = client()?;
+    match kind {
+        Movies | Tvshows => {
+            let category = if kind == Movies { "movie" } else { "tv" };
+            tmdb(&c, &format!("{category}/{id}"), None).await
+        }
+        Books | Authors => {
+            let suffix = if related {
+                "/works.json?limit=100"
+            } else {
+                ".json"
+            };
+            get(c.get(format!("https://openlibrary.org{id}{suffix}"))).await
+        }
+        Artists | Albums => {
+            let endpoint = match (kind, related) {
+                (Artists, true) => {
+                    format!("release-group?artist={id}&inc=artist-credits&limit=100&fmt=json")
+                }
+                (Artists, false) => format!("artist/{id}?fmt=json"),
+                _ => format!("release-group/{id}?inc=artist-credits&fmt=json"),
+            };
+            pace(&MUSIC, 1100).await;
+            get(c.get(format!("https://musicbrainz.org/ws/2/{endpoint}"))).await
+        }
+    }
 }
 
 /// Bounded candidates for an explicit, authenticated refresh. Only a public
@@ -403,6 +461,26 @@ fn card(kind: &str, d: Metadata, reason: &str) -> Option<Value> {
     Some(card)
 }
 
+/// Bounded TMDB lookups used by recommendation and streaming availability views.
+/// Keep route construction here so callers cannot supply arbitrary URLs.
+pub async fn video_lookup(kind: &str, id: u32, operation: &str) -> Result<Value, Error> {
+    if !matches!(kind, "movie" | "tv") {
+        return Err(bad("Invalid media type"));
+    }
+    let path = match operation {
+        "popular" | "top_rated" => format!("{kind}/{operation}"),
+        "similar" | "recommendations" if id > 0 => format!("{kind}/{id}/{operation}"),
+        "extras" if id > 0 => format!("{kind}/{id}?append_to_response=credits,videos"),
+        "watch" if id > 0 => format!("{kind}/{id}/watch/providers"),
+        region if region.len() == 2 && region.bytes().all(|c| c.is_ascii_uppercase()) => {
+            format!("watch/providers/{kind}?watch_region={region}")
+        }
+        _ => return Err(bad("Invalid video lookup")),
+    };
+    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
+    tmdb(&client()?, &path, None).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,7 +491,8 @@ mod tests {
             {"status":"Official","media":[{"track-count":2,"tracks":[{"title":"missing"}]}]},
             {"status":"Official","media":[{"tracks":[{"position":2,"title":"Intro"}]},{"tracks":[{"recording":{"title":"Finale"}}]}]}
         ]});
-        let groups = track_groups(&data).unwrap();
+        let (groups, details) = track_groups(&data).unwrap();
+        assert_eq!(details[0]["position"], 2);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].entries[0], (2, "Intro".into()));
         assert_eq!(groups[1].entries[0], (1, "Finale".into()));

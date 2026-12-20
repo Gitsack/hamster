@@ -49,6 +49,7 @@ export default function Account({ request, writable, user }: Props) {
         profile={profile.data}
         refresh={() => profile.refetch()}
       />
+      {writable && <Household request={request} user={user} />}
       <ApiKeys request={request} writable={writable} user={user} />
       {writable && <PasswordForm request={request} />}
     </section>
@@ -330,5 +331,89 @@ function ApiKeys({ request, writable, user }: Props) {
         ))}
       {error && <p role="alert">{error}</p>}
     </section>
+  )
+}
+
+function Household({ request, user }: Pick<Props, 'request' | 'user'>) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const data = useQuery({
+    queryKey: ['household', user.id],
+    queryFn: async ({ signal }) => {
+      if (!user.isAdmin)
+        return {
+          available: (await request<{ available: boolean }>('user/household', undefined, signal))
+            .available,
+          users: [],
+          id: '',
+        }
+      const [accounts, policy] = await Promise.all([
+        request<User[]>('users', undefined, signal),
+        request<{ options: { enabled: boolean; userId: string | null } }>(
+          'settings/local-access',
+          undefined,
+          signal
+        ),
+      ])
+      return {
+        available: true,
+        users: accounts.filter((a) => !a.isAdmin),
+        id: policy.options.enabled ? (policy.options.userId ?? '') : '',
+      }
+    },
+  })
+  if (!data.data?.available) return null
+  async function apply(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const id = String(new FormData(e.currentTarget).get('member') ?? '')
+    setBusy(true)
+    try {
+      if (user.isAdmin) {
+        await request(
+          'settings/local-access',
+          { userId: id || null, enabled: !!id },
+          undefined,
+          'PUT'
+        )
+        await data.refetch()
+        setMessage('Saved. Previously enrolled browsers were signed out.')
+      } else {
+        await request('user/household', {})
+        setMessage('This browser will stay signed in for up to 30 days.')
+      }
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Update failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form onSubmit={apply}>
+      <h2>Household access</h2>
+      <p>
+        {user.isAdmin
+          ? 'Choose a member who can keep a signed-in browser for up to 30 days. Saving revokes existing enrollments.'
+          : 'Only enroll a browser you trust. Signing out or restarting the server ends access.'}
+      </p>
+      {user.isAdmin && (
+        <fieldset>
+          <label>
+            Member
+            <select key={data.data.id} name="member" defaultValue={data.data.id}>
+              <option value="">Disabled</option>
+              {data.data.users.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.email}
+                </option>
+              ))}
+            </select>
+          </label>
+        </fieldset>
+      )}
+      <button disabled={busy}>
+        {user.isAdmin ? 'Save household access' : 'Enroll this browser'}
+      </button>
+      {message && <p role="status">{message}</p>}
+    </form>
   )
 }

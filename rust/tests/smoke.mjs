@@ -268,6 +268,9 @@ async function check() {
     ).status,
     403
   )
+  await request('/settings/naming-patterns', 200, token)
+  await request('/settings/playback', 200, token)
+  await request('/imports/roots', 200, token)
   const roots = await request('/scan-roots', 200, token)
   assert.ok(roots.some((root) => root.id === id))
   await request('/scan-preview', 404, token, { rootFolderId: randomUUID() })
@@ -303,6 +306,8 @@ try {
     env: {
       ...process.env,
       HAMSTER_WRITABLE: 'false',
+      HAMSTER_MEDIA_ROOT: folder,
+      WEB_DIR: fileURLToPath(new URL('../web/dist', import.meta.url)),
       HAMSTER_JOBS: 'false',
       HAMSTER_AUTO_IMPORT: 'false',
       HAMSTER_NOTIFICATIONS: 'false',
@@ -323,6 +328,13 @@ try {
       if (error.cause?.code !== 'ECONNREFUSED' || attempt === 99) throw error
       await sleep(100)
     }
+  }
+  if (process.env.HAMSTER_BROWSER_TEST === '1') {
+    execFileSync('python3', [fileURLToPath(new URL('browser.py', import.meta.url))], {
+      env: { ...process.env, TEST_EMAIL: email, TEST_PASSWORD: password },
+      stdio: 'inherit',
+      timeout: 120000,
+    })
   }
   await check()
 } finally {

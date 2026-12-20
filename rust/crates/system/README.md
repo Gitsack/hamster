@@ -26,3 +26,9 @@ psql --dbname=hamster_restore_test --command='SELECT count(*) FROM users'
 ```
 
 Check table counts and application behavior with a separate read-only server. Do not start background jobs or connect external services during verification. The Rust API deliberately provides no restore, arbitrary path or deletion endpoint.
+
+## Restore a copy from the web app
+
+Set HAMSTER_RESTORE_URL to a **separate, empty** PostgreSQL database named with the prefix `hamster_recovery_`. Use a restricted database role with privileges for that database only. Install pg_restore compatible with the archive. Keep the backup path private and use only trusted archives created by your server. Restoring SQL archives runs code with the recovery role's database privileges.
+
+Open **System → Database backups → Restore copy** and confirm the archive. Hamster checks for an empty public schema and invokes pg_restore in a single transaction. A successful restore leaves the server connected to its original database. Inspect the recovery copy before any manual switchover. **Delete archive** permanently removes the selected dump after confirmation.

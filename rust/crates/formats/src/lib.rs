@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 mod scoring;
-pub use scoring::evaluate_release;
+pub use scoring::{ReleaseScorer, evaluate_release};
 use scoring::{custom_scores, matches_format};
 
 pub fn router() -> Router<PgPool> {

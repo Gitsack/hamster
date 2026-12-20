@@ -1,7 +1,10 @@
 //! Authenticated playback and downloads. All public IDs refer to file records
 //! except album artwork and playlists. Only the database chooses paths.
 pub mod file;
+mod hls;
 mod music;
+mod settings;
+mod subtitles;
 
 use axum::{
     Extension, Json, Router,
@@ -18,6 +21,9 @@ use uuid::Uuid;
 
 pub fn router() -> Router<PgPool> {
     Router::new()
+        .merge(hls::router())
+        .merge(settings::router())
+        .merge(subtitles::router())
         .route("/playback/{kind}/{id}", get(stream))
         .route("/playback/{kind}/{id}/info", get(info))
         .route("/playback/info/{id}", get(music::track))
@@ -122,7 +128,17 @@ async fn stream(
             )
                 .into_response());
         }
-        return hamster_transcode::stream(media.file, audio, query.start).await;
+        if audio {
+            return hamster_transcode::stream(media.file, true, query.start).await;
+        }
+        return hamster_transcode::configured(
+            media.file,
+            false,
+            query.start,
+            settings::load(&pool).await?.video(),
+            false,
+        )
+        .await;
     }
     media.serve(headers, method == Method::HEAD, false).await
 }

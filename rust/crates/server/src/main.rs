@@ -42,7 +42,13 @@ async fn policy(
         {
             return Err(StatusCode::FORBIDDEN);
         }
-        let preview = path == "/customformats/test"
+        let ephemeral = (req.method() == axum::http::Method::POST && path == "/playback/hls")
+            || (req.method() == axum::http::Method::DELETE
+                && path
+                    .strip_prefix("/playback/hls/")
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()));
+        let preview = ephemeral
+            || matches!(path, "/customformats/test" | "/watch-providers/batch")
             || matches!(
                 path.split('/').collect::<Vec<_>>().as_slice(),
                 ["", "qualityprofiles", _, "test"]
@@ -62,6 +68,7 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
         .merge(hamster_watchlist::router())
         .merge(calendar::router())
         .merge(hamster_account::router())
+        .merge(hamster_auth::household::router())
         .merge(hamster_playback::router())
         .merge(hamster_jobs::router())
         .merge(
@@ -77,6 +84,8 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
                 .merge(hamster_versions::router())
                 .merge(hamster_tv::admin_router())
                 .merge(hamster_lists::router())
+                .merge(hamster_naming::router())
+                .merge(hamster_connections::router())
                 .route_layer(middleware::from_fn(admin)),
         )
         .route(

@@ -35,3 +35,5 @@ hamster-integrations = { path = "../integrations" }
 hamster-watchlist = { path = "../watchlist" }
 hamster-versions = { path = "../versions" }
 hamster-lists = { path = "../lists" }
+hamster-naming = { path = "../naming" }
+hamster-connections = { path = "../connections" }

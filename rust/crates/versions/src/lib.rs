@@ -1,6 +1,8 @@
-//! Admin-only, explicit movie copy creation. No automatic backfill, promotion
+//! Admin-only, explicit movie and episode copy creation. No automatic backfill, promotion
 //! or removal of original files. The server applies its write guard.
 mod encode;
+mod queue;
+mod swap;
 #[cfg(test)]
 mod tests;
 use axum::{
@@ -24,8 +26,22 @@ pub fn router() -> Router<PgPool> {
             "/versionprofiles/{id}",
             axum::routing::put(update).delete(remove),
         )
+        .route(
+            "/tvshows/{id}/versions",
+            get(queue::episodes).post(queue::tv),
+        )
+        .route(
+            "/versionprofiles/{id}/backfill",
+            axum::routing::post(queue::backfill),
+        )
         .route("/movies/{id}/versions", get(list).post(start))
         .route("/versions/{id}/download", get(download))
+        .route("/versions/{id}/promote", axum::routing::post(swap::movie))
+        .route(
+            "/tvshows/{id}/versions/promote",
+            axum::routing::post(swap::episode),
+        )
+        .route("/versions/{id}", axum::routing::delete(swap::unlink))
 }
 
 type Error = (StatusCode, Json<Value>);
@@ -60,6 +76,10 @@ struct Profile {
     quality: String,
     audio: String,
     subtitles: bool,
+    #[serde(default)]
+    for_movies: Option<bool>,
+    #[serde(default)]
+    for_tv: Option<bool>,
 }
 impl Profile {
     fn validate(&self) -> Result<(), Error> {
@@ -99,11 +119,27 @@ async fn update(State(pool): State<PgPool>, Path(id): Path<Uuid>, Json(p): Json<
 }
 async fn save(pool: &PgPool, id: Option<Uuid>, p: Profile) -> Reply {
     p.validate()?;
+    let (movies, tv) = if let Some(id) = id {
+        let (movies, tv) = sqlx::query_as::<_, (bool, bool)>(
+            "SELECT for_movies,for_tv FROM version_profiles WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?
+        .ok_or_else(missing)?;
+        (p.for_movies.unwrap_or(movies), p.for_tv.unwrap_or(tv))
+    } else {
+        (p.for_movies.unwrap_or(true), p.for_tv.unwrap_or(false))
+    };
+    if !movies && !tv {
+        return Err(bad("Select movies or TV."));
+    }
     let sql = if id.is_some() {
-        "UPDATE version_profiles SET name=$1,max_height=$3,quality=$4,audio=$5,subtitles=$6,updated_at=now() WHERE label=$2 AND id=$7 AND for_movies"
+        "UPDATE version_profiles SET name=$1,max_height=$3,quality=$4,audio=$5,subtitles=$6,for_movies=$8,for_tv=$9,updated_at=now() WHERE label=$2 AND id=$7"
     } else {
         "INSERT INTO version_profiles(name,label,max_height,quality,audio,subtitles,id,for_movies,for_tv,auto,created_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,true,false,false,now())"
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,false,now())"
     };
     let id = id.unwrap_or_else(Uuid::new_v4);
     let result = sqlx::query(sql)
@@ -114,13 +150,15 @@ async fn save(pool: &PgPool, id: Option<Uuid>, p: Profile) -> Reply {
         .bind(p.audio)
         .bind(p.subtitles)
         .bind(id)
+        .bind(movies)
+        .bind(tv)
         .execute(pool)
         .await
         .map_err(db)?;
     if result.rows_affected() == 0 {
         return Err(bad("Check the movie profile and keep its existing label."));
     }
-    load(pool, true)
+    load(pool, false)
         .await?
         .into_iter()
         .find(|row| row["id"] == json!(id))
@@ -128,13 +166,13 @@ async fn save(pool: &PgPool, id: Option<Uuid>, p: Profile) -> Reply {
         .ok_or_else(missing)
 }
 async fn remove(State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Reply {
-    let result=sqlx::query("DELETE FROM version_profiles WHERE id=$1 AND for_movies AND NOT for_tv AND NOT auto
+    let result=sqlx::query("DELETE FROM version_profiles WHERE id=$1 AND NOT auto
         AND NOT EXISTS(SELECT 1 FROM media_versions WHERE profile_id=$1 AND status IN ('queued','encoding'))")
         .bind(id).execute(&pool).await.map_err(db)?;
     if result.rows_affected() == 0 {
         return Err(error(
             StatusCode::CONFLICT,
-            "Only inactive, manual movie profiles can be removed.",
+            "Only inactive, manual profiles can be removed.",
         ));
     }
     Ok(Json(json!({"id":id,"deleted":true})))
@@ -143,7 +181,7 @@ async fn list(State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Reply {
     let versions=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'profileId',profile_id,'label',label,
         'status',status,'path',relative_path,'size',size_bytes,'error',error,'encoder',encoder,'completedAt',completed_at,
         'downloadUrl',CASE WHEN status='ready' THEN '/api/v1/versions/'||id||'/download' END,
-        'retry',status='failed' OR (status='encoding' AND encoder='libx264' AND heartbeat_at < now()-interval '10 minutes'))
+        'retry',status='failed' OR (status IN ('encoding','queued') AND encoder IN ('libx264','rust-queue') AND heartbeat_at < now()-interval '10 minutes'))
         FROM media_versions WHERE movie_id=$1 ORDER BY created_at").bind(id).fetch_all(&pool).await.map_err(db)?;
     Ok(Json(
         json!({"versions":versions,"profiles":load(&pool,true).await?}),
@@ -161,61 +199,45 @@ async fn start(
     Path(movie): Path<Uuid>,
     Json(make): Json<Make>,
 ) -> Reply {
-    let slot = ENCODER.try_acquire().map_err(|_| {
-        error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Another copy is being encoded.",
-        )
-    })?;
-    let p = load(&pool, true)
-        .await?
-        .into_iter()
-        .find(|v| v["id"] == json!(make.profile_id))
-        .ok_or_else(missing)?;
-    let profile: Profile = serde_json::from_value(p).map_err(|_| bad("Invalid profile"))?;
-    profile.validate()?;
-    let (root,path)=sqlx::query_as::<_,(String,String)>("SELECT r.path,f.relative_path FROM movie_files f
-        JOIN movies m ON f.movie_id=m.id JOIN root_folders r ON r.id=m.root_folder_id
-        WHERE m.id=$1 AND f.version_label IS NULL ORDER BY coalesce(f.date_added,f.created_at) DESC,f.id LIMIT 1")
-        .bind(movie).fetch_optional(&pool).await.map_err(db)?.ok_or_else(||bad("No original movie file available."))?;
-    let id=sqlx::query_scalar::<_,Uuid>("INSERT INTO media_versions(movie_id,profile_id,label,status,encoder,heartbeat_at,created_at)
-        VALUES($1,$2,$3,'encoding','libx264',now(),now()) ON CONFLICT(movie_id,label) DO UPDATE SET
-        profile_id=$2,status='encoding',encoder='libx264',heartbeat_at=now(),updated_at=now(),error=null
-        WHERE media_versions.relative_path IS NULL AND NOT media_versions.keep_only AND media_versions.staged_source_path IS NULL
-          AND (media_versions.status='failed' OR (media_versions.status='encoding' AND media_versions.encoder='libx264'
-             AND media_versions.heartbeat_at < now()-interval '10 minutes'))
-        RETURNING id").bind(movie).bind(make.profile_id).bind(&profile.label).fetch_optional(&pool).await.map_err(db)?
-        .ok_or_else(||error(StatusCode::CONFLICT,"A copy already exists or is in progress."))?;
-    tokio::spawn(async move {
-        let _slot = slot;
-        let work =
-            tokio::time::timeout(Duration::from_secs(86400), encode::run(root, path, profile));
-        tokio::pin!(work);
-        let mut tick = tokio::time::interval(Duration::from_secs(30));
-        loop {
-            tokio::select! {
-                _=tick.tick()=>{
-                    if !matches!(sqlx::query("UPDATE media_versions SET heartbeat_at=now() WHERE id=$1 AND status='encoding'")
-                        .bind(id).execute(&pool).await,Ok(r) if r.rows_affected()==1){break}
-                }
-                result=&mut work=>{
-                    match result.unwrap_or(Err("Encoding timed out")){
-                        Ok((path,size,info))=>{
-                            let _=sqlx::query("UPDATE media_versions SET status='ready',relative_path=$2,size_bytes=$3,media_info=$4,
-                                heartbeat_at=null,completed_at=now(),updated_at=now() WHERE id=$1 AND status='encoding'")
-                                .bind(id).bind(path).bind(size).bind(info).execute(&pool).await;
-                        }
-                        Err(reason)=>{
-                            let _=sqlx::query("UPDATE media_versions SET status='failed',error=$2,heartbeat_at=null,updated_at=now()
-                                WHERE id=$1 AND status='encoding'").bind(id).bind(reason).execute(&pool).await;
-                        }
+    queue::launch(pool, make.profile_id, queue::Scope::Movie(movie), 1).await
+}
+async fn process(
+    pool: &PgPool,
+    id: Uuid,
+    root: String,
+    path: String,
+    profile: Profile,
+    jobs: &[Uuid],
+) {
+    let work = tokio::time::timeout(Duration::from_secs(86400), encode::run(root, path, profile));
+    tokio::pin!(work);
+    let mut tick = tokio::time::interval(Duration::from_secs(30));
+    loop {
+        tokio::select! {
+            _=tick.tick()=>{
+                if !matches!(sqlx::query_scalar::<_,bool>("WITH alive AS (
+                    UPDATE media_versions SET heartbeat_at=now()
+                    WHERE id=ANY($1) AND ((id=$2 AND status='encoding' AND encoder='libx264') OR
+                        (status='queued' AND encoder='rust-queue')) RETURNING id)
+                    SELECT EXISTS(SELECT 1 FROM alive WHERE id=$2)")
+                    .bind(jobs).bind(id).fetch_one(pool).await,Ok(true)){break}
+            }
+            result=&mut work=>{
+                match result.unwrap_or(Err("Encoding timed out")){
+                    Ok((path,size,info))=>{
+                        let _=sqlx::query("UPDATE media_versions SET status='ready',relative_path=$2,size_bytes=$3,media_info=$4,
+                            heartbeat_at=null,completed_at=now(),updated_at=now() WHERE id=$1 AND status='encoding'")
+                            .bind(id).bind(path).bind(size).bind(info).execute(pool).await;
                     }
-                    break
+                    Err(reason)=>{
+                        let _=sqlx::query("UPDATE media_versions SET status='failed',error=$2,heartbeat_at=null,updated_at=now()
+                            WHERE id=$1 AND status='encoding'").bind(id).bind(reason).execute(pool).await;
+                    }
                 }
+                break
             }
         }
-    });
-    Ok(Json(json!({"id":id,"queued":true,"status":"encoding"})))
+    }
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -229,8 +251,8 @@ async fn download(
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let (root,path)=sqlx::query_as::<_,(String,String)>("SELECT r.path,v.relative_path FROM media_versions v JOIN movies m ON m.id=v.movie_id
-        JOIN root_folders r ON r.id=m.root_folder_id WHERE v.id=$1 AND v.status='ready' AND v.relative_path IS NOT NULL")
+    let (root,path)=sqlx::query_as::<_,(String,String)>("SELECT r.path,v.relative_path FROM media_versions v LEFT JOIN movies m ON m.id=v.movie_id LEFT JOIN tv_shows t ON t.id=v.tv_show_id
+        JOIN root_folders r ON r.id=coalesce(m.root_folder_id,t.root_folder_id) WHERE v.id=$1 AND v.status='ready' AND v.relative_path IS NOT NULL")
         .bind(id).fetch_optional(&pool).await.map_err(|_|StatusCode::INTERNAL_SERVER_ERROR)?.ok_or(StatusCode::NOT_FOUND)?;
     let file = hamster_playback::file::open(root, path).await?;
     if opts.play && method != Method::HEAD {

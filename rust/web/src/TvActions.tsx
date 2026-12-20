@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ListVideo, Plus, X } from 'lucide-react'
+import { ListVideo, Plus, Trash2, X } from 'lucide-react'
 import type { Api } from './api'
 import type { ItemDetail } from './types'
 import './tv-actions.css'
@@ -13,6 +13,7 @@ type Episode = {
   title: string | null
   requested: boolean
   hasFile: boolean
+  episodeFileId: string | null
   downloading: boolean
 }
 type Season = { seasonNumber: number; title: string | null; episodes: Episode[] }
@@ -68,12 +69,13 @@ function Editor({ request, item, close }: Props & { close: () => void }) {
     setError('')
     setNotice('')
   }
-  async function update(path: string, body: object, created?: number) {
+  async function update(path: string, body: object, created?: number, method?: 'DELETE') {
     if (busy) return
     reset()
     setBusy(true)
     try {
-      await request(base + path, body)
+      await request(base + path, body, undefined, method)
+      if (method === 'DELETE') setNotice('Episode removed.')
       if (created !== undefined) {
         select(created)
         setAdding(false)
@@ -88,6 +90,16 @@ function Editor({ request, item, close }: Props & { close: () => void }) {
       setError((err as Error).message)
     } finally {
       setBusy(false)
+    }
+  }
+  function remove(ep: Episode) {
+    const title = ep.title || 'Untitled'
+    if (
+      window.confirm(
+        `Remove “${title}” (S${number} E${ep.episodeNumber}) from ${item.title} for everyone? This cannot be undone.`
+      )
+    ) {
+      void update('/episodes/' + ep.id, { confirm: true }, undefined, 'DELETE')
     }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -246,6 +258,21 @@ function Editor({ request, item, close }: Props & { close: () => void }) {
                   >
                     {ep.requested ? 'Unrequest' : 'Request'}
                   </button>
+                  {manual &&
+                    !ep.requested &&
+                    !ep.hasFile &&
+                    !ep.episodeFileId &&
+                    !ep.downloading && (
+                      <button
+                        className="icon episode-remove"
+                        disabled={busy}
+                        title="Remove episode"
+                        aria-label={'Remove episode ' + ep.episodeNumber}
+                        onClick={() => remove(ep)}
+                      >
+                        <Trash2 />
+                      </button>
+                    )}
                 </li>
               ))}
             </ul>

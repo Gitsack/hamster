@@ -148,3 +148,114 @@ async fn account_isolation_and_undo() -> Result<(), sqlx::Error> {
     pool.close().await;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn streaming_preferences_and_similar_titles() -> Result<(), sqlx::Error> {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    sqlx::query("SET search_path=pg_temp,pg_catalog")
+        .execute(&pool)
+        .await?;
+    for name in [
+        "users",
+        "movies",
+        "tv_shows",
+        "episodes",
+        "app_settings",
+        "recommendation_feedback",
+        "for_you_pools",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES)"
+        ))
+        .execute(&pool)
+        .await?;
+    }
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    for user in [a, b] {
+        sqlx::query("INSERT INTO users(id,email,password,created_at) VALUES($1,$2,'test',now())")
+            .bind(user)
+            .bind(user.to_string())
+            .execute(&pool)
+            .await?;
+    }
+    call(
+        &pool,
+        a,
+        "PUT",
+        "/user/watch-providers",
+        json!({"region":"AT","ids":[1,1,7]}),
+    )
+    .await;
+    assert_eq!(
+        call(&pool, a, "GET", "/user/watch-providers", Value::Null).await["ids"],
+        json!([1, 7])
+    );
+    assert_eq!(
+        call(&pool, b, "GET", "/user/watch-providers", Value::Null).await["ids"],
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &pool,
+            b,
+            "POST",
+            "/watch-providers/batch",
+            json!({"tmdbIds":[42],"type":"movie"})
+        )
+        .await["providers"],
+        json!({})
+    );
+    assert_eq!(
+        call(
+            &pool,
+            b,
+            "GET",
+            "/watch-providers/links?tmdbId=42&type=movie",
+            Value::Null
+        )
+        .await["links"],
+        json!([])
+    );
+    let local: Uuid = sqlx::query_scalar(
+        "INSERT INTO movies(title,created_at) VALUES('Local',now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        call(
+            &pool,
+            a,
+            "GET",
+            &format!("/movies/{local}/similar"),
+            Value::Null
+        )
+        .await["results"],
+        json!([])
+    );
+    call(
+        &pool,
+        a,
+        "PUT",
+        "/watchlist/movie/9",
+        json!({"title":"Nine"}),
+    )
+    .await;
+    let data = json!({"results":[{"title":"Nine","id":9,"release_date":"2025-01-03"}]});
+    for (user, kind, saved) in [(a, "movie", true), (b, "movie", false), (a, "tv", false)] {
+        let rows = video::enrich(&pool, user, kind, data.clone(), "Test", true)
+            .await
+            .unwrap();
+        assert_eq!(rows[0]["saved"], saved);
+    }
+    call(&pool, b, "DELETE", "/for-you/lists/saved", Value::Null).await;
+    assert_eq!(
+        call(&pool, a, "GET", "/for-you/lists/saved", Value::Null).await["items"][0]["title"],
+        "Nine"
+    );
+    Ok(())
+}

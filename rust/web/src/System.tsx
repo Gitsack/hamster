@@ -22,6 +22,7 @@ type Monitor = Scheduled & {
   lastDurationMs?: number
 }
 type Backups = {
+  restoreEnabled?: boolean
   directory: string | null
   running: boolean
   backups: { name: string; createdAt: string; size: number }[]
@@ -39,6 +40,38 @@ function Check({ ok }: { ok: boolean }) {
 }
 
 export default function System({ request, writable }: Props) {
+  const [notice, setNotice] = useState('')
+  async function archive(name: string, restore: boolean) {
+    if (
+      !confirm(
+        restore
+          ? 'Restore this archive to the configured empty recovery database?'
+          : 'Permanently delete ' + name + '?'
+      )
+    )
+      return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const data = await request<{ database: string }>(
+        'system/backup/' + encodeURIComponent(name) + (restore ? '/restore' : ''),
+        { confirm: name },
+        undefined,
+        restore ? 'POST' : 'DELETE'
+      )
+      setNotice(
+        restore
+          ? 'Restored to ' + data.database + '. The running library is unchanged.'
+          : 'Archive deleted.'
+      )
+      await backups.refetch()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Operation failed')
+    } finally {
+      setBusy(false)
+    }
+  }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   function useSystem<T>(key: string, interval?: number) {
@@ -100,6 +133,7 @@ export default function System({ request, writable }: Props) {
             </p>
           )
       )}
+      {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
       {health.isPending && <p role="status">Checking storage…</p>}
       {health.data && (
@@ -222,6 +256,16 @@ export default function System({ request, writable }: Props) {
                   <Download />
                   Download
                 </a>
+                {writable && backups.data?.restoreEnabled && (
+                  <button disabled={busy} onClick={() => archive(file.name, true)}>
+                    Restore copy
+                  </button>
+                )}
+                {writable && (
+                  <button disabled={busy} onClick={() => archive(file.name, false)}>
+                    Delete archive
+                  </button>
+                )}
               </div>
             ))}
           </>

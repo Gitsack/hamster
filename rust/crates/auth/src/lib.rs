@@ -1,5 +1,6 @@
 //! Session and catalog-key authentication for existing Hamster accounts.
 mod api_keys;
+pub mod household;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -42,6 +43,7 @@ struct Credentials {
 }
 
 struct Session {
+    household: Option<Uuid>,
     user_id: Uuid,
     password_fingerprint: [u8; 32],
     expires: Instant,
@@ -118,10 +120,13 @@ fn unavailable(error: sqlx::Error) -> StatusCode {
     StatusCode::SERVICE_UNAVAILABLE
 }
 
-fn new_session(id: Uuid, phc: &str) -> Result<String, StatusCode> {
+fn random_token() -> Result<String, StatusCode> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let token = URL_SAFE_NO_PAD.encode(bytes);
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+fn new_session(id: Uuid, phc: &str) -> Result<String, StatusCode> {
+    let token = random_token()?;
     let now = Instant::now();
     let mut sessions = SESSIONS.lock().expect("session lock");
     sessions.retain(|_, s| now < s.expires);
@@ -131,6 +136,7 @@ fn new_session(id: Uuid, phc: &str) -> Result<String, StatusCode> {
     sessions.insert(
         Sha256::digest(&token).into(),
         Session {
+            household: None,
             user_id: id,
             password_fingerprint: Sha256::digest(phc).into(),
             expires: now + TTL,
@@ -222,18 +228,22 @@ async fn logout(headers: HeaderMap) -> Result<Response, StatusCode> {
         .into_response())
 }
 
-fn session(key: Key) -> Result<(Uuid, Key), StatusCode> {
+fn session(key: Key) -> Result<(Uuid, Key, Option<Uuid>), StatusCode> {
     let mut sessions = SESSIONS.lock().expect("session lock");
     let session = sessions.get(&key).ok_or(StatusCode::UNAUTHORIZED)?;
     if Instant::now() >= session.expires {
         sessions.remove(&key);
         return Err(StatusCode::UNAUTHORIZED);
     }
-    Ok((session.user_id, session.password_fingerprint))
+    Ok((
+        session.user_id,
+        session.password_fingerprint,
+        session.household,
+    ))
 }
 
 async fn authenticated(pool: &PgPool, headers: &HeaderMap) -> Result<User, StatusCode> {
-    let (id, fingerprint) = session(key(headers)?)?;
+    let (id, fingerprint, household) = session(key(headers)?)?;
     // Recheck the account and its privileges on each request. Password changes
     // and account deletion invalidate outstanding tokens without a schema change.
     let (full_name, email, is_admin, phc) =
@@ -245,6 +255,11 @@ async fn authenticated(pool: &PgPool, headers: &HeaderMap) -> Result<User, Statu
         .await
         .map_err(unavailable)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
+    if let Some(rev) = household
+        && (is_admin || household::revision(pool, id).await? != Some(rev))
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     if fingerprint != Key::from(Sha256::digest(phc)) {
         return Err(StatusCode::UNAUTHORIZED);
     }

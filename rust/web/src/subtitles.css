@@ -1,0 +1,35 @@
+.deck .playback-modes,
+.cc-option {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+}
+.cc-option {
+  position: relative;
+  justify-content: center;
+  width: 34px;
+  height: 36px;
+  border-radius: 7px;
+}
+.cc-option[data-active='true'] {
+  background: var(--tray);
+  color: var(--accent);
+}
+.cc-option:focus-within {
+  outline: 2px solid var(--accent);
+}
+.cc-option select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+@media (max-width: 680px) {
+  .playback-modes button {
+    font-size: 12px;
+    padding: 0 6px;
+  }
+}

@@ -1,7 +1,7 @@
 name: Rust preview
 on:
   pull_request:
-    paths: ['rust/**', 'database/migrations/**', '.github/workflows/rust-preview.yml']
+    paths: ['rust/**', 'start/routes.ts', 'database/migrations/**', '.github/workflows/rust-preview.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        image: postgres:16
         ports: ['5432:5432']
         env:
           POSTGRES_PASSWORD: localtest
@@ -29,7 +29,7 @@ jobs:
             package-lock.json
             rust/web/package-lock.json
       - run: npm ci && npm --prefix rust/web ci && npm --prefix rust/web test && npm --prefix rust/web run build
-      - run: rustup default stable && rustup component add rustfmt
+      - run: rustup default stable && rustup component add rustfmt clippy
       - uses: actions/cache@v4
         with:
           path: |
@@ -37,7 +37,7 @@ jobs:
             rust/target
           key: ${{ runner.os }}-${{ runner.arch }}-preview-${{ hashFiles('rust/Cargo.lock') }}
       - working-directory: rust
-        run: cargo fmt --all --check && cargo build --locked
+        run: cargo fmt --all --check && cargo clippy --workspace --locked --all-targets -- -D warnings && cargo build --locked
       - name: Test against Hamster migrations
         env:
           NODE_ENV: test

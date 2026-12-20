@@ -167,72 +167,97 @@ fn codec_matches(t: &str, value: &str) -> bool {
         _ => false,
     }
 }
-fn check_rule(title: &str, t: &str, r: &Value) -> bool {
-    let Some(raw) = r["value"].as_str().filter(|v| !v.is_empty()) else {
-        return false;
-    };
-    let value = raw.to_lowercase();
-    let kind = r["implementation"].as_str().unwrap_or_default();
-    let result = match kind {
-        "contains" | "notContains" | "releaseGroup" => {
-            let group = kind == "releaseGroup";
-            let pattern = if group {
-                format!("-(?:{raw})$")
-            } else {
-                raw.to_owned()
-            };
-            let found = RegexBuilder::new(&pattern)
-                .case_insensitive(true)
-                .size_limit(1024 * 1024)
-                .build()
-                .map(|re| re.is_match(title))
-                .unwrap_or_else(|_| {
+/// Keep compiled user patterns only for the lifetime of a single search.
+/// Cache unsupported expressions too, since those use literal matching.
+#[derive(Default)]
+pub struct ReleaseScorer {
+    patterns: std::collections::HashMap<String, Option<Regex>>,
+}
+impl ReleaseScorer {
+    fn pattern_matches(&mut self, pattern: String, title: &str) -> Option<bool> {
+        if let Some(compiled) = self.patterns.get(&pattern) {
+            return compiled.as_ref().map(|re| re.is_match(title));
+        }
+        let compiled = RegexBuilder::new(&pattern)
+            .case_insensitive(true)
+            .size_limit(1024 * 1024)
+            .dfa_size_limit(128 * 1024)
+            .build()
+            .ok();
+        let result = compiled.as_ref().map(|re| re.is_match(title));
+        if self.patterns.len() < 64 {
+            self.patterns.insert(pattern, compiled);
+        }
+        result
+    }
+    fn check_rule(&mut self, title: &str, t: &str, r: &Value) -> bool {
+        let Some(raw) = r["value"].as_str().filter(|v| !v.is_empty()) else {
+            return false;
+        };
+        let value = raw.to_lowercase();
+        let kind = r["implementation"].as_str().unwrap_or_default();
+        let result = match kind {
+            "contains" | "notContains" | "releaseGroup" => {
+                let group = kind == "releaseGroup";
+                let pattern = if group {
+                    format!("-(?:{raw})$")
+                } else {
+                    raw.to_owned()
+                };
+                let found = self.pattern_matches(pattern, title).unwrap_or_else(|| {
                     if group {
                         title.to_lowercase().ends_with(&format!("-{value}"))
                     } else {
                         title.to_lowercase().contains(&value)
                     }
                 });
-            found != (kind == "notContains")
+                found != (kind == "notContains")
+            }
+            "resolution" => resolution(t) == Some(&value),
+            "source" => source_matches(t, &value),
+            "codec" => codec_matches(t, &value),
+            "language" => {
+                let l = languages(t);
+                l.audio.contains(&value.as_str()) || (l.multi && value == "multi")
+            }
+            _ => return false,
+        };
+        result != (r["negate"] == true)
+    }
+    fn matches_format(&mut self, title: &str, f: &Value) -> bool {
+        let rules = array(&f["specifications"]);
+        let t = title.replace('_', ".");
+        let mut optional = None;
+        for r in rules {
+            let yes = self.check_rule(title, &t, r);
+            if r["required"] == true {
+                if !yes {
+                    return false;
+                }
+            } else {
+                optional = Some(yes || optional.unwrap_or(false));
+            }
         }
-        "resolution" => resolution(t) == Some(&value),
-        "source" => source_matches(t, &value),
-        "codec" => codec_matches(t, &value),
-        "language" => {
-            let l = languages(t);
-            l.audio.contains(&value.as_str()) || (l.multi && value == "multi")
-        }
-        _ => return false,
-    };
-    result != (r["negate"] == true)
+        !rules.is_empty() && optional.unwrap_or(true)
+    }
+    fn custom_scores(&mut self, title: &str, formats: &[Value]) -> (Vec<Value>, i64) {
+        let mut total = 0;
+        let matches = formats
+            .iter()
+            .filter(|f| self.matches_format(title, f))
+            .map(|f| {
+                total += f["score"].as_i64().unwrap_or(0);
+                json!({"customFormatId":f["id"],"name":f["name"],"score":f["score"]})
+            })
+            .collect();
+        (matches, total)
+    }
 }
 pub(super) fn matches_format(title: &str, f: &Value) -> bool {
-    let rules = array(&f["specifications"]);
-    let t = title.replace('_', ".");
-    let mut optional = None;
-    for r in rules {
-        let yes = check_rule(title, &t, r);
-        if r["required"] == true {
-            if !yes {
-                return false;
-            }
-        } else {
-            optional = Some(yes || optional.unwrap_or(false));
-        }
-    }
-    !rules.is_empty() && optional.unwrap_or(true)
+    ReleaseScorer::default().matches_format(title, f)
 }
 pub(super) fn custom_scores(title: &str, formats: &[Value]) -> (Vec<Value>, i64) {
-    let mut total = 0;
-    let matches = formats
-        .iter()
-        .filter(|f| matches_format(title, f))
-        .map(|f| {
-            total += f["score"].as_i64().unwrap_or(0);
-            json!({"customFormatId":f["id"],"name":f["name"],"score":f["score"]})
-        })
-        .collect();
-    (matches, total)
+    ReleaseScorer::default().custom_scores(title, formats)
 }
 fn array(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -492,48 +517,60 @@ pub fn evaluate_release(
     profile: &Value,
     formats: &[Value],
 ) -> Value {
-    let (id, q) = quality(title, media);
-    let requirements = &profile["requirements"];
-    let mut errors = vec![];
-    let allowed: Vec<_> = array(&profile["items"])
-        .iter()
-        .filter(|item| item["allowed"] == true)
-        .collect();
-    let mut score = 0;
-    if id == 0 {
-        if requirements["blockUnknownQuality"] != false && q["isJunkSource"] != true {
-            errors.push("Unknown quality".into())
+    ReleaseScorer::default().evaluate(title, media, size, profile, formats)
+}
+impl ReleaseScorer {
+    pub fn evaluate(
+        &mut self,
+        title: &str,
+        media: &str,
+        size: u64,
+        profile: &Value,
+        formats: &[Value],
+    ) -> Value {
+        let (id, q) = quality(title, media);
+        let requirements = &profile["requirements"];
+        let mut errors = vec![];
+        let allowed: Vec<_> = array(&profile["items"])
+            .iter()
+            .filter(|item| item["allowed"] == true)
+            .collect();
+        let mut score = 0;
+        if id == 0 {
+            if requirements["blockUnknownQuality"] != false && q["isJunkSource"] != true {
+                errors.push("Unknown quality".into())
+            }
+        } else if let Some(pos) = allowed.iter().position(|v| v["id"] == id) {
+            score = (allowed.len() - pos) as i64 * 1000;
+        } else {
+            errors.push(format!(
+                "{} is disabled in this profile",
+                q["name"].as_str().unwrap_or("Quality")
+            ))
         }
-    } else if let Some(pos) = allowed.iter().position(|v| v["id"] == id) {
-        score = (allowed.len() - pos) as i64 * 1000;
-    } else {
-        errors.push(format!(
-            "{} is disabled in this profile",
-            q["name"].as_str().unwrap_or("Quality")
-        ))
-    }
-    if size > 0 {
-        let mb = size as f64 / 1048576.;
-        if profile["minSizeMb"].as_f64().is_some_and(|min| mb < min) {
-            errors.push("File too small".into())
+        if size > 0 {
+            let mb = size as f64 / 1048576.;
+            if profile["minSizeMb"].as_f64().is_some_and(|min| mb < min) {
+                errors.push("File too small".into())
+            }
+            if profile["maxSizeMb"]
+                .as_f64()
+                .is_some_and(|max| max > 0. && mb > max)
+            {
+                errors.push("File too large".into())
+            }
         }
-        if profile["maxSizeMb"]
-            .as_f64()
-            .is_some_and(|max| max > 0. && mb > max)
-        {
-            errors.push("File too large".into())
+        score += language_score(&q, requirements, &mut errors);
+        if matches!(media, "movies" | "tv") {
+            score += video_score(&q, requirements, &mut errors)
         }
+        let (matches, total) = self.custom_scores(title, formats);
+        let min = requirements["minCustomFormatScore"]
+            .as_i64()
+            .unwrap_or_default();
+        if total < min {
+            errors.push(format!("Custom format score {total} is below {min}"))
+        }
+        json!({"title":title,"quality":q,"accepted":errors.is_empty(),"rejections":errors,"customFormats":matches,"score":score+total,"customFormatScore":total})
     }
-    score += language_score(&q, requirements, &mut errors);
-    if matches!(media, "movies" | "tv") {
-        score += video_score(&q, requirements, &mut errors)
-    }
-    let (matches, total) = custom_scores(title, formats);
-    let min = requirements["minCustomFormatScore"]
-        .as_i64()
-        .unwrap_or_default();
-    if total < min {
-        errors.push(format!("Custom format score {total} is below {min}"))
-    }
-    json!({"title":title,"quality":q,"accepted":errors.is_empty(),"rejections":errors,"customFormats":matches,"score":score+total,"customFormatScore":total})
 }

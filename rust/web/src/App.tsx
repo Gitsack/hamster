@@ -199,7 +199,9 @@ function Sheet({
     <dialog
       ref={dialog}
       aria-labelledby="sheet-title"
-      onCancel={close}
+      onCancel={(e) => {
+        if (e.target === e.currentTarget) close()
+      }}
       onClick={(e) => {
         if (
           e.target === e.currentTarget &&

@@ -12,6 +12,7 @@ LEFT JOIN authors a ON a.id=b.author_id
 WHERE d.id=$1 AND d.status='importing' AND d.progress=100 AND d.remaining_bytes=0
   AND d.completed_at < now() - interval '1 minute'
   AND d.output_path IS NOT NULL AND d.error_message IS NULL
+  AND NOT (coalesce(d.nzb_info,'{}'::jsonb) @> '{"manualImportOnly":true}'::jsonb)
   AND d.album_id IS NULL AND d.release_id IS NULL
   AND num_nonnulls(d.movie_id,d.episode_id,d.book_id)=1
   AND ((d.media_type='movies' AND m.id IS NOT NULL AND d.tv_show_id IS NULL)

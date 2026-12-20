@@ -2,7 +2,7 @@
 mod backups;
 use axum::{
     Json, Router,
-    extract::State,
+    extract::{Path, State},
     http::StatusCode,
     routing::{get, post, put},
 };
@@ -30,9 +30,17 @@ pub fn router() -> Router<PgPool> {
         .route("/system/health-summary", get(report))
         .route("/system/health/check", post(report))
         .route("/system/tasks", get(tasks))
-        .route("/system/tasks/download-monitor", put(update))
-        .route("/system/tasks/download-monitor/run", post(run))
+        .route("/system/tasks/{id}", put(update))
+        .route("/system/tasks/{id}/run", post(run))
         .route("/system/backup", get(backups::list).post(backups::create))
+        .route(
+            "/system/backup/{name}",
+            axum::routing::delete(backups::remove),
+        )
+        .route(
+            "/system/backup/{name}/restore",
+            axum::routing::post(backups::restore),
+        )
         .route("/system/backup/{name}/download", get(backups::download))
 }
 async fn info() -> Json<Value> {
@@ -72,7 +80,31 @@ async fn tasks(State(pool): State<PgPool>) -> Result<Json<Value>, Error> {
 struct Change {
     enabled: bool,
 }
-async fn update(Json(input): Json<Change>) -> Result<Json<Value>, Error> {
+async fn ensure_monitor(pool: &PgPool, id: &str) -> Result<(), Error> {
+    if id == "download-monitor" {
+        return Ok(());
+    }
+    let kind =
+        sqlx::query_scalar::<_, String>("SELECT type::text FROM scheduled_tasks WHERE id::text=$1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|_| error(StatusCode::SERVICE_UNAVAILABLE, "Cannot load task"))?;
+    match kind.as_deref() {
+        Some("download_monitor") => Ok(()),
+        Some(_) => Err(error(
+            StatusCode::CONFLICT,
+            "This task runs in the legacy service",
+        )),
+        None => Err(error(StatusCode::NOT_FOUND, "Unknown task")),
+    }
+}
+async fn update(
+    State(pool): State<PgPool>,
+    Path(id): Path<String>,
+    Json(input): Json<Change>,
+) -> Result<Json<Value>, Error> {
+    ensure_monitor(&pool, &id).await?;
     if hamster_jobs::monitor_status()["enabled"] != true {
         return Err(error(
             StatusCode::CONFLICT,
@@ -82,7 +114,8 @@ async fn update(Json(input): Json<Change>) -> Result<Json<Value>, Error> {
     hamster_jobs::pause_monitor(!input.enabled);
     Ok(Json(json!({"task":hamster_jobs::monitor_status()})))
 }
-async fn run(State(pool): State<PgPool>) -> Result<Json<Value>, Error> {
+async fn run(State(pool): State<PgPool>, Path(id): Path<String>) -> Result<Json<Value>, Error> {
+    ensure_monitor(&pool, &id).await?;
     hamster_jobs::refresh_now(&pool).await.map_err(|s| {
         error(
             s,

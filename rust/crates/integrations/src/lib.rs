@@ -77,8 +77,11 @@ pub fn router() -> Router<PgPool> {
             r = r.route("/mediaservers/{id}/refresh", post(refresh));
         } else {
             r = r
-                .route(&format!("{path}/history"), get(history))
-                .route(&format!("{path}/{{id}}/history"), get(one_history));
+                .route(&format!("{path}/history"), get(history).delete(clear_all))
+                .route(
+                    &format!("{path}/{{id}}/history"),
+                    get(one_history).delete(clear_one),
+                );
         }
         router = router.merge(r.layer(Extension(kind)));
     }
@@ -156,6 +159,38 @@ async fn one_history(
     Path(id): Path<Uuid>,
 ) -> Reply {
     log(&pool, kind, Some(id)).await
+}
+async fn clear_all(
+    State(pool): State<PgPool>,
+    Extension(kind): Extension<Kind>,
+    Json(body): Json<Value>,
+) -> Reply {
+    clear_log(&pool, kind, None, body).await
+}
+async fn clear_one(
+    State(pool): State<PgPool>,
+    Extension(kind): Extension<Kind>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> Reply {
+    clear_log(&pool, kind, Some(id), body).await
+}
+async fn clear_log(pool: &PgPool, kind: Kind, id: Option<Uuid>, body: Value) -> Reply {
+    if body["confirm"] != "clear-history" {
+        return Err(bad("Confirm clearing delivery history"));
+    }
+    let sql = match kind {
+        Webhook => "DELETE FROM webhook_history WHERE $1::uuid IS NULL OR webhook_id=$1",
+        Notification => "DELETE FROM notification_history WHERE $1::uuid IS NULL OR provider_id=$1",
+        Server => return Err(missing()),
+    };
+    let count = sqlx::query(sql)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(db)?
+        .rows_affected();
+    Ok(Json(json!({"deleted":count})))
 }
 async fn log(pool: &PgPool, kind: Kind, id: Option<Uuid>) -> Reply {
     let (table, fk) = if kind == Webhook {

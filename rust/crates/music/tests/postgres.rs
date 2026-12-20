@@ -61,5 +61,48 @@ async fn music_catalog() -> Result<(), sqlx::Error> {
         detail["tracks"][0]["trackFileId"],
         detail["trackFiles"][0]["id"]
     );
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO track_files(album_id,relative_path,size_bytes,created_at)
+            SELECT id,'bonus/99% Live.flac',700,now() FROM albums;
+        INSERT INTO track_files(album_id,track_id,relative_path,size_bytes,created_at)
+            SELECT album_id,id,'02.flac',800,now() FROM tracks WHERE title='Outro';
+    "#,
+    )
+    .execute(&mut *tx)
+    .await?;
+    let files = |album: Option<Uuid>, q: &'static str, limit: Option<i64>, offset: i64| {
+        sqlx::query_scalar::<_, Value>(include_str!("../src/files.sql"))
+            .bind(album)
+            .bind(q)
+            .bind(limit)
+            .bind(offset)
+    };
+    let list = files(Some(album), "", None, 0).fetch_all(&mut *tx).await?;
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[0]["track"]["title"], "Intro");
+    assert_eq!(list[0]["format"], "FLAC");
+    assert_eq!(list[0]["size"], "7000000");
+    assert_eq!(list[1]["track"]["title"], "Outro");
+    assert_eq!(list[2]["track"], Value::Null);
+    let page = files(None, "artIst", Some(1), 1)
+        .fetch_all(&mut *tx)
+        .await?;
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0]["title"], "Outro");
+    assert_eq!(page[0]["size"], 800);
+    let literal = files(None, "%", None, 0).fetch_all(&mut *tx).await?;
+    assert_eq!(literal.len(), 1);
+    assert_eq!(literal[0]["title"], "99% Live.flac");
+    let owned = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>, String, Uuid, Option<Uuid>)>(
+        include_str!("../src/owned.sql"),
+    )
+    .bind(Vec::<Uuid>::new())
+    .bind(vec![group])
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(owned.len(), 1);
+    assert_eq!(owned[0].2, "Intro");
+    assert_eq!(json!(owned[0].4), list[0]["id"]);
     tx.rollback().await
 }

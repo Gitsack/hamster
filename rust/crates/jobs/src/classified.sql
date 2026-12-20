@@ -1,6 +1,7 @@
 -- Keep this projection consistent with app/utils/failure_severity.ts.
 WITH classified AS (
     SELECT d.*,
+        status='failed' AND coalesce(nzb_info @> '{"archivedFailure":true}'::jsonb,false) AS archived,
         CASE WHEN status <> 'failed' THEN NULL
             WHEN EXISTS (SELECT 1 FROM movie_files WHERE movie_id=d.movie_id)
               OR EXISTS (SELECT 1 FROM episode_files WHERE episode_id=d.episode_id)

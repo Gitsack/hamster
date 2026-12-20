@@ -81,7 +81,8 @@ pub fn router() -> Router<PgPool> {
     let mut r = Router::new()
         .merge(accounts::router())
         .merge(filesystem::router())
-        .route("/settings", get(settings).put(update_settings));
+        .route("/settings", get(settings).put(update_settings))
+        .route("/settings/media-type", axum::routing::post(toggle));
     for (path, resource) in [
         ("/rootfolders", Folder),
         ("/qualityprofiles", Profile),
@@ -324,6 +325,48 @@ async fn settings(State(pool): State<PgPool>) -> Reply {
 struct General {
     #[serde(rename = "enabledMediaTypes")]
     enabled: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Toggle {
+    media_type: String,
+    enabled: bool,
+}
+async fn toggle(State(pool): State<PgPool>, Json(t): Json<Toggle>) -> Reply {
+    if !MEDIA.contains(&t.media_type.as_str()) {
+        return Err(bad("Unknown media type"));
+    }
+    let mut tx = pool.begin().await.map_err(db)?;
+    sqlx::query("INSERT INTO app_settings(key,value,created_at) VALUES('enabledMediaTypes',$1,now()) ON CONFLICT DO NOTHING").bind(json!(MEDIA)).execute(&mut *tx).await.map_err(db)?;
+    let raw: Value = sqlx::query_scalar(
+        "SELECT value FROM app_settings WHERE key='enabledMediaTypes' FOR UPDATE",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db)?;
+    let mut types: Vec<String> = if let Some(str) = raw.as_str() {
+        serde_json::from_str(str)
+    } else {
+        serde_json::from_value(raw)
+    }
+    .map_err(|_| bad("Invalid media settings"))?;
+    if t.enabled {
+        if !types.contains(&t.media_type) {
+            types.push(t.media_type)
+        }
+    } else {
+        types.retain(|v| *v != t.media_type)
+    }
+    if types.is_empty() {
+        return Err(bad("Keep at least one library enabled"));
+    }
+    sqlx::query("UPDATE app_settings SET value=$1,updated_at=now() WHERE key='enabledMediaTypes'")
+        .bind(json!(types))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(Json(json!({"enabledMediaTypes":types})))
 }
 async fn update_settings(State(pool): State<PgPool>, Json(g): Json<General>) -> Reply {
     if g.enabled.is_empty() || g.enabled.iter().any(|s| !MEDIA.contains(&s.as_str())) {

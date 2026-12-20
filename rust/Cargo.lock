@@ -616,6 +616,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-connections"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "hamster-discovery"
 version = "0.1.0"
 dependencies = [
@@ -650,11 +664,14 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-integrations",
+ "hamster-jobs",
+ "hamster-playback",
  "rustix",
  "serde",
  "serde_json",
  "sqlx",
  "tokio",
+ "tokio-stream",
  "tracing",
  "uuid",
 ]
@@ -724,6 +741,23 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "hamster-auth",
+ "hamster-discovery",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-naming"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "rustix",
  "serde",
  "serde_json",
  "sqlx",
@@ -759,6 +793,7 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-discovery",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",
@@ -788,8 +823,10 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "hamster-auth",
+ "hamster-formats",
  "hamster-integrations",
  "hamster-jobs",
+ "regex",
  "reqwest",
  "roxmltree",
  "serde",
@@ -809,6 +846,7 @@ dependencies = [
  "hamster-admin",
  "hamster-auth",
  "hamster-books",
+ "hamster-connections",
  "hamster-discovery",
  "hamster-formats",
  "hamster-imports",
@@ -817,6 +855,7 @@ dependencies = [
  "hamster-lists",
  "hamster-movies",
  "hamster-music",
+ "hamster-naming",
  "hamster-playback",
  "hamster-recommendations",
  "hamster-scanner",

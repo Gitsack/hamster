@@ -31,8 +31,8 @@ pub(super) async fn roots(State(pool): State<PgPool>, Extension(user): Extension
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Scan {
-    kind: Kind,
-    root_id: Uuid,
+    pub(super) kind: Kind,
+    pub(super) root_id: Uuid,
 }
 
 pub(super) async fn candidates(
@@ -77,14 +77,18 @@ pub(super) async fn candidates(
     suggestions(&pool, scan, result.map_err(file_error)?).await
 }
 
-struct Walk {
-    paths: Vec<String>,
+pub(super) struct Walk {
+    pub(super) paths: Vec<String>,
     visited: usize,
-    skipped: usize,
-    truncated: bool,
+    pub(super) skipped: usize,
+    pub(super) truncated: bool,
     deadline: Instant,
 }
 fn walk(root: &Path, kind: Kind) -> io::Result<Walk> {
+    walk_formats(root, kind.spec().extensions)
+}
+
+pub(super) fn walk_formats(root: &Path, extensions: &str) -> io::Result<Walk> {
     let mut walk = Walk {
         paths: vec![],
         visited: 0,
@@ -92,7 +96,7 @@ fn walk(root: &Path, kind: Kind) -> io::Result<Walk> {
         truncated: false,
         deadline: Instant::now() + Duration::from_secs(6),
     };
-    walk.visit(files::directory(root)?, "", 0, kind.spec().extensions)?;
+    walk.visit(files::directory(root)?, "", 0, extensions)?;
     walk.paths.sort();
     Ok(walk)
 }

@@ -410,6 +410,31 @@ function Panel({ page, request, writable }: Props & { page: Resource }) {
           {!servers && (
             <>
               <h2>Recent deliveries</h2>
+              {writable && !!log.data?.length && (
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    if (
+                      confirm(
+                        'Permanently clear all ' +
+                          (hooks ? 'webhook' : 'notification') +
+                          ' delivery records, including older entries?'
+                      )
+                    )
+                      void action(async () => {
+                        const result = await request<{ deleted: number }>(
+                          page + '/history',
+                          { confirm: 'clear-history' },
+                          undefined,
+                          'DELETE'
+                        )
+                        return 'Cleared ' + result.deleted + ' delivery records.'
+                      })
+                  }}
+                >
+                  Clear history
+                </button>
+              )}
               {log.isError ? (
                 <p role="alert">History unavailable.</p>
               ) : !log.data?.length ? (

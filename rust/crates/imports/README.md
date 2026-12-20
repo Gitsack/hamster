@@ -37,3 +37,23 @@ Each server checks up to 25 pending records per minute, rotating through them by
 - The destination is absent, belongs to the correct library root and has no existing file record. Neither upgrades nor replacements are attempted.
 
 The worker copies the original into a staging file, rechecks source identity and queue state, and uses the same no-overwrite publication and database transaction as manual copying. It never removes the download. Unmatched records stay pending. These checks rely on the client’s completion report and catalog IDs and do not inspect the actual media content.
+
+## Background scans and completed transfers
+
+**Check in background** scans the selected registered root and **Check all folders** queues up to 100 roots. They update `scan_status` and `last_scanned_at` on each root. Counts are temporary summaries held by the server process. Use **Scan folder** to see current suggestions. Scans never attach guessed files or create new catalog titles.
+
+**Downloads** lists up to 200 pending queue records and 200 other media files under `HAMSTER_DOWNLOAD_ROOT`. The latter view excludes known output paths and their children, hidden files, symlinks, common incomplete folders and unpacking folders. A file appearing here does not guarantee its transfer has finished. Verify any file before manual import.
+
+**Check clients** polls active tracked jobs. It does not retrieve the entire client history. The queue's **Confirm import** and retry actions enforce the single-file worker's eligibility checks even when scheduled imports are off. Failed transfers and ambiguous matches stay untouched. **Choose a file** lets an administrator review individual files directly.
+
+## File links
+
+The administrator’s **File links** action changes only PostgreSQL. It removes the selected title’s file records, or those for a single episode or an entire album, and clears availability flags. It leaves files on disk and does not change library requests, monitoring preferences or alternate movie versions. History can lose references to the removed file IDs. Reconnecting the files through **Link in place** creates fresh records and IDs, so previous technical metadata is not restored automatically.
+
+The four DELETE endpoints require a JSON body containing `mode` set to `unlink` and `fileIds` listing every current file ID for that entry. A stale selection is rejected. **Sync library availability** recomputes availability flags from saved records for the whole catalog. It does not check the disk or change file links. Downloads marked `manualImportOnly` never pass the automatic or queue single-file import checks.
+
+## Recoverable download cleanup
+
+Under **Imports → Downloads → Completed downloads**, an administrator with writes enabled can review up to 100 recent completed SABnzbd or NZBGet transfers. Select **Compare** to check a single movie, episode or book download against its only linked library copy. The files must have matching names, sizes and contents. Incomplete jobs, conflicting queue paths, directories, symlinks, hardlinks, renamed copies, torrents and albums are excluded. Both the transfer completion and source modification must be at least one minute old.
+
+`POST /files/cleanup-completed` accepts `{}` to list candidates, `{id}` for a byte comparison and `{id,token}` to confirm within five minutes on the same server. Confirmation checks the queue, library records and both file identities again. **Move to trash** atomically renames the original to `.hamster-<download UUID>.trash` in the same folder without replacing an existing entry. This preserves disk usage and history. Nothing purges the trash. To restore, rename that hidden file to the original path shown in the UI and retained in download history, after checking the original name is free. As with imports, only use trusted directories where other processes cannot replace entries during a rename.

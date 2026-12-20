@@ -14,7 +14,11 @@ export async function audit(base) {
   )) {
     const method = verb.toUpperCase()
     const sample = path.replace(/:[\w]+/g, (match) =>
-      /number/i.test(match) ? '1' : '00000000-0000-4000-8000-000000000001'
+      match === ':list'
+        ? 'skipped'
+        : /number/i.test(match)
+          ? '1'
+          : '00000000-0000-4000-8000-000000000001'
     )
     const result = await fetch(base + '/api/v1' + sample, {
       method,
@@ -28,7 +32,11 @@ export async function audit(base) {
       redirect: 'manual',
     })
     await result.body?.cancel()
-    if ([404, 405].includes(result.status)) missing.push(method + ' ' + path)
+    if (
+      [404, 405].includes(result.status) ||
+      (result.headers.has('allow') && !result.headers.get('allow').split(/, */).includes(method))
+    )
+      missing.push(method + ' ' + path)
     else
       assert.ok(
         [401, 403].includes(result.status),
@@ -40,7 +48,8 @@ export async function audit(base) {
     count +
       ' original API declarations checked as a guest. ' +
       missing.length +
-      ' returned 404 or 405.'
+      ' did not match a method or path.'
   )
-  if (process.env.SHOW_ROUTE_GAPS) console.log(missing.join('\n'))
+  assert.ok(count >= 314, 'Some API declarations were not inspected')
+  assert.deepEqual(missing, [], 'Unmatched methods or paths in the original API')
 }
