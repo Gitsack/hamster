@@ -18,7 +18,6 @@ dialog.workspace[open] {
   flex-direction: column;
 }
 .ws-head,
-.ws-nav,
 .item-actions,
 .item-tools {
   display: flex;
@@ -31,17 +30,9 @@ dialog.workspace[open] {
 .ws-head strong {
   font-size: 17px;
 }
-.ws-head small {
+.ws-head .icon {
   margin-left: auto;
-  color: var(--dim);
 }
-.ws-nav {
-  border-bottom: 1px solid var(--line);
-  padding: 0 20px;
-  overflow: auto;
-  flex-shrink: 0;
-}
-.ws-nav button,
 .item-actions > button,
 .item-tools > button {
   display: inline-flex;
@@ -51,17 +42,6 @@ dialog.workspace[open] {
   font-size: 13px;
   font-weight: 550;
   padding: 8px 11px;
-}
-.ws-nav button {
-  padding: 10px 6px;
-  border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  color: var(--dim);
-}
-.ws-nav button[aria-pressed='true'] {
-  color: var(--ink);
-  border-color: var(--accent);
 }
 .ws-body {
   padding: 22px;
@@ -155,24 +135,10 @@ dialog.workspace[open] {
     border: 0;
     border-radius: 0;
   }
-  .ws-nav {
-    gap: 4px;
-    padding: 0 10px;
-  }
-  .ws-nav button {
-    font-size: 12px;
-    padding: 9px 5px;
-  }
-  .ws-nav svg {
-    display: none;
-  }
   .ws-head,
   .ws-body {
     padding: 14px;
   }
-}
-.ws-select {
-  display: none;
 }
 .calendar-filter,
 .calendar-row {
@@ -217,55 +183,4 @@ dialog.workspace[open] {
 }
 .calendar-row svg {
   color: var(--green);
-}
-@media (min-width: 801px) {
-  dialog.workspace[open] {
-    display: grid;
-    grid-template-columns: 172px minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .ws-head {
-    grid-column: 1/-1;
-    border-bottom: 1px solid var(--line);
-  }
-  .ws-nav {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 16px 10px;
-    gap: 4px;
-    border: 0;
-    border-right: 1px solid var(--line);
-    background: var(--panel);
-  }
-  .ws-nav button {
-    background: transparent;
-    justify-content: flex-start;
-    border: 0;
-    border-radius: 7px;
-    padding: 8px 12px;
-    font-weight: 500;
-    gap: 10px;
-  }
-  .ws-nav button:hover {
-    background: var(--tray);
-  }
-  .ws-nav button[aria-pressed='true'] {
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    color: var(--accent);
-  }
-}
-@media (max-width: 800px) {
-  .ws-nav {
-    display: none;
-  }
-  .ws-select {
-    display: block;
-    width: calc(100% - 28px);
-    margin: 0 14px;
-    padding: 9px 10px;
-    font-weight: 600;
-  }
-  .ws-body {
-    padding: 14px;
-  }
 }

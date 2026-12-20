@@ -79,7 +79,7 @@ function Editor({ request, item, close }: Props & { close: () => void }) {
       if (created !== undefined) {
         select(created)
         setAdding(false)
-        setNotice('Added episodes. Match files in Library tools → Imports.')
+        setNotice('Added episodes. Match files in Manage → Imports.')
       }
       await Promise.all([
         query.refetch(),

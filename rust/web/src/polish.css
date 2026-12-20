@@ -4,10 +4,6 @@
   opacity: 1;
 }
 
-.workspace .ws-select {
-  flex: none;
-  padding-block: 0;
-}
 
 .workspace .home-filters button {
   min-width: 28px;
@@ -113,54 +109,5 @@
 @media (max-width: 720px) {
   .workspace .release-filters select {
     flex: 1;
-  }
-}
-
-.workspace .ws-nav {
-  min-height: 0;
-  gap: 2px;
-  scroll-padding: 10px;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-}
-
-.workspace .ws-nav button {
-  flex: none;
-  height: auto;
-  min-height: 34px;
-  padding: 7px 10px;
-  white-space: normal;
-  text-align: left;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-
-.workspace :is(.ws-nav button, .ws-select):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-@media (max-width: 800px) {
-  .workspace .ws-select {
-    height: 40px;
-    font-size: 16px;
-  }
-}
-
-.workspace
-  .ws-nav
-  button:is(
-    :not([data-group='manage']) + [data-group='manage'],
-    :not([data-group='server']) + [data-group='server'],
-    :not([data-group='account']) + [data-group='account']
-  ) {
-  position: relative;
-  margin-top: 12px;
-
-  &::before {
-    content: '';
-    position: absolute;
-    inset: -7px 8px auto;
-    border-top: 1px solid var(--line);
   }
 }

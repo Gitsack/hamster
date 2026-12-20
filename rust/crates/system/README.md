@@ -8,7 +8,7 @@ The Rust download monitor runs when both `HAMSTER_WRITABLE=1` and `HAMSTER_JOBS=
 
 1. Set `BACKUP_PATH` to an existing absolute directory outside the web, media and download roots. Give only the service user and backup operators access. Keep the directory on persistent storage.
 2. Install a compatible PostgreSQL client on the server. Match both `pg_dump` and `pg_restore` to the server major version. The Docker image includes PostgreSQL 16 and 17 clients. The database role must be able to read all application tables. Use the Compose `DB_*` settings or provide an explicit host, user and database in `DATABASE_URL`. Passwords with reserved characters should be URL-encoded.
-3. In writable mode open **Library tools → System → Create backup**. Only one backup can run at a time per process. Downloads serve only the Rust server's custom-format archives. Media files and environment configuration are separate. Manual archives remain until an operator removes them.
+3. In writable mode open **Server → System → Create backup**. Only one backup can run at a time per process. Downloads serve only the Rust server's custom-format archives. Media files and environment configuration are separate. Manual archives remain until an operator removes them.
 4. Protect the archives as credentials. Store an encrypted copy separately. Test restores before relying on a backup.
 
 ## Offline restore drill

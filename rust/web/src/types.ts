@@ -62,7 +62,8 @@ export type Props = {
   enabled?: Section[]
   writable?: boolean
   checkSession?: () => Promise<void>
-  tools?: ReactNode
+  context?: import('./Tools').Context
+  page?: import('./Tools').Page
   actions?: (item: ItemDetail, section: Section) => ReactNode
   section: Section
   selectedId?: string

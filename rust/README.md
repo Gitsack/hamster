@@ -23,7 +23,7 @@ docker compose up -d app
 
 Replace the example email with yours. Use an unprivileged user with access to the three local folders. Initialization refuses a populated public schema. After initialization, use `docker compose up -d` to restart. Keep the same database secret.
 
-1. Open [Hamster](http://127.0.0.1:3334) and sign in. Use **Library tools → Settings** to add a movie folder at `/media/movies`.
+1. Open [Hamster](http://127.0.0.1:3334) and sign in. Use **Server → Settings** to add a movie folder at `/media/movies`.
 2. Use **Discover** to add a title manually. Provider search is optional. Movie and TV lookups use `TMDB_API_KEY`.
 3. Place a finished file in `local/downloads`. In **Imports**, select the title and preview the copy. Confirm the destination, then open the movie to play it. For existing library files choose **Link in place**.
 4. Use **Overview** for cross-library search, **Watchlist** for saves and requests, and **Activity** to follow downloads. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.

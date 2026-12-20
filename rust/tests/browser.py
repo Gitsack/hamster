@@ -25,7 +25,11 @@ with sync_playwright() as pw:
     p.get_by_text('Clear filters').click()
     p.locator('.movie').first.wait_for()
     def section(name):
-        p.locator('nav').get_by_text(name,exact=True).click()
+        toggle = p.get_by_role('button',name='Open navigation')
+        if toggle.is_visible():
+            toggle.click()
+        p.get_by_role('link', name=name, exact=True).click()
+        assert not p.locator('.nav-drawer').is_visible()
         p.locator('.movie').first.wait_for()
     def check_detail(title):
         p.locator('dialog h3').get_by_text(title,exact=True).wait_for()
@@ -48,25 +52,35 @@ with sync_playwright() as pw:
         p.go_back()
         check_detail(creator)
         p.keyboard.press('Escape')
-        p.locator('dialog').wait_for(state='detached')
+        p.locator('dialog[open]').wait_for(state='detached')
         p.locator('main h1').get_by_text(sub,exact=True).wait_for()
         p.locator('.movie').first.wait_for()
         p.set_viewport_size({'width':1280,'height':845})
     section('Movies')
     p.reload()
     p.locator('.movie').first.wait_for()
-    p.get_by_role('button',name='Library tools').click()
-    buttons = p.locator('.ws-nav button').all()
-    assert len(buttons) >= 22
-    for b in buttons:
-        b.click()
+    p.get_by_role('button', name='Hide sidebar').click()
+    p.reload()
+    p.get_by_role('button', name='Show sidebar').click()
+    sidebar = p.locator('.desktop-sidebar')
+    links = sidebar.locator('a[href^="#/tools/"]').all()
+    assert len(links) == 22
+    for link in links:
+        if not link.is_visible():
+            sidebar.locator('summary').click()
+        link.click()
+        p.locator('.ws-body').wait_for()
         p.wait_for_function("!document.querySelector('.ws-body').innerText.includes('Loading…')")
         p.wait_for_load_state("networkidle")
-        assert p.locator('.ws-body').inner_text().strip(), b.inner_text()
+        assert p.locator('.ws-body').inner_text().strip(), link.inner_text()
         assert p.locator('.ws-body').evaluate('el=>el.scrollWidth <= el.clientWidth+1')
+    p.set_viewport_size({'width':390,'height':844})
+    p.get_by_role('button', name='Open navigation').click()
     p.keyboard.press('Escape')
+    p.locator('.nav-drawer').wait_for(state='hidden')
+    p.get_by_role('button', name='Open navigation').click()
     assert not errors,errors
-    p.locator('[aria-label^="Sign out"]').click()
+    p.get_by_role('button', name='Sign out', exact=False).click()
     p.locator('[name=email]').wait_for()
     print('Browser smoke passed')
     browser.close()

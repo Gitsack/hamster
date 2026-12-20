@@ -25,6 +25,8 @@ import {
   LayoutGrid,
   List,
   LogOut,
+  PanelLeft,
+  Menu,
   Monitor,
   Moon,
   RefreshCw,
@@ -36,6 +38,8 @@ import {
 import { HamsterIcon } from './HamsterIcon'
 import type { LibraryItem, ItemDetail, Props, ScanPreview, Section } from './types'
 import './app.css'
+import { groups as toolGroups, pages, toolSlug, ToolPage, type Page } from './Tools'
+import './sidebar.css'
 import { Playback, MediaActions } from './Player'
 
 const sections = {
@@ -53,26 +57,104 @@ function isCreator(section: Section) {
   return section === 'authors' || section === 'artists'
 }
 
-function LibraryNav({ section, navigate, enabled }: Navigation & Pick<Props, 'enabled'>) {
+function LibraryNav({
+  section,
+  enabled,
+  user,
+  page,
+  close,
+  logout,
+}: Pick<Props, 'section' | 'enabled' | 'page'> & {
+  user: NonNullable<Props['user']>
+  close: () => void
+  logout: () => void
+}) {
   const active = section === 'artists' ? 'albums' : section === 'authors' ? 'books' : section
+  function link(key: Page) {
+    const Icon = pages[key]
+    return (
+      <a
+        key={key}
+        href={'#/tools/' + toolSlug(key)}
+        aria-current={page === key ? 'page' : undefined}
+        onClick={close}
+      >
+        <Icon />
+        {key}
+      </a>
+    )
+  }
   return (
-    <nav aria-label="Library">
-      {(['movies', 'tvshows', 'albums', 'books'] as const)
-        .filter((key) => !enabled || enabled.includes(key))
-        .map((key) => {
-          const { label, icon: Icon } = sections[key]
-          return (
-            <button
-              key={key}
-              aria-current={active === key ? 'page' : undefined}
-              onClick={() => navigate(key)}
-            >
-              <Icon />
-              {key === 'albums' ? 'Music' : label}
-            </button>
-          )
-        })}
-    </nav>
+    <>
+      <div className="sidebar-top">
+        <Brand />
+        <button className="icon drawer-close" aria-label="Close navigation" onClick={close}>
+          <X />
+        </button>
+      </div>
+      <nav aria-label="Library">
+        {link('Overview')}
+        {link('For you')}
+        {link('Watchlist')}
+        {link('Calendar')}
+        {link('Activity')}
+        <h2>Library</h2>
+        {(['movies', 'tvshows', 'albums', 'books'] as const)
+          .filter((key) => !enabled || enabled.includes(key))
+          .map((key) => {
+            const { label, icon: Icon } = sections[key]
+            return (
+              <a
+                key={key}
+                href={'#/' + key}
+                onClick={close}
+                aria-current={!page && active === key ? 'page' : undefined}
+              >
+                <Icon />
+                {key === 'albums' ? 'Music' : label}
+              </a>
+            )
+          })}
+        {(!enabled || enabled.includes('albums')) && link('Tracks')}
+        {user.isAdmin && (
+          <>
+            <h2>Manage</h2>
+            {toolGroups.Manage.map(link)}
+            <details open={!!page && toolGroups.Server.includes(page)}>
+              <summary>
+                <Monitor />
+                Server
+                <ChevronDown />
+              </summary>
+              {toolGroups.Server.map(link)}
+            </details>
+          </>
+        )}
+      </nav>
+      <div className="sidebar-foot">
+        <a
+          aria-label="Account"
+          title={user.email}
+          href="#/tools/account"
+          onClick={close}
+          aria-current={page === 'Account' ? 'page' : undefined}
+        >
+          <span className="avatar">{(user.fullName || user.email).slice(0, 1).toUpperCase()}</span>
+          <span>
+            {user.fullName || user.email}
+            <small>Account</small>
+          </span>
+        </a>
+        <button
+          className="icon"
+          aria-label={'Sign out ' + user.email}
+          title="Sign out"
+          onClick={logout}
+        >
+          <LogOut />
+        </button>
+      </div>
+    </>
   )
 }
 
@@ -832,11 +914,27 @@ export default function App({
   navigate,
   selectedId,
   checkSession,
-  tools,
+  context,
+  page,
   enabled,
   api,
   actions,
 }: Props) {
+  const [collapsed, setCollapsed] = useState(() => preference('sidebar') === 'collapsed')
+  const drawer = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const wide = matchMedia('(min-width: 1001px)')
+    const close = () => drawer.current?.close()
+    wide.addEventListener('change', close)
+    window.addEventListener('hashchange', close)
+    return () => {
+      wide.removeEventListener('change', close)
+      window.removeEventListener('hashchange', close)
+    }
+  }, [])
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+  }, [page, section])
   const [scanning, setScanning] = useState(false)
   const views = useRef<Views>({})
   const profile = useQuery({
@@ -853,66 +951,121 @@ export default function App({
     setFailure('')
   }, [user?.id, section, selectedId])
   if (!user) return <Login login={login} error={error} />
+  const navigation = (
+    <LibraryNav
+      enabled={enabled}
+      section={section}
+      user={user}
+      page={page}
+      close={() => drawer.current?.close()}
+      logout={() => logout().catch((err) => setFailure(message(err)))}
+    />
+  )
   return (
     <Playback userId={user.id} checkSession={checkSession} closeDetails={() => navigate(section)}>
-      <header>
-        <div className="wrap">
-          <Brand />
-          <LibraryNav enabled={enabled} section={section} navigate={navigate} />
-          <div className="actions">
-            {section === 'movies' && user.isAdmin && (
+      <div className="shell" data-collapsed={collapsed}>
+        <aside className="sidebar desktop-sidebar">{navigation}</aside>
+        <dialog
+          className="sidebar nav-drawer"
+          ref={drawer}
+          aria-label="Navigation"
+          onClick={(event) => {
+            if (
+              event.target === event.currentTarget &&
+              event.clientX >= event.currentTarget.getBoundingClientRect().right
+            )
+              drawer.current?.close()
+          }}
+        >
+          {navigation}
+        </dialog>
+        <div className="content-pane">
+          <header>
+            <div className="wrap">
               <button
-                className="primary scan-preview"
-                aria-label="Scan preview"
-                title="Scan preview"
-                onClick={() => setScanning(true)}
+                className="icon drawer-toggle"
+                aria-label="Open navigation"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  const panel = drawer.current!
+                  panel.showModal()
+                  const nav = panel.querySelector('nav')!
+                  nav.scrollTop = 0
+                  nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+                }}
               >
-                <FolderSearch />
-                Scan preview
+                <Menu />
               </button>
+              <button
+                className="icon desktop-toggle"
+                aria-label={collapsed ? 'Show sidebar' : 'Hide sidebar'}
+                aria-expanded={!collapsed}
+                onClick={() => {
+                  preference('sidebar', collapsed ? 'expanded' : 'collapsed')
+                  setCollapsed(!collapsed)
+                }}
+              >
+                <PanelLeft />
+              </button>
+              <span className="page-title">{page ?? 'Library'}</span>
+              <div className="actions">
+                <small className="mode">
+                  {!context?.writable
+                    ? 'Read only'
+                    : context.jobs
+                      ? 'Monitoring on'
+                      : 'Manual mode'}
+                </small>
+                {!page && section === 'movies' && user.isAdmin && (
+                  <button
+                    className="primary scan-preview"
+                    aria-label="Scan preview"
+                    title="Scan preview"
+                    onClick={() => setScanning(true)}
+                  >
+                    <FolderSearch />
+                    Scan preview
+                  </button>
+                )}
+                {!page && (
+                  <button
+                    className="icon"
+                    title="Refresh library"
+                    aria-label="Refresh library"
+                    onClick={refresh}
+                  >
+                    <RefreshCw />
+                  </button>
+                )}
+                <Theme />
+              </div>
+            </div>
+          </header>
+          <main className="wrap">
+            {failure && <p role="alert">{failure}</p>}
+            {error && (
+              <p role="alert">
+                {error} <button onClick={refresh}>Retry</button>
+              </p>
             )}
-            <button
-              className="icon"
-              title="Refresh library"
-              aria-label="Refresh library"
-              onClick={refresh}
-            >
-              <RefreshCw />
-            </button>
-            {tools}
-            <Theme />
-            <button
-              className="icon"
-              aria-label={'Sign out ' + user.email}
-              title={'Sign out ' + user.email}
-              onClick={() => logout().catch((err) => setFailure(message(err)))}
-            >
-              <LogOut />
-            </button>
-          </div>
+            {page && context ? (
+              <ToolPage key={page} page={page} context={context} />
+            ) : movies ? (
+              <Collection
+                key={section}
+                movies={movies}
+                section={section}
+                navigate={navigate}
+                views={views.current}
+                defaultSort={profile.data?.librarySorts?.[viewKey]}
+              />
+            ) : (
+              !error && <p role="status">Loading library…</p>
+            )}
+          </main>
         </div>
-      </header>
-      <main className="wrap">
-        {failure && <p role="alert">{failure}</p>}
-        {error && (
-          <p role="alert">
-            {error} <button onClick={refresh}>Retry</button>
-          </p>
-        )}
-        {movies ? (
-          <Collection
-            key={section}
-            movies={movies}
-            section={section}
-            navigate={navigate}
-            views={views.current}
-            defaultSort={profile.data?.librarySorts?.[viewKey]}
-          />
-        ) : (
-          !error && <p role="status">Loading library…</p>
-        )}
-      </main>
-      {scanning && section === 'movies' && user.isAdmin && (
+      </div>
+      {!page && scanning && section === 'movies' && user.isAdmin && (
         <Sheet title="Scan preview" close={() => setScanning(false)}>
           <Scan roots={roots} scan={scan} />
         </Sheet>

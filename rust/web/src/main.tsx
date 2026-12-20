@@ -1,4 +1,4 @@
-import { Tools } from './Tools'
+import { Tools, toolRoute } from './Tools'
 import type { Api } from './api'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
@@ -87,6 +87,7 @@ function Library() {
     : null
   const hash = useSyncExternalStore(subscribe, getRoute)
   const [, part, id] = hash.split('/')
+  const page = toolRoute(part, id, !!user?.isAdmin)
   const tabs = {
     movies: 'movies',
     tvshows: 'tv',
@@ -100,10 +101,18 @@ function Library() {
     sections.find((key) => key === part && (id || enabled.includes(key))) ??
     enabled.find((key) => key !== 'artists' && key !== 'authors') ??
     'movies'
+  useEffect(() => {
+    if (!page) return
+    return () => {
+      void cache.invalidateQueries({ queryKey: ['library'] })
+      void cache.invalidateQueries({ queryKey: ['capabilities'] })
+      void cache.invalidateQueries({ queryKey: ['profile'] })
+    }
+  }, [page])
   const selectedId = /^[a-f0-9-]{36}$/i.test(id ?? '') ? id : undefined
   const movies = useQuery({
     queryKey: ['library', user?.id, section],
-    enabled: !!user,
+    enabled: !!user && !page,
     queryFn: async ({ signal }) => {
       const path = section === 'books' ? 'books?library=1' : section
       const result = await request<RecordData[]>(path, undefined, signal)
@@ -119,7 +128,8 @@ function Library() {
       checkSession={async () => {
         await request('me')
       }}
-      tools={context && <Tools context={context} />}
+      context={context ?? undefined}
+      page={page}
       actions={(item, section) =>
         context ? <Tools item={item} section={section} context={context} /> : null
       }
@@ -137,7 +147,7 @@ function Library() {
         clearSession()
       }}
       movies={movies.data}
-      error={movies.error?.message}
+      error={page ? undefined : movies.error?.message}
       refresh={() => {
         void movies.refetch()
       }}

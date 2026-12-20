@@ -159,28 +159,6 @@ header .wrap {
   height: 38px;
   margin-left: -4px;
 }
-header nav {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding-left: 22px;
-  margin-left: 22px;
-  border-left: 1px solid var(--line);
-}
-header nav button {
-  border: none;
-  color: var(--dim);
-  background: transparent;
-  padding: 0 10px;
-}
-header nav [aria-current='page'] {
-  color: var(--ink);
-  background: var(--tray);
-  font-weight: 600;
-}
-header nav [aria-current='page'] svg {
-  color: var(--accent);
-}
 .actions {
   margin-left: auto;
   gap: 3px;
@@ -924,23 +902,8 @@ dd {
     height: auto;
     padding: 10px 0;
   }
-  header nav {
-    order: 3;
-    flex: 0 0 100%;
-    padding: 0;
-    margin: 8px 0 0;
-    border: none;
-  }
 }
 @media (max-width: 740px) {
-  header nav {
-    justify-content: space-between;
-  }
-  header nav button {
-    font-size: 12px;
-    padding: 0 6px;
-    gap: 5px;
-  }
   .heading:has(button) {
     width: 100%;
   }
@@ -961,12 +924,6 @@ dd {
   }
 }
 @media (max-width: 380px) {
-  header nav button svg {
-    display: none;
-  }
-  header nav button {
-    padding: 0 9px;
-  }
   .search {
     width: 50%;
   }

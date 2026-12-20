@@ -62,130 +62,87 @@ const Activity = lazy(() => import('./Activity'))
 const Admin = lazy(() => import('./Admin'))
 const Search = lazy(() => import('./Search'))
 const Imports = lazy(() => import('./Imports'))
-const pages = {
-  'Overview': LayoutGrid,
-  'Tracks': Music2,
-  'Watchlist': BookMarked,
+export const pages = {
+  Overview: LayoutGrid,
+  Tracks: Music2,
+  Watchlist: BookMarked,
   'For you': Heart,
-  'Calendar': CalendarDays,
-  'Activity': Pulse,
-  'Discover': Compass,
-  'Releases': Lens,
-  'Imports': FolderInput,
-  'Tags': TagIcon,
-  'Formats': Sliders,
-  'Connections': Link2,
-  'Naming': FilePenLine,
-  'Playback': MonitorPlay,
-  'Versions': Copy,
-  'Lists': ListPlus,
-  'Review': ListFilter,
-  'Settings': Settings2,
-  'Prowlarr': Radio,
-  'Integrations': Cable,
-  'System': HardDrive,
-  'Account': SlidersHorizontal,
+  Calendar: CalendarDays,
+  Activity: Pulse,
+  Discover: Compass,
+  Releases: Lens,
+  Imports: FolderInput,
+  Tags: TagIcon,
+  Formats: Sliders,
+  Connections: Link2,
+  Naming: FilePenLine,
+  Playback: MonitorPlay,
+  Versions: Copy,
+  Lists: ListPlus,
+  Review: ListFilter,
+  Settings: Settings2,
+  Prowlarr: Radio,
+  Integrations: Cable,
+  System: HardDrive,
+  Account: SlidersHorizontal,
 }
-type Page = keyof typeof pages
-type Context = { request: Api; writable: boolean; user: User; jobs: boolean; refresh: () => void }
+export type Page = keyof typeof pages
+export type Context = {
+  request: Api
+  writable: boolean
+  user: User
+  jobs: boolean
+  refresh: () => void
+}
 
-function Workspace({
-  context,
-  initial,
-  query,
-  close,
-  target,
-}: {
-  target?: { section: Section; id: string }
-  context: Context
-  initial: Page
-  query: string
-  close: () => void
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const [page, setPage] = useState(initial)
-  useLayoutEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
-  const { request, writable, user, jobs } = context
-  const groups: Record<string, Page[]> = {
-    Library: ['Overview', 'Tracks', 'For you', 'Watchlist', 'Calendar', 'Activity'],
-    Manage: ['Discover', 'Releases', 'Imports', 'Lists', 'Review', 'Tags'],
-    Server: [
-      'Settings',
-      'Formats',
-      'Naming',
-      'Playback',
-      'Versions',
-      'Connections',
-      'Prowlarr',
-      'Integrations',
-      'System',
-    ],
-    Account: ['Account'],
-  }
-  const visible = Object.entries(groups).filter(
-    ([name]) => user.isAdmin || name === 'Library' || name === 'Account'
-  )
+export const groups: Record<string, Page[]> = {
+  Library: ['Overview', 'Tracks', 'For you', 'Watchlist', 'Calendar', 'Activity'],
+  Manage: ['Discover', 'Releases', 'Imports', 'Lists', 'Review', 'Tags'],
+  Server: [
+    'Settings',
+    'Formats',
+    'Naming',
+    'Playback',
+    'Versions',
+    'Connections',
+    'Prowlarr',
+    'Integrations',
+    'System',
+  ],
+  Account: ['Account'],
+}
+
+export function toolRoute(part: string, slug: string, admin: boolean) {
+  if (part !== 'tools') return
+  return Object.entries(groups)
+    .filter(([name]) => admin || name === 'Library' || name === 'Account')
+    .flatMap(([, keys]) => keys)
+    .find((key) => toolSlug(key) === slug)
+}
+
+export function toolSlug(page: Page) {
+  return page.toLowerCase().replaceAll(' ', '-')
+}
+
+export function ToolPage({ context, page }: { context: Context; page: Page }) {
+  const { request, writable, user } = context
   const open = (section: Section, id: string) => {
-    close()
     location.hash = '/' + section + '/' + id
   }
-  return createPortal(
-    <dialog
-      className="workspace"
-      aria-label="Library tools"
-      ref={ref}
-      onCancel={(e) => {
-        e.stopPropagation()
-        if (e.target === e.currentTarget) close()
-      }}
-    >
-      <div className="ws-head">
-        <strong>Library tools</strong>
-        <small>{writable ? (jobs ? 'Monitoring on' : 'Manual mode') : 'Read only'}</small>
-        <button className="icon" aria-label="Close tools" onClick={close}>
-          <X />
-        </button>
-      </div>
-      <select
-        className="ws-select"
-        aria-label="Tool"
-        value={page}
-        onChange={(e) => setPage(e.target.value as Page)}
-      >
-        {visible.map(([name, keys]) => (
-          <optgroup key={name} label={name}>
-            {keys.map((key) => (
-              <option key={key}>{key}</option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
-      <div className="ws-nav">
-        {visible.flatMap(([name, keys]) =>
-          keys.map((key) => {
-            const Icon = pages[key]
-            return (
-              <button
-                key={key}
-                data-group={name.toLowerCase()}
-                aria-pressed={page === key}
-                onClick={() => setPage(key)}
-              >
-                <Icon />
-                {key}
-              </button>
-            )
-          })
-        )}
-      </div>
+  return (
+    <div className="workspace">
       <div className="ws-body" key={page}>
         <Suspense fallback={<p role="status">Loading…</p>}>
           {page === 'Tracks' && (
-            <Tracks request={request} writable={writable} user={user} open={open} close={close} />
+            <Tracks
+              request={request}
+              writable={writable}
+              user={user}
+              open={open}
+              close={() => {
+                location.hash = '/albums'
+              }}
+            />
           )}
           {page === 'Overview' && <Home request={request} user={user} open={open} />}
           {page === 'Watchlist' && (
@@ -212,7 +169,7 @@ function Workspace({
             <Discover request={request} writable={writable} refresh={context.refresh} />
           )}
           {page === 'Releases' && user.isAdmin && (
-            <Search request={request} writable={writable} initialQuery={query} target={target} />
+            <Search request={request} writable={writable} initialQuery="" />
           )}
           {page === 'Imports' && user.isAdmin && <Imports request={request} writable={writable} />}
           {page === 'Integrations' && user.isAdmin && (
@@ -230,8 +187,7 @@ function Workspace({
           {page === 'Settings' && user.isAdmin && <Admin request={request} writable={writable} />}
         </Suspense>
       </div>
-    </dialog>,
-    document.body
+    </div>
   )
 }
 
@@ -352,48 +308,61 @@ function ItemActions({ context, item, section, releases }: ItemProps & { release
   )
 }
 
-export function Tools({
-  context,
-  item,
-  section,
-}: {
-  context: Context
-  item?: ItemDetail
-  section?: Section
-}) {
+export function Tools({ context, item, section }: ItemProps) {
   const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    if (!open) return
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [open])
+  function close() {
+    setOpen(false)
+    context.refresh()
+  }
   return (
     <>
-      {item && section ? (
-        <ItemActions
-          key={section + item.id}
-          context={context}
-          item={item}
-          section={section}
-          releases={() => setOpen(true)}
-        />
-      ) : (
-        <button
-          aria-label="Library tools"
-          title="Library tools"
-          className="icon"
-          onClick={() => setOpen(true)}
-        >
-          <SlidersHorizontal />
-        </button>
-      )}
-      {open && (
-        <Workspace
-          target={item && section ? { section, id: item.id } : undefined}
-          initial={item ? 'Releases' : 'Overview'}
-          context={context}
-          query={[item?.creator?.title, item?.title, item?.year].filter(Boolean).join(' ')}
-          close={() => {
-            setOpen(false)
-            context.refresh()
-          }}
-        />
-      )}
+      <ItemActions
+        key={section + item.id}
+        context={context}
+        item={item}
+        section={section}
+        releases={() => setOpen(true)}
+      />
+      {open &&
+        context.user.isAdmin &&
+        createPortal(
+          <dialog
+            className="workspace"
+            aria-label="Find releases"
+            ref={ref}
+            onCancel={(event) => {
+              event.stopPropagation()
+              if (event.target === event.currentTarget) close()
+            }}
+          >
+            <div className="ws-head">
+              <strong>Find releases</strong>
+              <button className="icon" aria-label="Close releases" onClick={close}>
+                <X />
+              </button>
+            </div>
+            <div className="ws-body">
+              <Suspense fallback={<p role="status">Loading…</p>}>
+                <Search
+                  request={context.request}
+                  writable={context.writable}
+                  initialQuery={[item.creator?.title, item.title, item.year]
+                    .filter(Boolean)
+                    .join(' ')}
+                  target={{ section, id: item.id }}
+                />
+              </Suspense>
+            </div>
+          </dialog>,
+          document.body
+        )}
     </>
   )
 }
