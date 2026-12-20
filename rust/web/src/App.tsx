@@ -1,11 +1,11 @@
+import { preference } from './preferences'
 import { sorted, views as viewNames } from './sort'
-import { useQuery } from '@tanstack/react-query'
+import { skipToken, useQuery } from '@tanstack/react-query'
 import { StreamingBadges } from './StreamingBadges'
 import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
 import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ChevronsUpDown,
   LibraryBig,
   ArrowLeft,
   Plus,
@@ -27,12 +27,9 @@ import {
   LogOut,
   PanelLeft,
   Menu,
-  Monitor,
-  Moon,
   RefreshCw,
   Search,
   Star,
-  Sun,
   X,
 } from 'lucide-react'
 import { HamsterIcon } from './HamsterIcon'
@@ -44,7 +41,7 @@ import Episodes from './Episodes'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
-import { ToolPage } from './Tools'
+import { ToolPage, ItemFiles } from './Tools'
 import { pages, toolSlug, type Page } from './navigation'
 import './sidebar.css'
 import './tabs.css'
@@ -89,29 +86,11 @@ function LibraryNav({
     if (!page) library.current = '#/' + section
     if (page === 'Tracks') library.current = '#/albums'
   }, [page, section])
-  const [menu, setMenu] = useState(false)
-  const footer = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!menu) return
-    function dismiss(event: Event) {
-      if (!footer.current?.contains(event.target as Node)) setMenu(false)
-    }
-    function escape(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setMenu(false)
-        footer.current?.querySelector('button')?.focus()
-      }
-    }
-    document.addEventListener('pointerdown', dismiss)
-    document.addEventListener('focusin', dismiss)
-    document.addEventListener('keydown', escape)
-    return () => {
-      document.removeEventListener('pointerdown', dismiss)
-      document.removeEventListener('focusin', dismiss)
-      document.removeEventListener('keydown', escape)
-    }
-  }, [menu])
+  const profile = useQuery<Pick<typeof user, 'fullName'>>({
+    queryKey: ['profile', user.id],
+    queryFn: skipToken,
+  })
+  const name = profile.data ? profile.data.fullName : user.fullName
   function link(key: Page, active = page === key, label = titleFor(key)) {
     const Icon = pages[key]
     return (
@@ -176,45 +155,33 @@ function LibraryNav({
           {user.isAdmin && <div className="nav-settings">{link('Settings')}</div>}
         </nav>
       )}
-      <div className="sidebar-foot" ref={footer}>
-        <button
+      <div className="sidebar-foot">
+        <a
           className="account-trigger"
-          aria-expanded={menu}
-          onClick={() => setMenu(!menu)}
-          aria-label="User menu"
+          href="#/tools/account"
+          aria-current={page === 'Account' ? 'page' : undefined}
+          title="Profile settings"
+          onClick={close}
         >
-          <span className="avatar">{(user.fullName || user.email).slice(0, 1).toUpperCase()}</span>
-          <span>
-            {user.fullName || user.email}
-            <small>{user.fullName ? user.email : user.isAdmin ? 'Administrator' : 'Member'}</small>
+          <span className="avatar" aria-hidden="true">
+            {(name || user.email).slice(0, 1).toUpperCase()}
           </span>
-          <ChevronsUpDown />
+          <span>
+            {name || user.email}
+            <small>{name ? user.email : user.isAdmin ? 'Administrator' : 'Member'}</small>
+          </span>
+        </a>
+        <button
+          className="icon"
+          aria-label="Sign out"
+          title="Sign out"
+          onClick={() => {
+            close()
+            logout()
+          }}
+        >
+          <LogOut />
         </button>
-        {menu && (
-          <div className="account-popover">
-            <a
-              href="#/tools/account"
-              onClick={() => {
-                setMenu(false)
-                close()
-              }}
-            >
-              <UserRound />
-              Profile
-            </a>
-            <Theme choices />
-            <button
-              onClick={() => {
-                setMenu(false)
-                close()
-                logout()
-              }}
-            >
-              <LogOut />
-              Sign out
-            </button>
-          </div>
-        )}
       </div>
     </>
   )
@@ -275,16 +242,6 @@ function Heading({ section, navigate }: Navigation) {
   )
 }
 
-// Preferences are optional in browsers that block storage on LAN addresses.
-function preference(key: string, value?: string) {
-  try {
-    if (value !== undefined) localStorage.setItem(key, value)
-    return localStorage.getItem(key)
-  } catch {
-    return null
-  }
-}
-
 function message(error: unknown) {
   return error instanceof Error ? error.message : 'Something went wrong. Please try again.'
 }
@@ -295,49 +252,6 @@ function Brand() {
       <HamsterIcon />
       Hamster
     </strong>
-  )
-}
-
-function Theme({ choices = false }: { choices?: boolean }) {
-  const modes = ['system', 'light', 'dark']
-  const [mode, setMode] = useState(() => preference('theme') || modes[0])
-  useEffect(() => {
-    document.documentElement.dataset.theme = mode
-    preference('theme', mode)
-  }, [mode])
-  useEffect(() => {
-    function sync() {
-      setMode(preference('theme') || 'system')
-    }
-    window.addEventListener('hamster-theme', sync)
-    return () => window.removeEventListener('hamster-theme', sync)
-  }, [])
-  function choose(value: string) {
-    preference('theme', value)
-    setMode(value)
-    window.dispatchEvent(new Event('hamster-theme'))
-  }
-  if (choices)
-    return (
-      <div className="theme-choices" role="group" aria-label="Theme">
-        {modes.map((value, i) => {
-          const Icon = [Monitor, Sun, Moon][i]
-          return (
-            <button key={value} aria-pressed={value === mode} onClick={() => choose(value)}>
-              <Icon />
-              {value}
-            </button>
-          )
-        })}
-      </div>
-    )
-  const Icon = mode === 'system' ? Monitor : mode === 'dark' ? Moon : Sun
-  const next = modes[(modes.indexOf(mode) + 1) % modes.length]
-  const label = 'Theme: ' + mode + '. Switch to ' + next
-  return (
-    <button aria-label={label} title={label} className="icon" onClick={() => choose(next)}>
-      <Icon />
-    </button>
   )
 }
 
@@ -363,7 +277,6 @@ function Login({ login, error }: Pick<Props, 'login' | 'error'>) {
       >
         <div className="line">
           <Brand />
-          <Theme />
         </div>
         <h1>Sign in to your library</h1>
         <label>
@@ -571,13 +484,11 @@ function Details({
   detail,
   request,
   actions,
-  writable,
-  admin,
+  context,
   section,
   navigate,
 }: Navigation & {
-  admin: boolean
-  writable?: boolean
+  context?: Props['context']
   id: string
   movie?: LibraryItem
   request?: Props['api']
@@ -610,7 +521,6 @@ function Details({
     ) : (
       <p role="status">Loading details…</p>
     )
-  const file = item?.movieFile
   const creator = data.creator
   const facts = [...(item?.facts ?? [])]
   if (isCreator(section) || section === 'movies' || section === 'tvshows')
@@ -651,47 +561,28 @@ function Details({
             <Related item={item} section={section} navigate={navigate} />
           ))
         }
-      >
-        {item && (
-          <div className="detail-controls">
-            <MediaActions item={item} />
-            {actions?.(item, section)}
-          </div>
+        controls={(trailer) => (
+          <>
+            {item && <MediaActions item={item} />}
+            {trailer}
+            {item && actions?.(item, section)}
+          </>
         )}
-      </DetailHero>
+      />
       <dl className="library-facts">
         {facts.map(({ label, value }) => (
-          <div key={label} className={label === 'File' ? 'library-path' : undefined}>
+          <div key={label}>
             <dt>{label}</dt>
             <dd>{value}</dd>
           </div>
         ))}
-        {file && (
-          <>
-            <div className="library-path">
-              <dt>File</dt>
-              <dd>{file.path}</dd>
-            </div>
-            {file.size != null && (
-              <div>
-                <dt>Size</dt>
-                <dd>{(Number(file.size) / 1024 ** 3).toFixed(2)} GiB</dd>
-              </div>
-            )}
-            {file.summary && (
-              <div>
-                <dt>Quality</dt>
-                <dd>{file.summary}</dd>
-              </div>
-            )}
-          </>
-        )}
       </dl>
+      {context && item && <ItemFiles context={context} item={item} section={section} />}
       {request && item?.tmdbId && (section === 'movies' || section === 'tvshows') && (
         <SimilarTitles
-          admin={admin}
+          admin={!!context?.user.isAdmin}
           request={request}
-          writable={!!writable}
+          writable={!!context?.writable}
           item={item}
           section={section}
         />
@@ -1370,7 +1261,6 @@ export default function App({
                     {page === 'Tracks' ? 'Find song' : 'Add'}
                   </a>
                 )}
-                <Theme />
               </div>
             </div>
           </header>
@@ -1421,8 +1311,7 @@ export default function App({
         >
           <Details
             request={api}
-            admin={user.isAdmin}
-            writable={context?.writable}
+            context={context}
             id={selectedId}
             movie={selected}
             detail={detail}

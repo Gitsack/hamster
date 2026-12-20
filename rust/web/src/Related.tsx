@@ -1,3 +1,4 @@
+import { TrailerButton } from './TrailerButton'
 import { lazy, Suspense, useState, useEffect, useRef } from 'react'
 import { DetailStrip } from './DetailStrip'
 import { PosterTile } from './PosterTile'
@@ -61,15 +62,7 @@ export function VideoDetails(props: { request: Api } & Video) {
     <div className="video-details">
       {extras.isPending && <small>Loading details…</small>}
       {extras.error && <small role="alert">{extras.error.message}</small>}
-      {extras.data?.key && (
-        <a
-          target="_blank"
-          rel="noreferrer"
-          href={'https://www.youtube.com/watch?v=' + encodeURIComponent(extras.data.key)}
-        >
-          Watch trailer ↗
-        </a>
-      )}
+      <TrailerButton videoKey={extras.data?.key} title={props.title} />
       {!!extras.data?.cast.length && <p>{extras.data.cast.map((c) => c.name).join(' · ')}</p>}
       {links.error && <small role="alert">{links.error.message}</small>}
       {links.data && !links.data.configured && <small>Choose streaming services in Profile.</small>}

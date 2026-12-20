@@ -84,8 +84,8 @@ export function SaveItem({
   })
   const change = useChange(request, user)
   if (!supported) return null
-  if (error) return <span role="alert">Watchlist unavailable</span>
-  if (!data) return null
+  if (error) return <p role="alert">Watchlist unavailable</p>
+  if (!data) return <p role="status">Loading watchlist…</p>
   const toggle = () => {
     if (data.requested) return change.change('me/requests/' + target(data), 'DELETE')
     const path = 'watchlist/' + target(data)
@@ -105,8 +105,6 @@ export function SaveItem({
     <>
       <button
         onClick={toggle}
-        className="detail-icon"
-        aria-label={data.requested ? 'Move to saved' : data.saved ? 'Remove from saved' : 'Save'}
         disabled={change.busy || isFetching}
         aria-pressed={data.saved}
         title={
@@ -118,8 +116,13 @@ export function SaveItem({
         }
       >
         {data.saved ? <BookmarkCheck /> : <Bookmark />}
+        {data.requested
+          ? 'Cancel request and save'
+          : data.saved
+            ? 'Remove from watchlist'
+            : 'Save to watchlist'}
       </button>
-      {change.error && <span role="alert">{change.error}</span>}
+      {change.error && <p role="alert">{change.error}</p>}
     </>
   )
 }

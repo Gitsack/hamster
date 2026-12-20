@@ -1,6 +1,16 @@
-import { lazy, Suspense, useId, useRef, useState } from 'react'
+import { fileSize } from './FileRow'
+import { useQueryClient } from '@tanstack/react-query'
+import { lazy, Suspense, useId, useRef, useState, type ReactNode } from 'react'
 import { ReleaseDialog } from './ReleaseDialog'
-import { Search as Lens, Bell, Bookmark, Ellipsis } from 'lucide-react'
+import {
+  Search as Lens,
+  Bell,
+  LibraryBig,
+  Ellipsis,
+  Files,
+  ChevronDown,
+  Trash2,
+} from 'lucide-react'
 import type { Page } from './navigation'
 export type { Page } from './navigation'
 import type { Api } from './api'
@@ -22,7 +32,7 @@ const MediaFiles = lazy(() => import('./MediaFiles'))
 const Connections = lazy(() => import('./Connections'))
 const Enrich = lazy(() => import('./Enrich'))
 const Versions = lazy(() => import('./Versions'))
-const MovieVersions = lazy(() => import('./Versions').then((m) => ({ default: m.MovieVersions })))
+const Copies = lazy(() => import('./Versions').then((m) => ({ default: m.Copies })))
 const Review = lazy(() => import('./Review'))
 const Formats = lazy(() => import('./Formats'))
 const Tags = lazy(() => import('./Tags'))
@@ -148,12 +158,82 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
 
 type ItemProps = { context: Context; item: ItemDetail; section: Section }
 
-function ItemTools({ context, item, section }: ItemProps) {
-  const { request, writable, refresh } = context
+export function ItemFiles({ context, item, section }: ItemProps) {
+  const { request, writable, refresh, user } = context
+  const [open, setOpen] = useState(false)
+  const file = item.movieFile ?? item.file
+  if (section === 'artists' || section === 'authors' || (!user.isAdmin && !file)) return null
+  const size = fileSize(file?.size)
+  return (
+    <details className="file-section" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <Files />
+        Files
+        {size && <span>{size}</span>}
+        <ChevronDown />
+      </summary>
+      {open && (
+        <div className="file-content">
+          <Suspense fallback={<p role="status">Loading files…</p>}>
+            <MediaFiles
+              request={request}
+              admin={user.isAdmin}
+              writable={writable}
+              item={item}
+              section={section}
+              refresh={refresh}
+            />
+            {user.isAdmin && (section === 'movies' || section === 'tvshows') && (
+              <Copies
+                movieId={item.id}
+                title={item.title}
+                request={request}
+                writable={writable}
+                tv={section === 'tvshows'}
+              />
+            )}
+          </Suspense>
+        </div>
+      )}
+    </details>
+  )
+}
+
+function ItemTools({ context, item, section, releases }: ItemProps & { releases?: ReactNode }) {
+  const { request, writable, refresh, user } = context
+  const manage = user.isAdmin && writable
   const creator = section === 'authors' || section === 'artists'
   const video = section === 'movies' || section === 'tvshows'
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const cache = useQueryClient()
+  const removable =
+    !item.hasFile && !item.rows?.length && !(creator ? item.monitored : item.requested)
+  async function remove() {
+    if (
+      busy ||
+      !window.confirm(
+        'Remove “' +
+          item.title +
+          '” from the shared library for everyone? This cannot be undone. Files on disk are kept.'
+      )
+    )
+      return
+    const path = section + '/' + item.id
+    setBusy(true)
+    setError('')
+    try {
+      await request(path, { confirm: true }, undefined, 'DELETE')
+      cache.removeQueries({ queryKey: ['metadata', path] })
+      void cache.invalidateQueries({ queryKey: ['imports'] })
+      location.hash = '/' + section
+      refresh()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
   async function change(field: 'monitored' | 'requested') {
     setBusy(true)
     setError('')
@@ -172,19 +252,6 @@ function ItemTools({ context, item, section }: ItemProps) {
   const [loaded, setLoaded] = useState(false)
   return (
     <>
-      {writable && (creator || video) && (
-        <button
-          className="detail-icon"
-          disabled={busy}
-          aria-pressed={item.monitored}
-          aria-label={item.monitored ? 'Unfollow' : 'Follow'}
-          title={item.monitored ? 'Unfollow' : 'Follow'}
-          onClick={() => change('monitored')}
-        >
-          <Bell />
-        </button>
-      )}
-      {error && <p role="alert">{error}</p>}
       <button
         className="detail-icon more-actions"
         aria-label="More actions"
@@ -216,31 +283,45 @@ function ItemTools({ context, item, section }: ItemProps) {
             e.currentTarget.hidePopover()
         }}
       >
-        {writable && !creator && (
+        {releases}
+        {loaded && writable && !creator && (
+          <Suspense fallback={<p role="status">Loading watchlist…</p>}>
+            <SaveItem
+              request={request}
+              writable={writable}
+              user={user}
+              item={item}
+              section={section}
+            />
+          </Suspense>
+        )}
+        {manage && (creator || video) && (
+          <button disabled={busy} aria-pressed={item.monitored} onClick={() => change('monitored')}>
+            <Bell />
+            {item.monitored ? 'Unfollow' : 'Follow'}
+          </button>
+        )}
+        {manage && !creator && (
           <button disabled={busy} aria-pressed={item.requested} onClick={() => change('requested')}>
-            <Bookmark />
+            <LibraryBig />
             {item.requested ? 'Clear library request' : 'Request for library'}
           </button>
         )}
 
         {error && <p role="alert">{error}</p>}
-        {loaded && (
-          <Suspense fallback={<p role="status">Loading file tools…</p>}>
-            {!creator && <MediaFiles {...props} />}
-            {writable && <Enrich {...props} />}
-            {writable && section === 'tvshows' && (
+        {loaded && manage && (
+          <Suspense fallback={<p role="status">Loading actions…</p>}>
+            <Enrich {...props} />
+            {section === 'tvshows' && (
               <TvActions request={request} writable={writable} item={item} />
             )}
-            {writable && (video || creator) && <RenameItem {...props} />}
-            {video && (
-              <MovieVersions
-                request={request}
-                writable={writable}
-                movieId={item.id}
-                tv={section === 'tvshows'}
-              />
+            {(video || creator) && <RenameItem {...props} />}
+            <ItemTags {...props} />
+            {removable && (
+              <button className="remove-entry" disabled={busy} onClick={() => void remove()}>
+                <Trash2 /> Remove from library
+              </button>
             )}
-            {writable && <ItemTags {...props} />}
           </Suspense>
         )}
       </div>
@@ -252,41 +333,42 @@ export function Tools({ context, item, section }: ItemProps) {
   const { request, writable, user } = context
   const creator = section === 'authors' || section === 'artists'
   const [open, setOpen] = useState(false)
+  if (!user.isAdmin && (!writable || creator)) return null
+  const playable = item.media || item.downloadUrl || item.rows?.some((row) => row.media)
+  const findReleases = user.isAdmin && (
+    <button
+      className="find-releases"
+      title="Find releases"
+      aria-label="Find releases"
+      aria-haspopup="dialog"
+      onClick={() => setOpen(true)}
+    >
+      <Lens />
+      <span>Find releases</span>
+    </button>
+  )
   return (
     <div className="item-actions" role="group" aria-label="Library actions">
-      {user.isAdmin && (
-        <button className="find-releases" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-          <Lens />
-          Find releases
-        </button>
+      {!playable && findReleases}
+      {(writable || playable) && (
+        <ItemTools
+          context={context}
+          item={item}
+          section={section}
+          releases={playable ? findReleases : undefined}
+        />
       )}
-      {!creator && (
-        <Suspense>
-          <SaveItem
-            request={request}
-            writable={writable}
-            user={user}
-            item={item}
-            section={section}
-          />
-        </Suspense>
-      )}
-      {user.isAdmin && (
-        <>
-          {(writable || !creator) && <ItemTools context={context} item={item} section={section} />}
-          {open && (
-            <ReleaseDialog
-              request={request}
-              writable={writable}
-              initialQuery={[item.creator?.title, item.title, item.year].filter(Boolean).join(' ')}
-              target={{ section, id: item.id }}
-              close={() => {
-                setOpen(false)
-                context.refresh()
-              }}
-            />
-          )}
-        </>
+      {user.isAdmin && open && (
+        <ReleaseDialog
+          request={request}
+          writable={writable}
+          initialQuery={[item.creator?.title, item.title, item.year].filter(Boolean).join(' ')}
+          target={{ section, id: item.id }}
+          close={() => {
+            setOpen(false)
+            context.refresh()
+          }}
+        />
       )}
     </div>
   )

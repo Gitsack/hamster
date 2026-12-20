@@ -1,3 +1,5 @@
+import { Monitor, Moon, Sun } from 'lucide-react'
+import { applyDisplayMode, preference } from './preferences'
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { Api } from './api'
@@ -42,6 +44,7 @@ export default function Account({ request, writable, user }: Props) {
         {user.email} · {user.isAdmin ? 'Administrator' : 'Member'}
         {writable ? '' : ' · Read only'}
       </p>
+      <DisplayMode />
       <ProfileForm
         request={request}
         writable={writable}
@@ -52,6 +55,42 @@ export default function Account({ request, writable, user }: Props) {
       {writable && <Household request={request} user={user} />}
       <ApiKeys request={request} writable={writable} user={user} />
       {writable && <PasswordForm request={request} />}
+    </section>
+  )
+}
+
+function DisplayMode() {
+  const [mode, setMode] = useState(() => document.documentElement.dataset.theme || 'system')
+  return (
+    <section className="display-mode">
+      <div>
+        <h2 id="display-mode">Display mode</h2>
+        <p>Applies to this browser.</p>
+      </div>
+      <div className="theme-choices" role="group" aria-labelledby="display-mode">
+        {(
+          [
+            ['System', Monitor],
+            ['Light', Sun],
+            ['Dark', Moon],
+          ] as const
+        ).map(([label, Icon]) => {
+          const value = label.toLowerCase()
+          return (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={mode === value}
+              onClick={() => {
+                preference('theme', value)
+                setMode(applyDisplayMode(value))
+              }}
+            >
+              <Icon /> {label}
+            </button>
+          )
+        })}
+      </div>
     </section>
   )
 }

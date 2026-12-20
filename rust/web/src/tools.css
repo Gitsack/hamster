@@ -58,9 +58,9 @@ dialog.workspace[open] {
 .detail-controls {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
+  container-type: inline-size;
 }
 .detail-controls:empty {
   display: none;
@@ -69,23 +69,25 @@ dialog.workspace[open] {
 .detail-controls .item-actions {
   gap: 6px;
   min-width: 0;
+  flex-wrap: nowrap;
 }
 .detail-controls .item-actions {
-  margin-left: auto;
-}
-.detail-controls .item-actions:first-child {
-  margin-left: 0;
   flex: 1;
 }
 
-.detail-controls .media-buttons .download,
 .item-actions > button.detail-icon {
   flex: none;
   width: 36px;
   padding: 0;
 }
-.detail-controls .media-buttons .download span {
-  display: none;
+.detail-controls .media-buttons .primary {
+  order: -1;
+}
+.detail-controls .detail-trailer-button {
+  margin: 0;
+}
+.detail-controls .media-buttons > * {
+  flex: none;
 }
 .detail-controls .media-buttons :is(.primary, button:not(.icon)),
 .detail-controls .find-releases {
@@ -93,21 +95,59 @@ dialog.workspace[open] {
   gap: 6px;
   padding-inline: 10px;
 }
-@media (max-width: 620px) {
-  .detail-controls .item-actions,
-  .detail-controls .media-buttons {
-    flex-basis: 100%;
-  }
-  .detail-controls .media-buttons .download {
-    margin-left: auto;
+@container (max-width: 380px) {
+  .detail-controls .resume-time {
+    display: none;
   }
   .detail-controls .media-buttons :is(.primary, button:not(.icon)),
-  .detail-controls .find-releases {
+  .detail-controls .detail-trailer-button,
+  .detail-controls .item-actions > .find-releases {
     font-size: 12px;
     padding-inline: 8px;
+    gap: 5px;
   }
-  .item-actions > .discover-source {
-    font-size: 12px;
+}
+@container (max-width: 265px) {
+  .detail-controls .detail-trailer-button,
+  .detail-controls .item-actions > .find-releases {
+    width: 36px;
+    flex: none;
+    padding: 0;
+  }
+  .detail-controls .detail-trailer-button span,
+  .detail-controls .item-actions > .find-releases span {
+    display: none;
+  }
+}
+@container (max-width: 220px) {
+  .detail-controls .media-buttons:has(.resume-time) > .primary {
+    width: 36px;
+    padding: 0;
+  }
+  .detail-controls .media-buttons:has(.resume-time) > .primary span {
+    display: none;
+  }
+}
+@container (max-width: 450px) {
+  .detail-controls .catalog-actions > :is(button:not(.primary), a) {
+    display: inline-flex;
+    padding: 0;
+    height: 36px;
+    width: 36px;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 0;
+    gap: 0;
+  }
+}
+@container (max-width: 310px) {
+  .detail-controls .catalog-actions > button.primary {
+    width: 36px;
+    flex: none;
+    padding: 0;
+    gap: 0;
+    font-size: 0;
   }
 }
 .item-actions button[aria-pressed='true'] {
@@ -139,15 +179,15 @@ dialog.workspace[open] {
   color: var(--accent);
   background: var(--tray);
 }
+.item-tools > button.remove-entry {
+  color: var(--red);
+}
 .item-tools .item-tags {
   padding: 8px;
   border-top: 1px solid var(--line);
 }
 .item-tools > p {
   padding: 8px;
-}
-.item-actions:has(:popover-open) > p[role='alert'] {
-  display: none;
 }
 .item-tools > button {
   width: 100%;
@@ -205,4 +245,54 @@ dialog.workspace .ws-head {
   .ws-body {
     padding: 14px;
   }
+}
+.file-section {
+  border-block: 1px solid var(--line);
+}
+.file-section summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 0;
+  cursor: pointer;
+  font-weight: 580;
+  white-space: nowrap;
+  list-style: none;
+}
+.file-section summary::-webkit-details-marker {
+  display: none;
+}
+.file-section summary span {
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 450;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-section summary svg {
+  color: var(--dim);
+}
+.file-section summary:hover,
+.file-section[open] summary svg:first-child {
+  color: var(--accent);
+}
+.file-section summary svg:last-child {
+  margin-left: auto;
+}
+.file-section[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.file-content {
+  font-size: 13px;
+  padding: 4px 14px;
+  background: var(--panel);
+  border-radius: 10px;
+  margin-bottom: 14px;
+  max-height: min(60dvh, 520px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.file-content .movie-versions > select {
+  max-width: 100%;
 }

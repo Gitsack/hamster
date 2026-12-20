@@ -1,3 +1,4 @@
+import { applyDisplayMode, preference } from './preferences'
 import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
@@ -8,6 +9,8 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import App from './App'
 import { sections, type Section, type User, type ScanPreview } from './types'
 import { asItem, asDetail, type RecordData } from './catalog'
+
+applyDisplayMode(preference('theme'))
 
 const legacy = legacyRoute(location.pathname, location.search)
 if (legacy) history.replaceState(null, '', '/#/' + legacy)

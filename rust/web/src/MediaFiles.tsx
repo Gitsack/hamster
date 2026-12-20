@@ -1,165 +1,94 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Files, Unlink, X } from 'lucide-react'
+import { FileRow } from './FileRow'
+import { FileRemoval } from './FileRemoval'
 import type { Api } from './api'
 import type { ItemDetail, Section } from './types'
 import './media-files.css'
 
 type Props = {
+  admin: boolean
   item: ItemDetail
   request: Api
   writable: boolean
   section: Section
   refresh: () => void
 }
-type Link = { id: string; episodeId?: string; label?: string; path: string }
+type Link = { id: string; episodeId?: string; label?: string; path: string; size?: number | string }
 
-export default function MediaFiles(props: Props) {
-  const [open, setOpen] = useState(false)
-  if (!['movies', 'albums', 'books', 'tvshows'].includes(props.section)) return null
-  return (
-    <>
-      <button type="button" aria-haspopup="dialog" onClick={() => setOpen(true)}>
-        <Files />
-        File links
-      </button>
-      {open &&
-        createPortal(
-          <Editor key={props.item.id} {...props} close={() => setOpen(false)} />,
-          document.body
-        )}
-    </>
-  )
-}
-
-function Editor({
-  item,
-  request,
-  writable,
-  section,
-  refresh,
-  close,
-}: Props & { close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useLayoutEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
-  const cache = useQueryClient()
-  const [review, setReview] = useState<Link[]>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+export default function MediaFiles({ admin, item, request, writable, section, refresh }: Props) {
+  const [review, setReview] = useState<Link>()
   const [notice, setNotice] = useState('')
   const base = section + '/' + item.id
   const query = useQuery({
     queryKey: ['media-links', base],
+    enabled: admin,
     queryFn: ({ signal }) => request<Link[]>('files/links/' + base, undefined, signal),
     staleTime: 0,
     refetchOnWindowFocus: false,
   })
-  const groups = new Map<string, Link[]>()
-  for (const row of query.data ?? []) {
-    const key = row.episodeId ?? item.id
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key)!.push(row)
-  }
-  async function unlink() {
-    if (!review?.length || busy) return
-    setBusy(true)
-    setError('')
-    setNotice('')
-    const episode = review[0].episodeId
-    try {
-      const result = await request<{ unlinked: number }>(
-        base + (episode ? '/episodes/' + episode : '') + '/file',
-        { mode: 'unlink', fileIds: review.map((row) => row.id) },
-        undefined,
-        'DELETE'
-      )
-      setNotice(
-        'Removed ' +
-          result.unlinked +
-          ' file ' +
-          (result.unlinked === 1 ? 'link' : 'links') +
-          '. Files remain on disk.'
-      )
-      refresh()
-      void cache.invalidateQueries({ queryKey: ['imports', 'targets'] })
-      void cache.invalidateQueries({ queryKey: ['episode-editor'] })
-      await query.refetch()
-    } catch (e) {
-      setError((e as Error).message)
-      await query.refetch()
-    } finally {
-      setBusy(false)
-      setReview(undefined)
-    }
-  }
+  const primary = item.movieFile ?? item.file
+  const description = item.movieFile?.summary || item.file?.format
+  const kind = section === 'tvshows' ? 'episodes' : section === 'albums' ? 'tracks' : section
   return (
-    <dialog
-      className="media-links"
-      ref={ref}
-      aria-label="Manage file links"
-      onCancel={(e) => {
-        if (busy) e.preventDefault()
-        else close()
-      }}
-    >
-      <header>
-        <h2>{item.title}</h2>
-        <button className="icon" aria-label="Close file links" onClick={close} disabled={busy}>
-          <X />
-        </button>
-      </header>
-      <p>
-        Unlinking removes the catalog’s file records and playback access. Files stay on disk and can
-        be linked again through Imports.
-      </p>
+    <div className="media-links">
       {notice && <p role="status">{notice}</p>}
-      {(error || query.error) && <p role="alert">{error || query.error?.message}</p>}
-      {query.isPending ? (
-        <p>Loading file links…</p>
-      ) : (
-        !query.error && !groups.size && <p>No linked files.</p>
+      {admin && query.error && <p role="alert">{query.error.message}</p>}
+      {(!admin || query.isError) && primary && (
+        <FileRow
+          label="Primary"
+          path={primary.path}
+          size={primary.size}
+          info={description ?? undefined}
+          download={item.downloadUrl}
+        />
       )}
-      {(review ? [review] : Array.from(groups.values())).map((rows) => (
-        <section key={rows[0].id}>
-          <strong>
-            {rows[0].label ?? (section === 'albums' ? 'Album files' : 'Linked files')}
-          </strong>
-          {rows.map((file) => (
-            <code key={file.id}>{file.path}</code>
-          ))}
-          {writable && (
-            <footer>
-              {review ? (
-                <>
-                  <button disabled={busy} onClick={() => setReview(undefined)}>
-                    Cancel
-                  </button>
-                  <button className="primary" onClick={() => void unlink()} disabled={busy}>
-                    {busy ? 'Unlinking…' : 'Confirm unlink'}
-                  </button>
-                </>
-              ) : (
-                <button
-                  onClick={() => {
-                    setReview(rows)
+      {admin && query.isPending && <p>Loading files…</p>}
+      {admin && query.data?.length === 0 && <p>No primary files in the library.</p>}
+      {admin &&
+        !query.isError &&
+        query.data?.map((file) => (
+          <FileRow
+            key={file.id}
+            label={
+              file.label ||
+              (section === 'albums'
+                ? 'Track'
+                : file.id === primary?.id
+                  ? 'Primary'
+                  : 'Library file')
+            }
+            size={file.size ?? (file.id === primary?.id ? primary.size : undefined)}
+            path={file.path}
+            info={file.id === primary?.id ? (description ?? undefined) : undefined}
+            download={'/api/v1/files/' + kind + '/' + encodeURIComponent(file.id) + '/download'}
+            remove={
+              writable
+                ? () => {
                     setNotice('')
-                    setError('')
-                  }}
-                >
-                  <Unlink />
-                  Unlink {rows.length === 1 ? 'file' : 'all ' + rows.length + ' files'}
-                </button>
-              )}
-            </footer>
-          )}
-        </section>
-      ))}
-    </dialog>
+                    setReview(file)
+                  }
+                : undefined
+            }
+          />
+        ))}
+      {review && admin && writable && (
+        <FileRemoval
+          request={request}
+          title={[item.title, review.label].filter(Boolean).join(' · ')}
+          section={section}
+          id={item.id}
+          episodeId={review.episodeId}
+          files={[review]}
+          close={() => setReview(undefined)}
+          removed={(message) => {
+            setReview(undefined)
+            setNotice(message)
+            refresh()
+          }}
+        />
+      )}
+    </div>
   )
 }
 

@@ -270,22 +270,41 @@ function TrackSearch({
               .join(' · ')}
             request={request}
           >
-            <div className="item-actions">
-              <button className="primary" onClick={() => setDownload(true)}>
+            <div className="item-actions catalog-actions">
+              <button
+                className="primary"
+                title="Download options"
+                aria-label="Download options"
+                onClick={() => setDownload(true)}
+              >
                 <Download />
                 Download options
               </button>
               {selected.albumId ? (
-                <a className="discover-source" href={'#/albums/' + selected.albumId}>
+                <a
+                  className="discover-source"
+                  title="Open album"
+                  aria-label="Open album"
+                  href={'#/albums/' + selected.albumId}
+                >
                   Open album <ArrowUpRight />
                 </a>
               ) : (
                 selected.albumTitle && (
-                  <button onClick={() => findAlbum(selected.albumTitle!)}>Find album</button>
+                  <button
+                    title="Find album"
+                    aria-label="Find album"
+                    onClick={() => findAlbum(selected.albumTitle!)}
+                  >
+                    <Search />
+                    Find album
+                  </button>
                 )
               )}
               <a
                 className="discover-source"
+                title="MusicBrainz"
+                aria-label="MusicBrainz"
                 href={
                   'https://musicbrainz.org/recording/' + encodeURIComponent(selected.musicbrainzId)
                 }
@@ -627,21 +646,35 @@ export function CatalogPreview({
           request={request}
           tmdbId={video ? selected.providerId : undefined}
         >
-          <div className="item-actions">
+          <div className="item-actions catalog-actions">
             {admin && (
-              <button className="primary" onClick={() => setAction('download')}>
+              <button
+                className="primary"
+                title="Download options"
+                aria-label="Download options"
+                onClick={() => setAction('download')}
+              >
                 <Download />
                 Download options
               </button>
             )}
             {libraryId ? (
-              <a className="discover-source" href={'#/' + kind + '/' + libraryId}>
+              <a
+                className="discover-source"
+                title="Open in library"
+                aria-label="Open in library"
+                href={'#/' + kind + '/' + libraryId}
+              >
                 Open in library <ArrowUpRight />
               </a>
             ) : (
               admin &&
               writable && (
-                <button onClick={() => setAction('add')}>
+                <button
+                  title="Add to library"
+                  aria-label="Add to library"
+                  onClick={() => setAction('add')}
+                >
                   <Plus />
                   Add to library
                 </button>
@@ -701,7 +734,14 @@ function ProviderLink({ kind, id }: { kind: Section; id: string }) {
   else if (/^\/(authors|works)\/OL\d+[WA]$/.test(id)) href = 'https://openlibrary.org' + id
   if (!href) return null
   return (
-    <a className="discover-source" href={href} target="_blank" rel="noreferrer">
+    <a
+      className="discover-source"
+      title={providers[media[kind]]}
+      aria-label={providers[media[kind]]}
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+    >
       {providers[media[kind]]} <ArrowUpRight />
     </a>
   )

@@ -1,8 +1,9 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { createPortal } from 'react-dom'
+import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy as CopiesIcon, Download, Plus, Play, X } from 'lucide-react'
+import { ArrowUpCircle, RotateCcw, Plus, Play, X } from 'lucide-react'
 import type { Api } from './api'
+import { FileRow } from './FileRow'
+import { FileRemoval } from './FileRemoval'
 import './versions.css'
 
 type Props = { request: Api; writable: boolean; movieId?: string; tv?: boolean }
@@ -60,49 +61,14 @@ const describe = (p: Profile) =>
   (p.subtitles ? ' · subtitles' : '')
 const message = (e: unknown) => (e instanceof Error ? e.message : 'Request failed.')
 
-export function MovieVersions(props: Props & { movieId: string }) {
-  const [open, setOpen] = useState(false)
-  const dialog = useRef<HTMLDialogElement>(null)
-  const title = (props.tv ? 'Episode' : 'Movie') + ' copies'
-  useLayoutEffect(() => {
-    if (!open) return
-    const node = dialog.current!
-    node.showModal()
-    return () => node.close()
-  }, [open])
-  return (
-    <>
-      <button aria-haspopup="dialog" onClick={() => setOpen(true)}>
-        <CopiesIcon />
-        {title}
-      </button>
-      {open &&
-        createPortal(
-          <dialog
-            ref={dialog}
-            className="workspace versions-dialog"
-            aria-label={title}
-            onCancel={(event) => {
-              event.stopPropagation()
-              setOpen(false)
-            }}
-          >
-            <div className="ws-head">
-              <strong>{title}</strong>
-              <button className="icon" aria-label="Close copies" onClick={() => setOpen(false)}>
-                <X />
-              </button>
-            </div>
-            <div className="ws-body">
-              <Copies key={props.movieId} {...props} />
-            </div>
-          </dialog>,
-          document.body
-        )}
-    </>
-  )
-}
-function Copies({ request, writable, movieId, tv }: Props & { movieId: string }) {
+export function Copies({
+  request,
+  writable,
+  movieId,
+  tv,
+  title,
+}: Props & { movieId: string; title?: string }) {
+  const [review, setReview] = useState<Copy>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [playing, setPlaying] = useState('')
@@ -153,14 +119,12 @@ function Copies({ request, writable, movieId, tv }: Props & { movieId: string })
     }
   }
   const cache = useQueryClient()
-  async function change(v: Copy, action: 'unlink' | 'promote' | 'restore') {
-    const unlink = action === 'unlink'
-    const prompt = unlink
-      ? 'Unlink this copy from Hamster? The file stays on disk and will block creating another copy with the same filename.'
-      : (action === 'restore'
-          ? 'Restore the original as primary?'
-          : 'Make this copy the primary file?') +
-        ' Both files stay on disk. You can switch back here.'
+  async function change(v: Copy, action: 'promote' | 'restore') {
+    const prompt =
+      (action === 'restore'
+        ? 'Restore the original as primary?'
+        : 'Make this copy the primary file?') +
+      ' Both files stay on disk. You can switch back here.'
     if (!v.path || busy || !writable || !window.confirm(prompt + '\n\n' + v.path)) return
     setBusy(true)
     setPlaying('')
@@ -168,25 +132,14 @@ function Copies({ request, writable, movieId, tv }: Props & { movieId: string })
     setNotice('')
     try {
       const url = 'versions/' + v.id
-      await request(
-        unlink ? url : (tv ? endpoint : url) + '/promote',
-        {
-          versionId: v.id,
-          confirm: action,
-          path: v.path,
-        },
-        undefined,
-        unlink ? 'DELETE' : 'POST'
-      )
-      setNotice(
-        unlink
-          ? 'Copy unlinked. File kept on disk.'
-          : action === 'restore'
-            ? 'Original restored.'
-            : 'Primary file changed.'
-      )
+      await request((tv ? endpoint : url) + '/promote', {
+        versionId: v.id,
+        confirm: action,
+        path: v.path,
+      })
+      setNotice(action === 'restore' ? 'Original restored.' : 'Primary file changed.')
       await Promise.all(
-        ['movie-versions', 'versionprofiles', 'library'].map((key) =>
+        ['movie-versions', 'versionprofiles', 'library', 'media-links'].map((key) =>
           cache.invalidateQueries({ queryKey: [key] })
         )
       )
@@ -211,6 +164,22 @@ function Copies({ request, writable, movieId, tv }: Props & { movieId: string })
       : profiles.filter((p) => batch || !versions.some((v) => v.label === p.label && !v.retry))
   return (
     <section className="movie-versions">
+      {writable && review?.path && (
+        <FileRemoval
+          request={request}
+          section="versions"
+          id={review.id}
+          files={[{ id: review.id, path: review.path }]}
+          title={[title, review.episode && name(review.episode), review.label]
+            .filter(Boolean)
+            .join(' · ')}
+          close={() => setReview(undefined)}
+          removed={(notice) => {
+            setReview(undefined)
+            setNotice(notice)
+          }}
+        />
+      )}
       {error && <p role="alert">{error}</p>}
       {q.isPending && <p>Loading copies…</p>}
       {q.isError && <p role="alert">Couldn’t load copies.</p>}
@@ -238,74 +207,84 @@ function Copies({ request, writable, movieId, tv }: Props & { movieId: string })
         </select>
       )}
       {notice && <p role="status">{notice}</p>}
-      {versions.map((v) => (
-        <div key={v.id} className="version-line">
-          <div>
-            <strong>
-              {v.episode ? name(v.episode) + ' · ' : ''}
-              {swapped(v) ? 'Original · ' + v.label + ' is primary' : v.label}
-            </strong>
-            <p>
-              {v.retry ? 'Retry available' : v.status}
-              {v.size ? ' · ' + (v.size / 1048576).toFixed(1) + ' MiB' : ''}
-            </p>
-            {v.error && <p role="alert">{v.error}</p>}
-          </div>
-          {v.status === 'ready' && (
-            <>
-              <button disabled={busy} onClick={() => setPlaying(playing === v.id ? '' : v.id)}>
-                {playing === v.id ? (
-                  <>
-                    <X />
-                    Close
-                  </>
-                ) : (
-                  <>
-                    <Play />
-                    Play
-                  </>
-                )}
-              </button>
-              <a
-                aria-label={'Download ' + (swapped(v) ? 'original' : v.label)}
-                href={'/api/v1/versions/' + v.id + '/download'}
-                download
-              >
-                <Download />
-              </a>
-              {writable &&
-                v.path &&
-                (swapped(v) ? (
-                  <button disabled={busy} onClick={() => change(v, 'restore')}>
-                    Restore original
-                  </button>
-                ) : (
-                  <>
-                    {!versions.some(
-                      (other) => other.episode?.id === v.episode?.id && swapped(other)
-                    ) && (
-                      <button disabled={busy} onClick={() => change(v, 'promote')}>
-                        Make primary
-                      </button>
+      {versions.map((v) => {
+        const ready = v.status === 'ready'
+        const editable = ready && writable && !!v.path
+        const original = swapped(v)
+        const canPromote = !versions.some(
+          (other) => other.episode?.id === v.episode?.id && swapped(other)
+        )
+        return (
+          <FileRow
+            key={v.id}
+            label={[
+              v.episode && name(v.episode),
+              original ? 'Original · ' + v.label + ' is primary' : v.label,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            path={v.path}
+            size={v.size}
+            info={v.retry ? 'Retry available' : ready ? undefined : v.status}
+            disabled={busy}
+            download={ready ? '/api/v1/versions/' + v.id + '/download' : undefined}
+            actions={
+              ready && (
+                <>
+                  <button onClick={() => setPlaying(playing === v.id ? '' : v.id)}>
+                    {playing === v.id ? (
+                      <>
+                        <X />
+                        Close player
+                      </>
+                    ) : (
+                      <>
+                        <Play />
+                        Play
+                      </>
                     )}
-                    <button disabled={busy} onClick={() => change(v, 'unlink')}>
-                      Unlink
-                    </button>
-                  </>
-                ))}
-              {playing === v.id && (
-                <video
-                  controls
-                  autoPlay
-                  playsInline
-                  src={'/api/v1/versions/' + v.id + '/download?play=true'}
-                  aria-label={v.label}
-                />
-              )}
-            </>
-          )}
-        </div>
-      ))}
+                  </button>
+                  {editable &&
+                    (original ? (
+                      <button onClick={() => change(v, 'restore')}>
+                        <RotateCcw />
+                        Restore original
+                      </button>
+                    ) : (
+                      canPromote && (
+                        <button onClick={() => change(v, 'promote')}>
+                          <ArrowUpCircle />
+                          Make primary
+                        </button>
+                      )
+                    ))}
+                </>
+              )
+            }
+            remove={
+              editable && !original
+                ? () => {
+                    setPlaying('')
+                    setNotice('')
+                    setError('')
+                    setReview(v)
+                  }
+                : undefined
+            }
+          >
+            {v.error && <p role="alert">{v.error}</p>}
+            {ready && playing === v.id && (
+              <video
+                controls
+                autoPlay
+                playsInline
+                src={'/api/v1/versions/' + v.id + '/download?play=true'}
+                aria-label={v.label}
+              />
+            )}
+          </FileRow>
+        )
+      })}
       {writable &&
         options.map((p) => (
           <div key={p.id} className="version-line">
@@ -468,7 +447,14 @@ export default function Versions({ request, writable, movieId, tv: initialTv }: 
       )}
       {movies.isError && <p role="alert">Couldn’t load titles.</p>}
       {selected && (
-        <Copies tv={tv} key={selected} movieId={selected} request={request} writable={writable} />
+        <Copies
+          tv={tv}
+          key={selected}
+          movieId={selected}
+          title={movies.data?.find((movie) => movie.id === selected)?.title}
+          request={request}
+          writable={writable}
+        />
       )}
       <div className="version-heading">
         <h2>Profiles</h2>

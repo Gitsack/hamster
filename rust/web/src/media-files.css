@@ -1,48 +1,105 @@
-dialog.media-links {
-  margin: auto;
-  padding: 20px;
-  max-height: 80dvh;
-  width: min(92vw, 540px);
-  background: var(--bg);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
-.media-links header,
-.media-links footer {
-  display: flex;
+.file-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  font-size: 13px;
+  gap: 10px;
+  padding-block: 12px;
 }
-.media-links h2 {
-  font-size: 18px;
+.file-row + .file-row,
+.media-links + .movie-versions:not(:empty) {
+  border-top: 1px solid var(--line);
+}
+.file-row > svg {
+  color: var(--dim);
+  width: 18px;
+  height: 18px;
+}
+.file-description {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+}
+.file-description strong {
+  font-weight: 580;
   overflow-wrap: anywhere;
 }
-.media-links p,
-.sync-links p {
+.file-description :is(code, p, span) {
   color: var(--dim);
-  margin: 8px 0;
-  font-size: 13px;
+  font-size: 12px;
+  min-width: 0;
 }
-.media-links section,
+.file-description code,
+.file-description p {
+  flex: 0 0 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-description code {
+  user-select: all;
+}
+.file-row > :is(video, p) {
+  grid-column: 1 / -1;
+}
+.file-row > video {
+  width: 100%;
+  max-height: 46vh;
+  background: black;
+  border-radius: 8px;
+}
+.file-row > button.icon {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.file-row > button.icon:hover,
+.file-row:has(:popover-open) > button.icon {
+  background: var(--tray);
+  color: var(--accent);
+}
+.file-actions {
+  position: fixed;
+  inset: auto;
+  width: min(212px, calc(100vw - 24px));
+  margin: 0;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  box-shadow: 0 8px 32px #0003;
+  overscroll-behavior: contain;
+}
+.file-actions :is(a, button) {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  font: 500 13px var(--sans);
+  color: var(--ink);
+  text-decoration: none;
+  border: 0;
+  border-radius: 7px;
+  padding: 0 9px;
+  height: 38px;
+}
+.file-actions :is(a, button):hover {
+  background: var(--tray);
+}
+.file-actions .remove-file {
+  color: var(--red);
+}
+.media-links > p,
+.sync-links p {
+  margin-block: 8px;
+}
 .sync-links {
   border-top: 1px solid var(--line);
   margin-top: 16px;
   padding-top: 14px;
-}
-.media-links code {
-  display: block;
-  color: var(--dim);
-  font: 13px var(--mono);
-  margin-top: 8px;
-  overflow-wrap: anywhere;
-}
-.media-links footer {
-  justify-content: flex-end;
-  margin-top: 12px;
 }
 .media-links [role='alert'],
 .sync-links [role='alert'] {
@@ -59,4 +116,95 @@ dialog.media-links {
 .sync-links summary {
   font-weight: 550;
   cursor: pointer;
+}
+dialog.file-removal {
+  inset: 0;
+  margin: auto;
+  width: min(460px, calc(100% - 24px));
+  height: fit-content;
+  max-height: calc(100dvh - 24px);
+  padding: clamp(16px, 4vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 16px 70px #0003;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.file-removal h2 {
+  margin-bottom: 12px;
+}
+.file-removal ul {
+  padding: 0 12px;
+  list-style: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin: 8px 0 14px;
+  max-height: min(25dvh, 220px);
+  overflow: auto;
+}
+.file-removal li {
+  padding: 10px 0;
+}
+.file-removal li + li {
+  border-top: 1px solid var(--line);
+}
+.file-removal code {
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+  user-select: all;
+}
+.file-removal label,
+.file-removal footer,
+.file-removal .file-warning {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+.file-removal label {
+  align-items: center;
+  font-weight: 550;
+  cursor: pointer;
+}
+.file-removal input[type='checkbox'] {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--red);
+  cursor: pointer;
+}
+.file-removal .file-warning {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+  padding: 10px;
+  border-radius: 8px;
+}
+.file-removal .file-warning svg {
+  margin-top: 2px;
+}
+.file-removal [role='alert'] {
+  margin-top: 12px;
+}
+.file-removal [role='status'] {
+  font-weight: 600;
+  margin-top: 4px;
+}
+.file-removal footer {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin-top: 22px;
+}
+.file-removal button.destroy {
+  color: light-dark(white, #24060c);
+  border: 0;
+  background: var(--red);
+  font-weight: 600;
+}
+.file-removal button.destroy:hover:enabled {
+  background: color-mix(in srgb, var(--red) 85%, var(--ink));
+}
+@media (max-width: 350px) {
+  .file-removal footer button {
+    width: 100%;
+  }
 }

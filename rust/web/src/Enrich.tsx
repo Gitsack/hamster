@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, RefreshCw, Search, Trash2, X } from 'lucide-react'
+import { Check, RefreshCw, Search, X } from 'lucide-react'
 import type { ItemDetail, Section } from './types'
 import type { Api } from './api'
 import './enrich.css'
@@ -100,23 +100,6 @@ function Editor({ request, item, section, refresh, close }: Props & { close: () 
     } finally {
       setBusy(false)
     }
-  }
-  const creator = section === 'authors' || section === 'artists'
-  const removable =
-    !item.hasFile && !item.rows?.length && !(creator ? item.monitored : item.requested)
-  async function remove() {
-    if (
-      !window.confirm(
-        `Remove “${item.title}” from the shared library? This deletes the catalog entry for everyone and cannot be undone. Files are never removed.`
-      )
-    )
-      return
-    await request(path, { confirm: true }, undefined, 'DELETE')
-    location.hash = '/' + section
-    close()
-    cache.removeQueries({ queryKey: ['metadata', path] })
-    void cache.invalidateQueries({ queryKey: ['imports'] })
-    refresh()
   }
   async function search() {
     setSelected(undefined)
@@ -243,14 +226,6 @@ function Editor({ request, item, section, refresh, close }: Props & { close: () 
             </>
           )}
         </>
-      )}
-      {removable && (
-        <div className="metadata-remove">
-          <button disabled={busy} onClick={() => run(remove)}>
-            <Trash2 /> Remove catalog entry
-          </button>
-          <small>Only empty entries without tags or activity can be removed.</small>
-        </div>
       )}
       {busy && <p role="status">Working…</p>}
       {notice && <p role="status">{notice}</p>}

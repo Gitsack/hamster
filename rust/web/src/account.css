@@ -2,6 +2,46 @@
   width: min(100%, 720px);
   margin-inline: auto;
 }
+.account-panel > p {
+  overflow-wrap: anywhere;
+}
+.display-mode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.display-mode p {
+  font-size: 13px;
+}
+.theme-choices {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--tray);
+  max-width: 100%;
+}
+.theme-choices button {
+  flex: 1 1 auto;
+  border: 0;
+  gap: 6px;
+  padding-inline: clamp(6px, 2vw, 14px);
+  color: var(--dim);
+  background: none;
+}
+.theme-choices button:hover {
+  color: var(--ink);
+}
+.theme-choices button[aria-pressed='true'] {
+  background: var(--bg);
+  color: var(--accent);
+  box-shadow: 0 1px 3px #0001;
+}
 .account-panel h2 {
   font-size: 16px;
 }

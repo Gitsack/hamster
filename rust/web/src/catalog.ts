@@ -242,10 +242,6 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     fact('Publisher', data.publisher)
     fact('Pages', data.pageCount)
     fact('ISBN', data.isbn13 || data.isbn)
-    const file = data.bookFile ?? data.file
-    fact('Format', file?.format)
-    fact('File', file?.path)
-    if (file?.size) fact('Size', (Number(file.size) / 1024 ** 2).toFixed(1) + ' MiB')
   }
   if (section === 'movies') fact('Status', data.status)
   if (section === 'movies' || section === 'tvshows') {
@@ -263,7 +259,10 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     ...(section === 'movies'
       ? playable('movie', data.movieFile?.id)
       : section === 'books'
-        ? playable('book', (data.bookFile ?? data.file)?.id)
+        ? {
+            file: data.bookFile ?? data.file,
+            ...playable('book', (data.bookFile ?? data.file)?.id),
+          }
         : {}),
     overview: detail.overview ?? base.overview,
     tmdbId: detail.tmdbId ?? base.tmdbId,

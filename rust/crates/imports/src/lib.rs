@@ -5,6 +5,7 @@ mod client_files;
 pub use automatic::run;
 mod files;
 mod links;
+mod removal;
 mod routes;
 mod scan;
 use axum::{
@@ -89,6 +90,7 @@ pub fn router() -> Router<PgPool> {
         .merge(client_files::router())
         .merge(routes::router())
         .merge(links::router())
+        .merge(removal::router())
         .route("/files/cleanup-completed", post(cleanup::handle))
         .route("/imports/roots", get(scan::roots))
         .route("/imports/candidates", get(scan::candidates))

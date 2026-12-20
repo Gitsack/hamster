@@ -46,9 +46,15 @@ The worker copies the original into a staging file, rechecks source identity and
 
 **Check clients** polls active tracked jobs. It does not retrieve the entire client history. The queue's **Confirm import** and retry actions enforce the single-file worker's eligibility checks even when scheduled imports are off. Failed transfers and ambiguous matches stay untouched. **Choose a file** lets an administrator review individual files directly.
 
-## File links
+## Removing a library file
 
-The administrator’s **File links** action changes only PostgreSQL. It removes the selected title’s file records, or those for a single episode or an entire album, and clears availability flags. It leaves files on disk and does not change library requests, monitoring preferences or alternate movie versions. History can lose references to the removed file IDs. Reconnecting the files through **Link in place** creates fresh records and IDs, so previous technical metadata is not restored automatically.
+In **Files**, open the menu next to a file and choose **Remove file**. **Remove from Hamster** keeps the file on disk. The title, monitoring preferences and requests stay in the library. Availability reflects the remaining files. A track can be removed individually. Reconnecting a file through **Link in place** creates a new record and ID, so history and technical metadata may change.
+
+For permanent deletion, an administrator with writes enabled must also check **Also permanently delete from disk**, review the selected path and confirm **Delete permanently**. The server requires a registered media root under `HAMSTER_MEDIA_ROOT`. It checks file identity, size, ownership and competing references, and rejects symlinks, hard links and protected versions. Use trusted folders where other processes cannot replace files during removal.
+
+- `POST /files/removal/detach` takes the section, item ID, episode ID for TV and selected file IDs and paths. It changes library records only.
+- `POST /files/removal/preview` checks the same selection for disk deletion and returns a single-use token scoped to the current administrator for five minutes. For an alternate copy, use section `versions` and the copy ID.
+- `POST /files/removal/confirm` requires the token and `confirm` set to `delete`. Hamster rechecks the selection and temporarily renames the files to unique `.hamster-*.deleting` siblings before committing the database changes. If staging or commit fails, it attempts to restore the original names without overwriting existing files. After commit, Hamster deletes the staged files. Filesystem changes and database commits cannot be atomic together. After a crash or cleanup error, check the server logs and library records before restoring or deleting any leftover siblings.
 
 The four DELETE endpoints require a JSON body containing `mode` set to `unlink` and `fileIds` listing every current file ID for that entry. A stale selection is rejected. **Sync library availability** recomputes availability flags from saved records for the whole catalog. It does not check the disk or change file links. Downloads marked `manualImportOnly` never pass the automatic or queue single-file import checks.
 

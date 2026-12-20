@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Play, X } from 'lucide-react'
+import { Play, RotateCcw, X } from 'lucide-react'
 import type { Card } from './Deck'
 
 /** Reduced motion or a data-saver connection get a play button, not autoplay. */
@@ -164,13 +164,13 @@ export function Trailer({ card, videoKey }: { card: Card; videoKey?: string | nu
   }, [loaded, command, hidden])
 
   useEffect(() => {
-    if (hidden || !videoKey || !playing || started) return
+    if (hidden || failed || !videoKey || !playing || started) return
     const t = window.setTimeout(() => {
       if (playerReady.current) setStalled(true)
       else setFailed(true)
     }, 8000)
     return () => window.clearTimeout(t)
-  }, [videoKey, playing, started, withSound, hidden])
+  }, [videoKey, playing, started, withSound, hidden, failed])
 
   // The block can be reported before the player has taken our subscription.
   // As a fallback, a player that has answered but sits unstarted for four
@@ -232,18 +232,23 @@ export function Trailer({ card, videoKey }: { card: Card; videoKey?: string | nu
       {src && !playing && (
         <button className="match-play" onClick={() => setPlaying(true)}>
           <Play />
-          Play trailer
+          Trailer
         </button>
       )}
       {src && failed && (
-        <a
+        <button
           className="match-play"
-          target="_blank"
-          rel="noreferrer"
-          href={'https://www.youtube.com/watch?v=' + videoKey}
+          onClick={() => {
+            setLoaded(false)
+            setStarted(false)
+            playerReady.current = false
+            playerState.current = null
+            setFailed(false)
+          }}
         >
-          Watch on YouTube ↗
-        </a>
+          <RotateCcw />
+          Retry trailer
+        </button>
       )}
       {src && (
         <button aria-label="Hide trailer" onClick={() => setHidden(true)}>

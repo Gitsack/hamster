@@ -36,6 +36,7 @@ pub(super) fn directory(path: &Path) -> io::Result<File> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stamp {
     pub bytes: i64,
+    pub(super) links: u64,
     src: (u64, u64, i64, i64),
     dest: (u64, u64),
 }
@@ -48,6 +49,7 @@ pub(super) fn inspect(source: &File, dir: &File) -> io::Result<Stamp> {
     }
     Ok(Stamp {
         bytes: s.len().try_into().map_err(|_| invalid())?,
+        links: s.nlink(),
         src: (s.dev(), s.ino(), s.ctime(), s.ctime_nsec()),
         dest: (d.dev(), d.ino()),
     })

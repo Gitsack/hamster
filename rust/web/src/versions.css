@@ -32,19 +32,6 @@
   min-width: 120px;
   overflow-wrap: anywhere;
 }
-.version-line a {
-  color: var(--accent);
-  height: 36px;
-  width: 36px;
-  display: grid;
-  place-items: center;
-}
-.version-line video {
-  width: 100%;
-  max-height: 46vh;
-  background: black;
-  border-radius: 8px;
-}
 .versions-view form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -70,22 +57,18 @@
     grid-template-columns: 1fr;
   }
 }
-dialog.workspace.versions-dialog {
-  width: min(660px, 96vw);
-  height: auto;
-  max-height: 90dvh;
-}
-.versions-dialog .ws-body {
-  flex: 0 1 auto;
-}
-.versions-dialog .version-line:first-child {
+.file-content .version-line:first-child {
   border-top: none;
   padding-top: 0;
 }
-.versions-dialog .version-line:last-child {
+.file-content .version-line:last-child {
   padding-bottom: 0;
 }
-.versions-dialog .movie-versions > p a {
+.file-content .movie-versions > p,
+.file-content .movie-versions > select {
+  margin-block: 10px;
+}
+.file-content .movie-versions > p a {
   color: var(--accent);
 }
 .movie-versions > select {

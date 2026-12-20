@@ -236,7 +236,7 @@ export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow 
   const commands = useContext(Commands)!
   const [added, setAdded] = useState(false)
   const track = trackFor(item, row)
-  const download = (row ?? item).downloadUrl
+  const download = row ? row.downloadUrl : !track && item.downloadUrl
   const playAll = !row && !track && item.rows?.some((r) => r.media)
   if (!track && !download && !playAll) return null
   const bookmark = track && commands.journal.find(track.src)
@@ -247,29 +247,34 @@ export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow 
     if (tracks.length) commands.play({ tracks, resume, index: row ? playable.indexOf(row) : 0 })
   }
   const title = (row ?? item).title
-  const label = playAll ? 'Play all' : 'Play'
+  const restart = !row && !!bookmark
+  const label = playAll ? 'Play all' : restart ? 'Play from beginning' : 'Play'
   return (
     <div className={row ? 'row-buttons' : 'media-buttons'}>
       {(track || playAll) && (
         <button
-          className={row ? 'icon' : 'primary'}
+          className={row || restart ? 'icon' : 'primary'}
           onClick={() => play()}
           aria-label={label + ' ' + title}
           title={label}
         >
-          <Play />
-          {!row && label}
+          {restart ? <RotateCcw /> : <Play />}
+          {!row && !restart && <span>{label}</span>}
         </button>
       )}
       {bookmark && (
         <button
-          className={row ? 'icon' : ''}
+          className={row ? 'icon' : 'primary'}
           title={'Resume at ' + clock(bookmark.start)}
           aria-label={'Resume ' + title + ' at ' + clock(bookmark.start)}
           onClick={() => play(bookmark)}
         >
-          <RotateCw />
-          {!row && 'Resume ' + clock(bookmark.start)}
+          {row ? <RotateCw /> : <Play />}
+          {!row && (
+            <span>
+              Resume<span className="resume-time"> {clock(bookmark.start)}</span>
+            </span>
+          )}
         </button>
       )}
       {track && commands.append && (

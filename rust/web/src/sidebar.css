@@ -259,24 +259,11 @@
   color: var(--dim);
   margin-bottom: 16px;
 }
-.sidebar-foot {
-  position: relative;
-}
 .sidebar-foot .account-trigger {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: auto;
+  flex: 1;
   min-width: 0;
-  background: transparent;
-  border: 0;
   padding: 7px;
   gap: 10px;
-  text-align: left;
-}
-.sidebar-foot .account-trigger:hover,
-.sidebar-foot .account-trigger[aria-expanded='true'] {
-  background: var(--tray);
 }
 .account-trigger span:nth-child(2),
 .account-trigger small {
@@ -285,56 +272,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.account-trigger svg {
-  margin-left: auto;
-  color: var(--dim);
-  flex: none;
-}
-.account-popover {
-  position: absolute;
-  inset: auto 10px calc(100% - 3px);
-  padding: 6px;
-  border: 1px solid var(--line);
-  background: var(--bg);
-  border-radius: 11px;
-  box-shadow: 0 6px 24px #0001;
-}
-.account-popover > button {
-  width: 100%;
-  justify-content: flex-start;
-  border: 0;
-  background: none;
+.sidebar-foot .icon:hover {
   color: var(--red);
-  font-size: 13px;
-}
-.account-popover > button:hover {
-  background: var(--tray);
-}
-.theme-choices {
-  display: flex;
-  margin-block: 5px;
-  padding: 3px;
-  background: var(--tray);
-  border-radius: 8px;
-  gap: 2px;
-}
-.theme-choices button {
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  gap: 3px;
-  border: 0;
-  background: none;
-  font-size: 11px;
-  text-transform: capitalize;
-  height: 46px;
-  color: var(--dim);
-  padding: 2px;
-}
-.theme-choices button[aria-pressed='true'] {
-  background: var(--bg);
-  color: var(--ink);
-  box-shadow: 0 1px 3px #0001;
 }
 .library-add {
   display: inline-flex;

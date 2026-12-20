@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from 'react'
-import { Play, Star, X, UserRound } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { TrailerButton } from './TrailerButton'
+import { Star, UserRound } from 'lucide-react'
 import type { Api } from './api'
 import type { Section } from './types'
 import { DetailStrip } from './DetailStrip'
@@ -21,6 +22,7 @@ type HeroProps = {
   overview?: string | null
   tmdbId?: string | number | null
   request?: Api
+  controls?: (trailer: ReactNode) => ReactNode
   children?: ReactNode
   contents?: ReactNode
 }
@@ -38,10 +40,10 @@ export function DetailHero({
   status,
   tmdbId,
   request,
+  controls,
   children,
   ...info
 }: HeroProps) {
-  const [playing, setPlaying] = useState(false)
   const kind = section === 'movies' ? 'movie' : section === 'tvshows' ? 'tv' : ''
   const id = kind && /^[1-9]\d{0,8}$/.test(String(tmdbId)) ? String(tmdbId) : ''
   const { data } = useExtras(request, kind, id)
@@ -64,7 +66,7 @@ export function DetailHero({
   const rating = Number(info.rating || data?.rating)
   const overview = info.overview || data?.overview
   const genres = info.genres?.length ? info.genres : data?.genres
-  const trailer = data?.key && /^[a-zA-Z0-9_-]{6,32}$/.test(data.key) ? data.key : undefined
+  const trailerButton = <TrailerButton videoKey={data?.key} title={title} />
   return (
     <>
       <div className="feature">
@@ -91,46 +93,18 @@ export function DetailHero({
               ))}
             </ul>
           )}
-          {trailer && (
-            <button
-              className="detail-trailer-button"
-              aria-expanded={playing}
-              onClick={() => setPlaying(!playing)}
-            >
-              {playing ? (
-                <>
-                  <X />
-                  Close trailer
-                </>
-              ) : (
-                <>
-                  <Play />
-                  Play trailer
-                </>
-              )}
-            </button>
-          )}
+          <div className="detail-controls">
+            {controls ? (
+              controls(trailerButton)
+            ) : (
+              <>
+                {children}
+                {trailerButton}
+              </>
+            )}
+          </div>
         </div>
       </div>
-      {playing && trailer && (
-        <div className="detail-trailer">
-          <iframe
-            title={title + ' trailer'}
-            src={
-              'https://www.youtube-nocookie.com/embed/' +
-              trailer +
-              '?autoplay=1&playsinline=1&rel=0'
-            }
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-            allowFullScreen
-            referrerPolicy="strict-origin-when-cross-origin"
-          />
-          <a target="_blank" rel="noreferrer" href={'https://www.youtube.com/watch?v=' + trailer}>
-            Watch on YouTube ↗
-          </a>
-        </div>
-      )}
-      {children}
       {request && id && (
         <StreamingBadges request={request} kind={kind} id={id} title={title} detailed />
       )}

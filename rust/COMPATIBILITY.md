@@ -9,11 +9,11 @@ The original dashboard, status panel, For You deck and library sort options in `
 | Area | Rust behavior |
 | --- | --- |
 | Dashboard | Start matching, queue progress, library counts, service warnings and a row of recent imports. Search and collection filters live in the library. |
-| Navigation | Dashboard, Library, Watchlist, Calendar, Search and Activity are the six main destinations. Settings opens a separate grouped sidebar. Use the user menu for Profile, theme and sign out. |
+| Navigation | Dashboard, Library, Watchlist, Calendar, Search and Activity are the six main destinations. Settings opens a separate grouped sidebar. Select your name to open Profile and choose a display mode for this browser. Sign out sits beside your name. |
 | Streaming | Choose services and a region in Profile or Settings → Discovery. Movie and TV entries look up visible titles in batches. Details show service links where available. The server caches regional availability for up to 15 minutes and filters it for each account. |
 | Calendar and Activity | Calendar has month and agenda views, day details and iCal export. Activity groups queue progress, imports, review and history. |
 | Search | Administrators have provider search and direct indexer search. Members can search the shared library. Genre discovery and some indexer metadata from 1.x remain unavailable. |
-| Details | Search results and suggestions open a details sheet. Download options and Add to library are separate actions. TV shows open one season at a time with search across seasons. Use the three-dot menu in a library sheet for files, metadata and episode management. |
+| Details | Search results and suggestions open a details sheet. Download options and Add to library are separate actions. TV shows open one season at a time with search across seasons. Expand Files to see paths, download a movie or manage alternate copies. The three-dot menu includes Follow, metadata, episode management and Find releases for titles already on disk. |
 | For you | Uses existing recommendation pools and preferences. Swipe left to skip, right to request, or use ↑ to save. Undo a skip or save. Opening a streaming offer changes the next skip on that title to a save. Customize picks changes the media mix and mode. |
 | Video cards | Starting a match looks up TMDB details and streaming offers for the current and next picks. Inline trailers use YouTube’s privacy-enhanced player. Reduced motion and data saver use manual playback. The deck works without a video. |
 | Requests | Members submit personal requests for review. Administrators add to the library using saved defaults. TV requests select season one. Download searches remain separate. |
@@ -27,7 +27,7 @@ Refresh explicitly rebuilds the selected feeds and can send a recent saved or re
 | --- | --- |
 | HTTP clients | The API prefix remains `/api/v1`. The built-in web client uses same-origin cookies. Send `X-Hamster: 1` on cookie-authenticated changes. Bearer sessions are process-local. Catalog API keys cannot perform administrative actions. |
 | Household access | Select a member under Account. The member signs in once and enrolls a browser. Server restarts revoke sessions. Previously configured IP-based sign-in stays disabled. |
-| Library changes | Administrator writes require `HAMSTER_WRITABLE=true`. Shared requests and personal watchlists are separate. Clearing a request keeps the catalog entry. Removal of metadata and file links requires explicit confirmation. |
+| Library changes | Administrator writes require `HAMSTER_WRITABLE=true`. Shared requests and personal watchlists are separate. Clearing a request keeps the catalog entry. Remove file keeps the file on disk by default. Permanent deletion requires a checked option, server preview and explicit confirmation. See [file removal](crates/imports/README.md#removing-a-library-file). |
 | Search and downloads | Request flags do not trigger immediate downloads. Review the [release preview](crates/search/README.md) before confirming. Bulk automatic upgrades, RSS scheduling and individual song downloads on album creation are unavailable. |
 | Imports | Choose between copying, linking and reviewing scan suggestions. Optional background imports handle eligible single files only. Read the [import and cleanup rules](crates/imports/README.md) first. |
 | Versions | Administrators generate alternate movies and episodes in small batches. Promotion swaps file references. Review interrupted jobs manually. |
