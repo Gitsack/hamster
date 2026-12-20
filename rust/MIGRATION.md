@@ -29,6 +29,17 @@ Replace `hamster` with the application container name. This preview uses the ori
 
 This preview stays separate from the automated switch. For a different stack, update the image in the original deployment after backup and review. For the standard stack started with a custom project name, run the ordinary preview and switch with the same COMPOSE_PROJECT_NAME and original .env.
 
+## Preview from a phone
+
+The default preview is accessible only on the Docker host. For another device on a trusted LAN, use the Docker host's private IPv4 address. With an explicit container name, stop the previous preview first if it is running.
+
+```bash
+bash rust/scripts/switch.sh stop-preview hamster
+HAMSTER_PREVIEW_HOST=192.168.20.18 bash rust/scripts/switch.sh preview hamster
+```
+
+Open http://192.168.20.18:3334/ using the actual host address. For the standard Compose preview omit the trailing container name on both commands. This exposes HTTP to devices that can reach that interface. Keep port 3334 off the public internet and use HTTPS or a tunnel on untrusted networks.
+
 ## Switch and roll back
 
 Pause external automation and wait for active transfers and jobs to finish. Leave the verified preview running. Allow disk space for a full database dump.

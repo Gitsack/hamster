@@ -8,7 +8,7 @@ use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
-    response::Response,
+    response::{Redirect, Response},
     routing::get,
 };
 use hamster_auth::User;
@@ -121,6 +121,7 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
         ));
     Router::new()
         .route("/health", get(hamster_system::health))
+        .route("/library", get(|| async { Redirect::to("/") }))
         .nest("/api/v1", api)
         .fallback_service(ServeDir::new(assets))
         .with_state(pool)

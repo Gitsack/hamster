@@ -4,6 +4,14 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 state=.hamster-switch
+if [[ ${1:-} == preview ]]; then
+  export HAMSTER_PREVIEW_HOST=${HAMSTER_PREVIEW_HOST:-127.0.0.1}
+  if [[ ! $HAMSTER_PREVIEW_HOST =~ ^(127|10|192\.168|172\.(1[6-9]|2[0-9]|3[01]))\. ]] ||
+     [[ ! $HAMSTER_PREVIEW_HOST =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    echo "Set HAMSTER_PREVIEW_HOST to a private IPv4 address on the Docker host." >&2
+    exit 1
+  fi
+fi
 base() { docker compose -f docker-compose.yml "$@"; }
 preview() { docker compose -f docker-compose.yml -f docker-compose.rust-preview.yml "$@"; }
 replacement() { docker compose -f docker-compose.yml -f docker-compose.rust.yml "$@"; }
@@ -35,7 +43,7 @@ container_preview() (
     ''|host|none) echo "Container preview needs a bridge network with database access." >&2; exit 1 ;;
     *$'\n'*) printf 'Set HAMSTER_PREVIEW_NETWORK to the database network from this list\n%s\n' "$networks" >&2; exit 1 ;;
   esac
-  local -a args=(--network "$networks" --publish "127.0.0.1:${HAMSTER_PREVIEW_PORT:-3334}:3333")
+  local -a args=(--network "$networks" --publish "${HAMSTER_PREVIEW_HOST}:${HAMSTER_PREVIEW_PORT:-3334}:3333")
   for key in DB_HOST DB_PORT DB_USER DB_PASSWORD DB_DATABASE PUID PGID TZ; do
     entry=$(docker container inspect --format "{{range .Config.Env}}{{if eq (index (split . \"=\") 0) \"$key\"}}{{.}}{{end}}{{end}}" "$source_id")
     if [[ $entry == "$key="* ]]; then
@@ -66,7 +74,7 @@ container_preview() (
     --env HAMSTER_JOBS=false --env HAMSTER_AUTO_IMPORT=false --env HAMSTER_NOTIFICATIONS=false "$image"
   for ((i=0;i<60;i++)); do
     if docker exec "$target" curl -fsS http://127.0.0.1:3333/health >/dev/null 2>&1; then
-      echo "Read-only preview ready at http://127.0.0.1:${HAMSTER_PREVIEW_PORT:-3334}"
+      echo "Read-only preview ready at http://${HAMSTER_PREVIEW_HOST}:${HAMSTER_PREVIEW_PORT:-3334}"
       exit 0
     fi
     docker container inspect "$target" >/dev/null 2>&1 || { echo "Preview exited. Check the database network, credentials and schema." >&2; exit 1; }
@@ -109,6 +117,7 @@ if [[ $1 == preview ]]; then
     preview pull hamster-rust-preview
   fi
   preview up -d --pull never --no-deps --wait --wait-timeout 120 hamster-rust-preview
+  echo "Read-only preview ready at http://${HAMSTER_PREVIEW_HOST}:${HAMSTER_PREVIEW_PORT:-3334}"
   exit
 fi
 candidate=$(preview ps -q hamster-rust-preview)

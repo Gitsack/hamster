@@ -33,7 +33,10 @@ docker top hamster -eo pid,uid,gid,comm | awk '$2 == 12345 && $3 == 12346 && $4 
 bash rust/scripts/switch.sh rollback
 verify 3333 true
 # Preview a running container from outside its Compose project.
+# A host-specific binding must leave the default loopback-only unless requested.
+HAMSTER_PREVIEW_HOST=192.168.20.18 preview config --format json | jq -e '.services["hamster-rust-preview"].ports[0].host_ip == "192.168.20.18"'
 COMPOSE_PROJECT_NAME=unrelated HAMSTER_PREVIEW_PULL=never bash rust/scripts/switch.sh preview hamster
+curl -fsSL http://127.0.0.1:3334/library >/dev/null
 verify 3334 false
 source_id=$(docker container inspect --format '{{.Id}}' hamster)
 docker inspect "hamster-rust-preview-${source_id:0:12}" | jq -e '.[0].Mounts | length == 5 and all(.[]; .RW == false)'

@@ -1,9 +1,9 @@
-# Add a second, loopback-only process. Leave the original hamster service running.
+# Add a second, read-only process. Leave the original hamster service running.
 services:
   hamster-rust-preview:
     image: ${HAMSTER_RUST_IMAGE:-ghcr.io/gitsack/hamster:rust-alpha}
     ports:
-      - "127.0.0.1:${HAMSTER_PREVIEW_PORT:-3334}:3333"
+      - "${HAMSTER_PREVIEW_HOST:-127.0.0.1}:${HAMSTER_PREVIEW_PORT:-3334}:3333"
     environment:
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
