@@ -1,0 +1,118 @@
+.poster-tile {
+  position: relative;
+  min-width: 0;
+  scroll-snap-align: start;
+  width: 100%;
+  aspect-ratio: 2/3;
+  container-type: inline-size;
+}
+.poster-open {
+  display: block;
+  position: relative;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--tray);
+  border: none;
+  overflow: hidden;
+  border-radius: 9px;
+  text-align: left;
+  color: white;
+  white-space: normal;
+}
+.poster-open:is(:hover, :focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.poster-info {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  pointer-events: none;
+  border-radius: 0 0 9px 9px;
+}
+.poster-info .stream-badges > :is(img, b) {
+  width: clamp(18px, 18cqw, 24px);
+  height: auto;
+  aspect-ratio: 1;
+  box-shadow:
+    0 0 0 1px #0007,
+    0 1px 5px #0005;
+}
+.poster-info .stream-badges > b {
+  background: #15151b;
+  color: white;
+}
+.poster-caption {
+  display: none;
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 5px;
+}
+.poster-caption strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 620;
+  line-height: 1.28;
+}
+.poster-caption small {
+  display: block;
+  color: #e4e4ea;
+  font-size: 11px;
+  margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.poster-tile:is(:hover, :focus-within) .poster-info,
+.poster-open:not(:has(.catalog-cover img)) .poster-info {
+  background: linear-gradient(transparent, rgb(5 5 10 / 0.82) 48%, rgb(5 5 10 / 0.97));
+  padding-top: 24px;
+}
+.poster-tile:is(:hover, :focus-within) .poster-caption,
+.poster-open:not(:has(.catalog-cover img)) .poster-caption {
+  display: block;
+}
+.poster-status,
+.poster-save {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: white;
+  border: 1px solid #ffffff47;
+  padding: 0;
+  background: #101018e6;
+  box-shadow: 0 1px 4px #0003;
+}
+.poster-status {
+  color: #97f4c8;
+  pointer-events: none;
+}
+.poster-save:hover {
+  background: #5338df;
+}
+.poster-save svg,
+.poster-status svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2.2;
+}
+@container (max-width:112px) {
+  .poster-caption strong {
+    font-size: 12px;
+    -webkit-line-clamp: 2;
+  }
+  .poster-info {
+    padding: 6px;
+  }
+}

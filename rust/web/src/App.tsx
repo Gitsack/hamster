@@ -572,9 +572,11 @@ function Details({
   request,
   actions,
   writable,
+  admin,
   section,
   navigate,
 }: Navigation & {
+  admin: boolean
   writable?: boolean
   id: string
   movie?: LibraryItem
@@ -650,8 +652,12 @@ function Details({
           ))
         }
       >
-        {item && <MediaActions item={item} />}
-        {item && actions?.(item, section)}
+        {item && (
+          <div className="detail-controls">
+            <MediaActions item={item} />
+            {actions?.(item, section)}
+          </div>
+        )}
       </DetailHero>
       <dl className="library-facts">
         {facts.map(({ label, value }) => (
@@ -682,7 +688,13 @@ function Details({
         )}
       </dl>
       {request && item?.tmdbId && (section === 'movies' || section === 'tvshows') && (
-        <SimilarTitles request={request} writable={!!writable} item={item} section={section} />
+        <SimilarTitles
+          admin={admin}
+          request={request}
+          writable={!!writable}
+          item={item}
+          section={section}
+        />
       )}
       {error ? (
         <p role="alert">
@@ -1409,6 +1421,7 @@ export default function App({
         >
           <Details
             request={api}
+            admin={user.isAdmin}
             writable={context?.writable}
             id={selectedId}
             movie={selected}

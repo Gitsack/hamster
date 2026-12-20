@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import type { Api } from './api'
 import { sections, type Section } from './types'
+import { PosterTile } from './PosterTile'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
 import Releases from './Search'
@@ -369,40 +370,30 @@ function Browse({
           <section className="discover-lane" key={lane.key}>
             <h2>{lane.label}</h2>
             <div>
-              {lane.items.map((item) => {
-                const content = (
-                  <>
-                    <CatalogCover section={kind} src={item.posterUrl} />
-                    <strong title={item.title}>{item.title}</strong>
-                    <small>{item.libraryId ? 'In library' : item.year}</small>
-                    <StreamingBadges
-                      request={request}
-                      kind={kind === 'movies' ? 'movie' : 'tv'}
-                      id={String(item.tmdbId)}
-                      title={item.title}
-                    />
-                  </>
-                )
-                return (
-                  <button
-                    key={item.tmdbId}
-                    onClick={() =>
-                      choose({
-                        title: item.title,
-                        libraryId: item.libraryId,
-                        year: item.year,
-                        image: item.posterUrl,
-                        providerId: String(item.tmdbId),
-                        overview: item.overview,
-                        rating: item.rating,
-                        genres: item.genres,
-                      })
-                    }
-                  >
-                    {content}
-                  </button>
-                )
-              })}
+              {lane.items.map((item) => (
+                <PosterTile
+                  key={item.tmdbId}
+                  section={kind}
+                  title={item.title}
+                  id={String(item.tmdbId)}
+                  poster={item.posterUrl}
+                  year={item.year}
+                  request={request}
+                  library={!!item.libraryId}
+                  open={() =>
+                    choose({
+                      title: item.title,
+                      libraryId: item.libraryId,
+                      year: item.year,
+                      image: item.posterUrl,
+                      providerId: String(item.tmdbId),
+                      overview: item.overview,
+                      rating: item.rating,
+                      genres: item.genres,
+                    })
+                  }
+                />
+              ))}
             </div>
           </section>
         ))}
@@ -439,7 +430,7 @@ function Catalog({
 }: Props & Fields & { kind: Section }) {
   const cache = useQueryClient()
   const [selected, setSelected] = useState<Match>()
-  const [action, setAction] = useState<'download' | 'add'>()
+  const [manual, setManual] = useState(false)
   const [added, setAdded] = useState<Record<string, string>>({})
   const [hits, setHits] = useState<Match[]>()
   const [error, setError] = useState('')
@@ -451,7 +442,7 @@ function Catalog({
 
   function choose(item?: Match) {
     setSelected(item)
-    setAction(undefined)
+    setManual(false)
     setError('')
     setSuccess(undefined)
   }
@@ -534,7 +525,7 @@ function Catalog({
               ? 'Searching ' + provider + '…'
               : provider}
         </p>
-        <button onClick={() => setAction('add')} disabled={busy || !writable}>
+        <button onClick={() => setManual(true)} disabled={busy || !writable}>
           <Plus />
           Add manually
         </button>
@@ -576,44 +567,108 @@ function Catalog({
       {!writable && <p>Enable writes on the server to add titles.</p>}
       {error && <p role="alert">{error}</p>}
       {selected && (
-        <Sheet title={labels[kind].slice(0, -1) + ' details'} close={() => choose()}>
-          <DetailHero
-            section={kind}
-            title={selected.title}
-            image={selected.image}
-            year={selected.year}
-            subtitle={selected.creator}
-            overview={selected.overview}
-            genres={selected.genres}
-            rating={selected.rating}
-            request={request}
-            tmdbId={video ? selected.providerId : undefined}
-          >
-            <div className="item-actions">
+        <CatalogPreview
+          kind={kind}
+          selected={selected}
+          libraryId={libraryId}
+          admin
+          writable={writable}
+          request={request}
+          close={() => choose()}
+          onAdded={onAdded}
+        />
+      )}
+      {manual && writable && (
+        <AddDialog
+          request={request}
+          kind={kind}
+          draft={{ title: term }}
+          onAdded={onAdded}
+          close={() => setManual(false)}
+        />
+      )}
+    </>
+  )
+}
+
+export function CatalogPreview({
+  kind,
+  selected,
+  libraryId,
+  admin,
+  writable,
+  request,
+  close,
+  onAdded,
+}: {
+  kind: Section
+  selected: Match
+  libraryId?: string
+  admin: boolean
+  writable: boolean
+  request: Api
+  close: () => void
+  onAdded: (title: string, id: string) => void
+}) {
+  const [action, setAction] = useState<'download' | 'add'>()
+  const video = kind === 'movies' || kind === 'tvshows'
+  return (
+    <>
+      <Sheet title={labels[kind].slice(0, -1) + ' details'} close={close}>
+        <DetailHero
+          section={kind}
+          title={selected.title}
+          image={selected.image}
+          year={selected.year}
+          subtitle={selected.creator}
+          overview={selected.overview}
+          genres={selected.genres}
+          rating={selected.rating}
+          request={request}
+          tmdbId={video ? selected.providerId : undefined}
+        >
+          <div className="item-actions">
+            {admin && (
               <button className="primary" onClick={() => setAction('download')}>
                 <Download />
                 Download options
               </button>
-              {libraryId ? (
-                <a className="discover-source" href={'#/' + kind + '/' + libraryId}>
-                  Open in library <ArrowUpRight />
-                </a>
-              ) : (
-                writable && (
-                  <button onClick={() => setAction('add')}>
-                    <Plus />
-                    Add to library
-                  </button>
-                )
-              )}
-              {!video && selected.providerId && (
-                <ProviderLink kind={kind} id={selected.providerId} />
-              )}
-            </div>
-          </DetailHero>
-        </Sheet>
-      )}
-      {action === 'download' && selected && (
+            )}
+            {libraryId ? (
+              <a className="discover-source" href={'#/' + kind + '/' + libraryId}>
+                Open in library <ArrowUpRight />
+              </a>
+            ) : (
+              admin &&
+              writable && (
+                <button onClick={() => setAction('add')}>
+                  <Plus />
+                  Add to library
+                </button>
+              )
+            )}
+            {!admin && video && selected.providerId && (
+              <a
+                className="discover-source"
+                target="_blank"
+                rel="noreferrer"
+                href={
+                  'https://www.themoviedb.org/' +
+                  (kind === 'movies' ? 'movie' : 'tv') +
+                  '/' +
+                  selected.providerId
+                }
+                aria-label="View on TMDB"
+                title="View on TMDB"
+              >
+                TMDB <ArrowUpRight />
+              </a>
+            )}
+            {!video && selected.providerId && <ProviderLink kind={kind} id={selected.providerId} />}
+          </div>
+        </DetailHero>
+      </Sheet>
+      {action === 'download' && (
         <ReleaseDialog
           request={request}
           writable={writable}
@@ -626,7 +681,7 @@ function Catalog({
         <AddDialog
           request={request}
           kind={kind}
-          draft={selected ?? { title: term }}
+          draft={selected}
           onAdded={onAdded}
           close={() => setAction(undefined)}
         />

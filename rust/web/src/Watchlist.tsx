@@ -105,6 +105,8 @@ export function SaveItem({
     <>
       <button
         onClick={toggle}
+        className="detail-icon"
+        aria-label={data.requested ? 'Move to saved' : data.saved ? 'Remove from saved' : 'Save'}
         disabled={change.busy || isFetching}
         aria-pressed={data.saved}
         title={
@@ -116,7 +118,6 @@ export function SaveItem({
         }
       >
         {data.saved ? <BookmarkCheck /> : <Bookmark />}
-        {data.requested ? 'Move to saved' : data.saved ? 'Saved' : 'Save'}
       </button>
       {change.error && <span role="alert">{change.error}</span>}
     </>

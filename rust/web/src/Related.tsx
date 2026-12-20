@@ -1,11 +1,13 @@
-import { useState, useEffect, useRef } from 'react'
+import { lazy, Suspense, useState, useEffect, useRef } from 'react'
 import { DetailStrip } from './DetailStrip'
-import { CatalogCover } from './CatalogCover'
+import { PosterTile } from './PosterTile'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
-import type { Section, ItemDetail } from './types'
+import type { ItemDetail } from './types'
 import './related.css'
-import { StreamingBadges, useStreamLinks, offers } from './StreamingBadges'
+import { useStreamLinks, offers } from './StreamingBadges'
+
+const CatalogPreview = lazy(() => import('./Discover').then((m) => ({ default: m.CatalogPreview })))
 
 type Extra = {
   genres?: string[]
@@ -23,6 +25,9 @@ type Title = {
   title: string
   year: number | null
   posterUrl: string | null
+  libraryId?: string
+  overview?: string
+  rating?: number
   inLibrary: boolean
   saved: boolean
 }
@@ -86,7 +91,9 @@ export default function Related({
   writable,
   item,
   section,
-}: Client & { item: ItemDetail; section: Section }) {
+  admin,
+}: Client & { item: ItemDetail; section: 'movies' | 'tvshows'; admin: boolean }) {
+  const [selected, select] = useState<Title>()
   const ref = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(false)
   useEffect(() => {
@@ -103,15 +110,13 @@ export default function Related({
   const cache = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const supported = section === 'movies' || section === 'tvshows'
   const kind = section === 'movies' ? 'movie' : 'tv'
   const path = section + '/' + item.id + '/similar'
   const query = useQuery({
     queryKey: ['similar', path],
-    enabled: supported && visible,
+    enabled: visible,
     queryFn: ({ signal }) => request<Data>(path, undefined, signal),
   })
-  if (!supported) return null
   async function save(title: Title) {
     setBusy(true)
     setError('')
@@ -141,35 +146,52 @@ export default function Related({
   }
   return (
     <section className="similar-panel" ref={ref}>
+      {selected && (
+        <Suspense fallback={<small>Opening details…</small>}>
+          <CatalogPreview
+            admin={admin}
+            request={request}
+            writable={writable}
+            kind={section}
+            selected={{
+              title: selected.title,
+              image: selected.posterUrl ?? undefined,
+              year: selected.year ?? undefined,
+              providerId: selected.tmdbId,
+              overview: selected.overview,
+              rating: selected.rating,
+            }}
+            close={() => select(undefined)}
+            onAdded={(_, id) => {
+              void cache.invalidateQueries({ queryKey: ['library'] })
+              void cache.invalidateQueries({ queryKey: ['similar', path] })
+              location.hash = '/' + section + '/' + id
+            }}
+          />
+        </Suspense>
+      )}
       {visible && query.isPending && <small>Finding similar titles…</small>}
       {error && <p role="alert">{error}</p>}
       {!!query.data?.results.length && (
         <DetailStrip title="Similar titles" variant="similar">
           {query.data.results.map((r) => (
-            <li key={r.tmdbId} className="similar-entry">
-              <a
-                target="_blank"
-                rel="noreferrer"
-                href={'https://www.themoviedb.org/' + kind + '/' + r.tmdbId}
-              >
-                <CatalogCover section={section} src={r.posterUrl} />
-                <strong>{r.title}</strong>
-              </a>
-              <small>
-                {r.year}{' '}
-                <StreamingBadges request={request} kind={kind} id={r.tmdbId} title={r.title} />
-              </small>
-              {r.inLibrary ? (
-                <small>In library</small>
-              ) : r.saved ? (
-                <small>Saved</small>
-              ) : (
-                writable && (
-                  <button disabled={busy} onClick={() => save(r)}>
-                    Save
-                  </button>
-                )
-              )}
+            <li key={r.tmdbId}>
+              <PosterTile
+                request={request}
+                section={section}
+                id={r.tmdbId}
+                title={r.title}
+                year={r.year}
+                poster={r.posterUrl}
+                library={r.inLibrary}
+                saved={r.saved}
+                busy={busy}
+                save={writable ? () => save(r) : undefined}
+                open={() => {
+                  if (r.libraryId) location.hash = '/' + section + '/' + r.libraryId
+                  else select(r)
+                }}
+              />
             </li>
           ))}
         </DetailStrip>

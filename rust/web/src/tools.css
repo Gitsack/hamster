@@ -55,8 +55,60 @@ dialog.workspace[open] {
 .item-actions:empty {
   display: none;
 }
-.media-buttons + .item-actions {
-  margin-top: -8px;
+.detail-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.detail-controls:empty {
+  display: none;
+}
+.detail-controls .media-buttons,
+.detail-controls .item-actions {
+  gap: 6px;
+  min-width: 0;
+}
+.detail-controls .item-actions {
+  margin-left: auto;
+}
+.detail-controls .item-actions:first-child {
+  margin-left: 0;
+  flex: 1;
+}
+
+.detail-controls .media-buttons .download,
+.item-actions > button.detail-icon {
+  flex: none;
+  width: 36px;
+  padding: 0;
+}
+.detail-controls .media-buttons .download span {
+  display: none;
+}
+.detail-controls .media-buttons :is(.primary, button:not(.icon)),
+.detail-controls .find-releases {
+  font-size: 13px;
+  gap: 6px;
+  padding-inline: 10px;
+}
+@media (max-width: 620px) {
+  .detail-controls .item-actions,
+  .detail-controls .media-buttons {
+    flex-basis: 100%;
+  }
+  .detail-controls .media-buttons .download {
+    margin-left: auto;
+  }
+  .detail-controls .media-buttons :is(.primary, button:not(.icon)),
+  .detail-controls .find-releases {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  .item-actions > .discover-source {
+    font-size: 12px;
+  }
 }
 .item-actions button[aria-pressed='true'] {
   color: var(--accent);
@@ -64,7 +116,6 @@ dialog.workspace[open] {
 }
 .item-actions .more-actions {
   margin-left: auto;
-  padding-inline: 8px;
 }
 .item-tools {
   position: fixed;

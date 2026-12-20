@@ -173,14 +173,20 @@ function ItemTools({ context, item, section }: ItemProps) {
   return (
     <>
       {writable && (creator || video) && (
-        <button disabled={busy} aria-pressed={item.monitored} onClick={() => change('monitored')}>
+        <button
+          className="detail-icon"
+          disabled={busy}
+          aria-pressed={item.monitored}
+          aria-label={item.monitored ? 'Unfollow' : 'Follow'}
+          title={item.monitored ? 'Unfollow' : 'Follow'}
+          onClick={() => change('monitored')}
+        >
           <Bell />
-          {item.monitored ? 'Unfollow' : 'Follow'}
         </button>
       )}
       {error && <p role="alert">{error}</p>}
       <button
-        className="more-actions"
+        className="detail-icon more-actions"
         aria-label="More actions"
         title="More actions"
         ref={trigger}
@@ -248,6 +254,12 @@ export function Tools({ context, item, section }: ItemProps) {
   const [open, setOpen] = useState(false)
   return (
     <div className="item-actions" role="group" aria-label="Library actions">
+      {user.isAdmin && (
+        <button className="find-releases" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+          <Lens />
+          Find releases
+        </button>
+      )}
       {!creator && (
         <Suspense>
           <SaveItem
@@ -261,10 +273,6 @@ export function Tools({ context, item, section }: ItemProps) {
       )}
       {user.isAdmin && (
         <>
-          <button aria-haspopup="dialog" onClick={() => setOpen(true)}>
-            <Lens />
-            Find releases
-          </button>
           {(writable || !creator) && <ItemTools context={context} item={item} section={section} />}
           {open && (
             <ReleaseDialog

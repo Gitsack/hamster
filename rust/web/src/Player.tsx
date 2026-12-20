@@ -299,7 +299,7 @@ export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow 
           aria-label={'Download ' + title}
         >
           <Download />
-          {!row && 'Download'}
+          {!row && <span>Download</span>}
         </a>
       )}
     </div>

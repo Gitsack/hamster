@@ -25,7 +25,7 @@ def check_discovery(page):
     page.route('**/api/v1/discovery/search?*',lambda r:r.fulfill(json=[
         dict(title='Long Way Home',year=2024,providerId='154',overview='A trip across the ocean.')]))
     page.goto('http://127.0.0.1:43337/search')
-    page.get_by_text('Winter Song',exact=True).click()
+    page.get_by_role('button',name='Winter Song',exact=False).click()
     page.locator('dialog h3').get_by_text('Winter Song').wait_for()
     page.keyboard.press('Escape')
     page.get_by_label('Search catalog').fill('Long way')
@@ -103,6 +103,20 @@ def check_streaming(page):
     page.locator('dialog .stream-options a').wait_for()
     page.locator('.similar-panel').scroll_into_view_if_needed()
     page.get_by_role('button',name='Next similar titles').wait_for()
+    tile=page.locator('.detail-similar .poster-open').first
+    tile.scroll_into_view_if_needed()
+    tile.locator('.stream-badges b').wait_for()
+    assert tile.evaluate('''tile=>{
+        const poster=tile.getBoundingClientRect()
+        const badge=tile.querySelector('.stream-badges').getBoundingClientRect()
+        return badge.left>=poster.left && badge.right<=poster.right && badge.bottom<=poster.bottom
+    }''')
+    tile.click()
+    page.locator('dialog h3').get_by_text('Related 51',exact=True).wait_for()
+    assert not page.locator('.release-dialog').count()
+    page.keyboard.press('Escape')
+    page.locator('dialog h3').get_by_text('Related 51',exact=True).wait_for(state='detached')
+    assert page.locator('dialog[open]').count()==1
     check_width(page)
     page.set_viewport_size({'width':390,'height':844})
     check_width(page)
@@ -208,6 +222,11 @@ with sync_playwright() as pw:
     p.locator('.movie').first.click()
     p.get_by_text('Silver.River.2022.1080p.mkv',exact=True).wait_for()
     check_width(p)
+    p.set_viewport_size({'width':320,'height':800})
+    assert p.locator('.detail-controls').evaluate('''controls=>Array.from(
+        controls.querySelectorAll('button,a')).every(b=>b.scrollWidth<=b.clientWidth+1)''')
+    check_width(p)
+    p.set_viewport_size({'width':390,'height':844})
     p.get_by_role('button',name='More actions').click()
     p.get_by_role('button',name='File links').click()
     p.get_by_label('Close file links').click()
