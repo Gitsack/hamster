@@ -56,3 +56,6 @@ downloads
 .editorconfig
 .eslintrc*
 .prettierrc*
+
+# Separate Rust preview image
+rust/

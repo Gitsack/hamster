@@ -1,0 +1,17 @@
+[package]
+name = "hamster-movies"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum.workspace = true
+hamster-auth.workspace = true
+regex = "1"
+serde_json.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

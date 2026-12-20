@@ -1,0 +1,57 @@
+name: Rust preview
+on:
+  pull_request:
+    paths: ['rust/**', 'database/migrations/**', '.github/workflows/rust-preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        ports: ['5432:5432']
+        env:
+          POSTGRES_PASSWORD: localtest
+          POSTGRES_DB: hamster_smoke
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            rust/web/package-lock.json
+      - run: npm ci && npm --prefix rust/web ci && npm --prefix rust/web run build
+      - run: rustup default stable && rustup component add rustfmt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: ${{ runner.os }}-${{ runner.arch }}-preview-${{ hashFiles('rust/Cargo.lock') }}
+      - working-directory: rust
+        run: cargo fmt --all --check && cargo build --locked
+      - name: Test against Hamster migrations
+        env:
+          NODE_ENV: test
+          DB_HOST: 127.0.0.1
+          DB_PORT: '5432'
+          DB_DATABASE: hamster_smoke
+          DB_USER: postgres
+          DB_PASSWORD: localtest
+          DATABASE_URL: postgres://postgres:localtest@127.0.0.1:5432/hamster_smoke
+          SESSION_DRIVER: memory
+          PORT: '3333'
+          HOST: localhost
+          LOG_LEVEL: info
+        run: |
+          APP_KEY=$(openssl rand -hex 32) node ace migration:run
+          TEST_DATABASE_URL="$DATABASE_URL" cargo test --manifest-path rust/Cargo.toml --locked --workspace -- --include-ignored
+          node rust/tests/smoke.mjs
+      - run: docker build -t hamster-preview rust
