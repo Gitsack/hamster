@@ -2,7 +2,7 @@ use super::{Error, error};
 use axum::{
     Json,
     body::Body,
-    extract::Path,
+    extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -181,11 +181,28 @@ async fn dump(mut cmd: Command, dir: &FsPath) -> Result<Value, Error> {
         &file.metadata().map_err(|_| unavailable())?,
     ))
 }
-pub(super) async fn create() -> Result<(StatusCode, Json<Value>), Error> {
+fn client(tool: &str, version: i32) -> Command {
+    // pg_restore 17 emits SET transaction_timeout even for older archives.
+    let path = format!("/usr/lib/postgresql/{}/bin/{tool}", version / 10000);
+    if FsPath::new(&path).is_file() {
+        Command::new(path)
+    } else {
+        Command::new(tool)
+    }
+}
+const VERSION: &str = "SELECT current_setting('server_version_num')::int";
+
+pub(super) async fn create(
+    State(pool): State<sqlx::PgPool>,
+) -> Result<(StatusCode, Json<Value>), Error> {
     let _guard = SLOT
         .try_acquire()
         .map_err(|_| error(StatusCode::CONFLICT, "Backup already running"))?;
-    let mut cmd = Command::new("pg_dump");
+    let version = sqlx::query_scalar(VERSION)
+        .fetch_one(&pool)
+        .await
+        .map_err(|_| invalid_db())?;
+    let mut cmd = client("pg_dump", version);
     configure(&mut cmd, &crate::database_url().map_err(|_| invalid_db())?)?;
     let backup = dump(cmd, &directory().await?).await?;
     Ok((StatusCode::CREATED, Json(json!({"backup":backup}))))
@@ -273,8 +290,7 @@ pub(super) async fn restore(
     let (file, _) = tokio::task::spawn_blocking(move || open(&dir, &name))
         .await
         .map_err(|_| unavailable())??;
-    let mut cmd = Command::new("pg_restore");
-    configure(&mut cmd, &url)?;
+
     let dest = Url::parse(&url).map_err(|_| invalid_db())?;
     let db = decode(dest.path().trim_start_matches('/'))?;
     if !db.starts_with("hamster_recovery_")
@@ -295,6 +311,12 @@ pub(super) async fn restore(
             "Recovery database must be empty",
         ));
     }
+    let version = sqlx::query_scalar(VERSION)
+        .fetch_one(&mut conn)
+        .await
+        .map_err(|_| invalid_db())?;
+    let mut cmd = client("pg_restore", version);
+    configure(&mut cmd, &url)?;
     let result = timeout(
         Duration::from_secs(600),
         cmd.kill_on_drop(true)

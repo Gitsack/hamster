@@ -15,7 +15,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release -p hamster-server && cp target/release/hamster-server /server
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg postgresql-client ca-certificates gosu tini curl tzdata && rm -rf /var/lib/apt/lists/*
+COPY install-postgres-client.sh /tmp/
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg gosu tini tzdata && sh /tmp/install-postgres-client.sh && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=ui /ui/dist/ web/dist/
 COPY --from=backend /server /usr/local/bin/hamster-server

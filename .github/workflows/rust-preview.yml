@@ -25,7 +25,7 @@ jobs:
           --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
-      - run: apt-get update && apt-get install -y ffmpeg postgresql-client socat
+      - run: apt-get update && apt-get install -y ffmpeg socat && sh rust/install-postgres-client.sh
       - run: echo "/usr/local/cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
         with:
