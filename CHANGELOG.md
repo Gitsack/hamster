@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.1.0](https://github.com/Gitsack/hamster/compare/hamster-v2.0.0...hamster-v2.1.0) (2026-12-20)
+
+
+### Features
+
+* restore Explore lanes, improve Activity and unify library and form controls ([a97a58a](https://github.com/Gitsack/hamster/commit/a97a58a7c4089c3b5bde919844cc4abe7438bca6))
+* restore Hamster navigation, media details and automatic streaming checks ([1349eea](https://github.com/Gitsack/hamster/commit/1349eeacb0fda36eae2dc0e2cdc11a68f2a14d23))
+* review TV show removal and season requests, refine streaming service badges ([6173d03](https://github.com/Gitsack/hamster/commit/6173d032652a914ed14620fbfdd16d387115f76a))
+* run Rust with make dev and restore dashboard matching and library preferences ([efccd7f](https://github.com/Gitsack/hamster/commit/efccd7f913cba58caf29fa5acedf499478f51ec1))
+* streamline details, add reviewed file removal and move display mode to Profile ([0272c34](https://github.com/Gitsack/hamster/commit/0272c34a7426ec69c7d09531e6ed7c65280271bb))
+
+
+### Bug Fixes
+
+* keep detail actions compact and restore poster previews with streaming badges ([94dcbc3](https://github.com/Gitsack/hamster/commit/94dcbc35af319f0379dbff0547acec481663aba3))
+
 ## [2.0.0](https://github.com/Gitsack/hamster/compare/hamster-v1.46.0...hamster-v2.0.0) (2026-12-20)
 
 
