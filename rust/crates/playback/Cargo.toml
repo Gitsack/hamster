@@ -1,0 +1,24 @@
+[package]
+name = "hamster-playback"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum.workspace = true
+hamster-auth.workspace = true
+hamster-catalog = { path = "../catalog" }
+hamster-transcode = { path = "../transcode" }
+percent-encoding = "2"
+rustix = { version = "1", features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["io"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features=["test-util"] }
+tempfile = "3"

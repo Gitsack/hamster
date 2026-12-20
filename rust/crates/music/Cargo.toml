@@ -1,0 +1,19 @@
+[package]
+name = "hamster-music"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum.workspace = true
+hamster-auth.workspace = true
+hamster-discovery = { path = "../discovery" }
+unicode-normalization = "0.1"
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

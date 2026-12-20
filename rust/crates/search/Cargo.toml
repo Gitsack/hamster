@@ -1,0 +1,21 @@
+[package]
+name = "hamster-search"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hamster-formats = { path = "../formats" }
+regex = "1"
+hamster-integrations = { path = "../integrations" }
+axum.workspace = true
+base64 = "0.22"
+hamster-auth.workspace = true
+hamster-jobs = { path = "../jobs" }
+reqwest = {workspace = true, features = ["multipart"]}
+roxmltree = "0.21"
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true

@@ -1,0 +1,240 @@
+import type { Section, LibraryItem, ItemDetail, DetailRow } from './types'
+
+// Keep the existing API names at the boundary. The collection and detail views
+// both use the same presentation model, including on direct links.
+type Release = {
+  id: string
+  title: string
+  year?: number | null
+  releaseDate?: string | null
+  hasFile?: boolean
+  fileCount?: number
+  requested?: boolean
+  seriesName?: string | null
+  seriesPosition?: number | string | null
+}
+type Episode = {
+  episodeFileId?: string | null
+  episodeNumber: number
+  title: string | null
+  airDate?: string | null
+  runtime?: number | null
+  hasFile: boolean
+}
+type Track = {
+  title: string
+  trackNumber: number
+  discNumber: number
+  durationMs?: number | null
+  hasFile: boolean
+  trackFileId?: string | null
+}
+type FileInfo = {
+  id: string
+  path: string
+  size: string | number
+  format?: string | null
+  addedAt?: string
+}
+export type RecordData = Partial<Omit<LibraryItem, 'id'>> & {
+  id: string
+  name?: string
+  releaseDate?: string | null
+  network?: string | null
+  seasonCount?: number
+  episodeCount?: number
+  downloadedEpisodeCount?: number
+  seasons?: { seasonNumber: number; episodes?: Episode[] }[]
+  imageUrl?: string | null
+  coverUrl?: string | null
+  authorId?: string
+  authorName?: string
+  author?: { id: string; name: string }
+  artistId?: string
+  artistName?: string
+  artist?: { id: string; name: string }
+  albumType?: string
+  trackCount?: number
+  fileCount?: number
+  tracks?: Track[]
+  trackFiles?: FileInfo[]
+  ownedAlbumCount?: number
+  requestedAlbumCount?: number
+  ownedBookCount?: number
+  requestedBookCount?: number
+  artistType?: string
+  country?: string
+  albums?: Release[]
+  books?: Release[]
+  file?: FileInfo | null
+  bookFile?: FileInfo | null
+  movieFile?: ItemDetail['movieFile']
+  backdropUrl?: string | null
+  seriesName?: string | null
+  seriesPosition?: string | number | null
+  publisher?: string
+  isbn13?: string
+  isbn?: string
+  pageCount?: number
+}
+function join(...parts: unknown[]) {
+  return parts.filter((p) => p !== null && p !== undefined && p !== '').join(' · ')
+}
+function series(value: Pick<Release, 'seriesName' | 'seriesPosition'>) {
+  return value.seriesName
+    ? value.seriesName + (value.seriesPosition != null ? ' #' + value.seriesPosition : '')
+    : undefined
+}
+const pad = (n: number) => String(n).padStart(2, '0')
+function lengthLabel(ms?: number | null) {
+  if (!ms) return
+  const seconds = Math.round(ms / 1000)
+  return Math.floor(seconds / 60) + ':' + pad(seconds % 60)
+}
+
+export function asItem(section: Section, row: RecordData): LibraryItem {
+  const item: LibraryItem = {
+    id: row.id,
+    title: row.title || row.name || 'Untitled',
+    year: row.year ?? (Number(row.releaseDate?.slice(0, 4)) || null),
+    rating: row.rating == null ? null : Number(row.rating),
+    genres: Array.isArray(row.genres) ? row.genres.filter((g) => typeof g === 'string') : [],
+    runtime: row.runtime ?? null,
+    fileAddedAt: row.fileAddedAt ?? row.file?.addedAt ?? null,
+    overview: row.overview ?? null,
+    posterUrl: row.posterUrl || row.coverUrl || row.imageUrl || null,
+    status: row.status ?? null,
+    requested: !!row.requested,
+    monitored: !!row.monitored,
+    hasFile: !!row.hasFile,
+    addedAt: row.addedAt ?? '',
+  }
+  if (section === 'tvshows' || section === 'albums') {
+    const tv = section === 'tvshows'
+    const total = Number((tv ? row.episodeCount : row.trackCount) ?? 0)
+    const owned = Number((tv ? row.downloadedEpisodeCount : row.fileCount) ?? 0)
+    item.hasFile = owned > 0
+    item.partial = owned > 0 && owned < total
+    item.progress = total ? owned + ' / ' + total + (tv ? ' episodes' : ' tracks') : undefined
+    if (tv) item.subtitle = row.network ?? undefined
+  }
+  if (section === 'albums' || section === 'books') {
+    const album = section === 'albums'
+    const id = album ? (row.artistId ?? row.artist?.id) : (row.authorId ?? row.author?.id)
+    const name = album ? (row.artistName ?? row.artist?.name) : (row.authorName ?? row.author?.name)
+    item.subtitle = name
+    if (id && name) item.creator = { id, title: name, section: album ? 'artists' : 'authors' }
+  }
+  if (section === 'artists' || section === 'authors') {
+    const music = section === 'artists'
+    const owned = (music ? row.ownedAlbumCount : row.ownedBookCount) ?? 0
+    const requested = (music ? row.requestedAlbumCount : row.requestedBookCount) ?? 0
+    item.hasFile = owned > 0
+    item.progress = join(owned + ' owned', requested ? requested + ' requested' : null)
+    item.subtitle = music ? join(row.artistType, row.country) : undefined
+  }
+  return item
+}
+
+function playable(
+  type: 'episode' | 'movie' | 'stream' | 'book',
+  id?: string | null,
+  duration?: number
+) {
+  if (!id) return {}
+  const file = encodeURIComponent(id)
+  const kind = type === 'stream' ? 'tracks' : type + 's'
+  const downloadUrl = '/api/v1/files/' + kind + '/' + file + '/download'
+  if (type === 'book') return { downloadUrl }
+  return {
+    downloadUrl,
+    media: {
+      src: '/api/v1/playback/' + type + '/' + file,
+      kind: type === 'stream' ? ('audio' as const) : ('video' as const),
+      duration,
+    },
+  }
+}
+
+export function asDetail(section: Section, data: RecordData, item?: LibraryItem): ItemDetail {
+  const facts: NonNullable<ItemDetail['facts']> = []
+  function fact(label: string, value: unknown) {
+    if (value != null && value !== '') facts.push({ label, value: String(value) })
+  }
+  const rows: DetailRow[] = []
+  if (section === 'tvshows') {
+    fact('Network', data.network)
+    fact('Status', data.status)
+    for (const season of data.seasons ?? []) {
+      for (const ep of season.episodes ?? [])
+        rows.push({
+          title: pad(ep.episodeNumber) + '  ' + (ep.title || 'Episode ' + ep.episodeNumber),
+          group: season.seasonNumber === 0 ? 'Specials' : 'Season ' + season.seasonNumber,
+          meta: join(ep.airDate?.slice(0, 10), ep.runtime ? ep.runtime + ' min' : null),
+          available: ep.hasFile,
+          ...playable('episode', ep.episodeFileId),
+        })
+    }
+  }
+  if (section === 'albums') {
+    fact('Release', data.albumType)
+    const files = new Map(data.trackFiles?.map((f) => [f.id, f]))
+    for (const track of data.tracks ?? []) {
+      rows.push({
+        title: pad(track.trackNumber) + '  ' + track.title,
+        group: 'Disc ' + (track.discNumber || 1),
+        meta: join(lengthLabel(track.durationMs), files.get(track.trackFileId ?? '')?.format),
+        available: track.hasFile,
+        ...playable(
+          'stream',
+          track.trackFileId,
+          track.durationMs ? track.durationMs / 1000 : undefined
+        ),
+      })
+    }
+  }
+  if (section === 'authors' || section === 'artists') {
+    const music = section === 'artists'
+    if (music) {
+      fact('Type', data.artistType)
+      fact('Country', data.country)
+    }
+    for (const work of (music ? data.albums : data.books) ?? []) {
+      rows.push({
+        title: work.title,
+        meta: join(work.releaseDate?.slice(0, 4) ?? work.year, series(work)),
+        available: work.hasFile ?? (work.fileCount != null ? work.fileCount > 0 : undefined),
+        target: { section: music ? 'albums' : 'books', id: work.id },
+      })
+    }
+  }
+  if (section === 'books') {
+    fact('Series', series(data))
+    fact('Publisher', data.publisher)
+    fact('Pages', data.pageCount)
+    fact('ISBN', data.isbn13 || data.isbn)
+    const file = data.bookFile ?? data.file
+    fact('Format', file?.format)
+    fact('File', file?.path)
+    if (file?.size) fact('Size', (Number(file.size) / 1024 ** 2).toFixed(1) + ' MiB')
+  }
+  const detail = asItem(section, data)
+  const base = item ?? detail
+  return {
+    ...base,
+    ...(section === 'movies'
+      ? playable('movie', data.movieFile?.id)
+      : section === 'books'
+        ? playable('book', (data.bookFile ?? data.file)?.id)
+        : {}),
+    overview: detail.overview ?? base.overview,
+    monitored: data.monitored ?? base.monitored,
+    rating: detail.rating ?? base.rating,
+    genres: detail.genres.length ? detail.genres : base.genres,
+    creator: detail.creator ?? base.creator,
+    backdropUrl: data.backdropUrl ?? null,
+    movieFile: data.movieFile ?? null,
+    facts,
+    rows,
+  }
+}

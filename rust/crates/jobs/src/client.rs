@@ -1,0 +1,509 @@
+//! Download-client protocol adapters. Keep credentials and remote error bodies out of logs.
+use reqwest::{Client, Response, Url, redirect::Policy};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+/// Deliberately opaque. Client errors and URLs can contain credentials.
+#[derive(Debug)]
+pub struct RemoteError;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Action {
+    Pause,
+    Resume,
+    Cancel,
+}
+pub(crate) struct Update {
+    pub id: String,
+    pub status: &'static str,
+    pub progress: f64,
+    pub remaining: Option<i64>,
+    pub eta: Option<i32>,
+    pub output: Option<String>,
+}
+pub struct Remote {
+    pub http: Client,
+    pub base: String,
+    pub cookie: String,
+    kind: String,
+    settings: Value,
+}
+fn string<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or("")
+}
+async fn decoded(response: Response) -> Result<Value, RemoteError> {
+    let mut response = response.error_for_status().map_err(|_| RemoteError)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| RemoteError)? {
+        if bytes.len() + chunk.len() > 16 * 1024 * 1024 {
+            return Err(RemoteError);
+        }
+        bytes.extend(chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| RemoteError)
+}
+impl Remote {
+    pub fn new(kind: &str, settings: &Value) -> Result<Self, RemoteError> {
+        let default_port = match kind {
+            "nzbget" => 6789,
+            "transmission" => 9091,
+            "deluge" => 8112,
+            "sabnzbd" | "qbittorrent" => 8080,
+            _ => return Err(RemoteError),
+        };
+        let mut url = Url::parse(if settings["useSsl"] == true {
+            "https://localhost"
+        } else {
+            "http://localhost"
+        })
+        .map_err(|_| RemoteError)?;
+        let host = string(settings, "host").trim();
+        if !host.is_empty() {
+            url.set_host(Some(host)).map_err(|_| RemoteError)?
+        }
+        let port = settings["port"].as_u64().unwrap_or(default_port);
+        url.set_port(Some(port.try_into().map_err(|_| RemoteError)?))
+            .map_err(|_| RemoteError)?;
+        let http = Client::builder()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|_| RemoteError)?;
+        Ok(Self {
+            http,
+            base: url.as_str().trim_end_matches('/').into(),
+            kind: kind.into(),
+            settings: settings.clone(),
+            cookie: String::new(),
+        })
+    }
+    pub async fn login(&mut self) -> Result<(), RemoteError> {
+        let password = string(&self.settings, "password");
+        let (response, deluge) = match self.kind.as_str() {
+            "qbittorrent" => {
+                let name = self.settings["username"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("admin");
+                (
+                    self.http
+                        .post(format!("{}/api/v2/auth/login", self.base))
+                        .form(&[("username", name), ("password", password)]),
+                    false,
+                )
+            }
+            "deluge" => (
+                self.http
+                    .post(format!("{}/json", self.base))
+                    .json(&json!({"id":1,"method":"auth.login","params":[password]})),
+                true,
+            ),
+            _ => return Ok(()),
+        };
+        let res = response
+            .send()
+            .await
+            .map_err(|_| RemoteError)?
+            .error_for_status()
+            .map_err(|_| RemoteError)?;
+        self.cookie = res
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(';').next())
+            .ok_or(RemoteError)?
+            .into();
+        if deluge && decoded(res).await?["result"] != true {
+            return Err(RemoteError);
+        }
+        Ok(())
+    }
+    pub async fn rpc(&self, method: &str, params: Value) -> Result<Value, RemoteError> {
+        let transmission = self.kind == "transmission";
+        let path = match self.kind.as_str() {
+            "transmission" => format!(
+                "/{}/rpc",
+                self.settings["urlBase"]
+                    .as_str()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("transmission")
+                    .trim_matches('/')
+            ),
+            "deluge" => "/json".into(),
+            "nzbget" => "/jsonrpc".into(),
+            _ => return Err(RemoteError),
+        };
+        let body = if transmission {
+            json!({"method":method,"arguments":params})
+        } else {
+            json!({"id":2,"method":method,"params":params})
+        };
+        let mut req = self.http.post(format!("{}{path}", self.base)).json(&body);
+        if self.kind == "deluge" {
+            req = req.header("Cookie", &self.cookie)
+        } else if let Some(user) = self.settings["username"].as_str() {
+            req = req.basic_auth(user, self.settings["password"].as_str())
+        }
+        let mut res = req
+            .try_clone()
+            .ok_or(RemoteError)?
+            .send()
+            .await
+            .map_err(|_| RemoteError)?;
+        if transmission && res.status() == 409 {
+            let session = res
+                .headers()
+                .get("x-transmission-session-id")
+                .ok_or(RemoteError)?
+                .clone();
+            res = req
+                .header("X-Transmission-Session-Id", session)
+                .send()
+                .await
+                .map_err(|_| RemoteError)?;
+        }
+        let mut value = decoded(res).await?;
+        if transmission {
+            if value["result"] != "success" {
+                return Err(RemoteError);
+            }
+            return Ok(value["arguments"].take());
+        }
+        if !value["error"].is_null() || value.get("result").is_none() {
+            return Err(RemoteError);
+        }
+        Ok(value["result"].take())
+    }
+    async fn sab(&self, query: &[(&str, &str)]) -> Result<Value, RemoteError> {
+        let res = self
+            .http
+            .get(format!("{}/api", self.base))
+            .query(&[
+                ("apikey", string(&self.settings, "apiKey")),
+                ("output", "json"),
+            ])
+            .query(query)
+            .send()
+            .await
+            .map_err(|_| RemoteError)?;
+        decoded(res).await
+    }
+    pub(crate) async fn change(&self, id: &str, action: Action) -> Result<(), RemoteError> {
+        // Multi-item selectors (e.g. "all" or comma-separated IDs) must never be accepted.
+        if id.is_empty()
+            || id.eq_ignore_ascii_case("all")
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        {
+            return Err(RemoteError);
+        }
+        match self.kind.as_str() {
+            "sabnzbd" => {
+                let name = match action {
+                    Action::Pause => "pause",
+                    Action::Resume => "resume",
+                    Action::Cancel => "delete",
+                };
+                let result = self
+                    .sab(&[
+                        ("mode", "queue"),
+                        ("name", name),
+                        ("value", id),
+                        ("del_files", "0"),
+                    ])
+                    .await?;
+                if result["status"] != true {
+                    return Err(RemoteError);
+                }
+            }
+            "nzbget" => {
+                let command = match action {
+                    Action::Pause => "GroupPause",
+                    Action::Resume => "GroupResume",
+                    Action::Cancel => return Err(RemoteError),
+                };
+                let id = id.parse::<u64>().map_err(|_| RemoteError)?;
+                if self.rpc("editqueue", json!([command, "", [id]])).await? != true {
+                    return Err(RemoteError);
+                }
+            }
+            "transmission" => {
+                let command = match action {
+                    Action::Pause => "torrent-stop",
+                    Action::Resume => "torrent-start",
+                    Action::Cancel => "torrent-remove",
+                };
+                self.rpc(command, json!({"ids":[id],"delete-local-data":false}))
+                    .await?;
+            }
+            "deluge" => {
+                let (command, params) = match action {
+                    Action::Pause => ("core.pause_torrent", json!([[id]])),
+                    Action::Resume => ("core.resume_torrent", json!([[id]])),
+                    Action::Cancel => ("core.remove_torrent", json!([id, false])),
+                };
+                if self.rpc(command, params).await? == false {
+                    return Err(RemoteError);
+                }
+            }
+            "qbittorrent" => {
+                let (command, legacy) = match action {
+                    Action::Pause => ("stop", "pause"),
+                    Action::Resume => ("start", "resume"),
+                    Action::Cancel => ("delete", "delete"),
+                };
+                for op in [command, legacy] {
+                    let res = self
+                        .http
+                        .post(format!("{}/api/v2/torrents/{op}", self.base))
+                        .header("Cookie", &self.cookie)
+                        .form(&[("hashes", id), ("deleteFiles", "false")])
+                        .send()
+                        .await
+                        .map_err(|_| RemoteError)?;
+                    if res.status().is_success() {
+                        return Ok(());
+                    }
+                    if res.status() != 404 || command == legacy {
+                        break;
+                    }
+                }
+                return Err(RemoteError);
+            }
+            _ => return Err(RemoteError),
+        }
+        Ok(())
+    }
+    pub(crate) async fn updates(&self) -> Result<Vec<Update>, RemoteError> {
+        let mut updates = vec![];
+        match self.kind.as_str() {
+            "sabnzbd" => {
+                let q = self.sab(&[("mode", "queue"), ("limit", "1000")]).await?;
+                let h = self.sab(&[("mode", "history"), ("limit", "250")]).await?;
+                for v in q["queue"]["slots"].as_array().ok_or(RemoteError)? {
+                    let status = match string(v, "status") {
+                        "Paused" => "paused",
+                        "Queued" => "queued",
+                        _ => "downloading",
+                    };
+                    let mut row = Update::new(string(v, "nzo_id"), status, num(&v["percentage"]));
+                    row.remaining = mb(&v["mbleft"]);
+                    row.eta = eta(string(v, "timeleft"));
+                    updates.push(row);
+                }
+                for v in h["history"]["slots"].as_array().ok_or(RemoteError)? {
+                    let status = match string(v, "status") {
+                        "Completed" => "importing",
+                        "Failed" => "failed",
+                        _ => continue,
+                    };
+                    let mut row = Update::new(string(v, "nzo_id"), status, 100.);
+                    row.output = v["storage"].as_str().map(String::from);
+                    updates.push(row)
+                }
+            }
+            "nzbget" => {
+                for method in ["listgroups", "history"] {
+                    let result = self
+                        .rpc(
+                            method,
+                            if method == "history" {
+                                json!([false])
+                            } else {
+                                json!([])
+                            },
+                        )
+                        .await?;
+                    for v in result.as_array().ok_or(RemoteError)? {
+                        let Some(id) = v["NZBID"].as_u64() else {
+                            continue;
+                        };
+                        let status = match string(v, "Status").split('/').next().unwrap_or("") {
+                            "SUCCESS" => "importing",
+                            "FAILURE" | "DELETED" => "failed",
+                            "QUEUED" | "FETCHING" => "queued",
+                            "PAUSED" => "paused",
+                            _ if method == "history" => continue,
+                            _ => "downloading",
+                        };
+                        let total = num(&v["FileSizeMB"]);
+                        let percent = if total > 0. {
+                            100. - 100. * num(&v["RemainingFileSizeMB"]) / total
+                        } else {
+                            0.
+                        };
+                        let mut row = Update::new(&id.to_string(), status, percent);
+                        row.output = v["FinalDir"]
+                            .as_str()
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| v["DestDir"].as_str())
+                            .map(String::from);
+                        row.remaining = mb(&v["RemainingFileSizeMB"]);
+                        updates.push(row)
+                    }
+                }
+            }
+            "transmission" => {
+                let result=self.rpc("torrent-get",json!({"fields":["hashString","name","status","percentDone","eta","leftUntilDone","downloadDir","error","isFinished"]})).await?;
+                for v in result["torrents"].as_array().ok_or(RemoteError)? {
+                    let progress = 100. * num(&v["percentDone"]);
+                    let status = if v["error"] == 3 {
+                        "failed"
+                    } else if v["isFinished"] == true || progress >= 100. {
+                        "importing"
+                    } else {
+                        match v["status"].as_i64() {
+                            Some(0) => "paused",
+                            Some(4) => "downloading",
+                            _ => "queued",
+                        }
+                    };
+                    let mut row = Update::new(string(v, "hashString"), status, progress);
+                    row.eta = seconds(v);
+                    row.remaining = v["leftUntilDone"].as_i64();
+                    row.output = folder(v, "downloadDir");
+                    updates.push(row);
+                }
+            }
+            "deluge" => {
+                let result = self
+                    .rpc(
+                        "core.get_torrents_status",
+                        json!([
+                            {},
+                            [
+                                "name",
+                                "state",
+                                "progress",
+                                "total_size",
+                                "total_done",
+                                "eta",
+                                "save_path",
+                                "is_finished"
+                            ]
+                        ]),
+                    )
+                    .await?;
+                for (id, v) in result.as_object().ok_or(RemoteError)? {
+                    let status = if v["is_finished"] == true {
+                        "importing"
+                    } else {
+                        match string(v, "state") {
+                            "Error" => "failed",
+                            "Paused" => "paused",
+                            "Seeding" => "importing",
+                            "Downloading" => "downloading",
+                            _ => "queued",
+                        }
+                    };
+                    let mut row = Update::new(id, status, num(&v["progress"]));
+                    row.remaining =
+                        Some((num(&v["total_size"]) - num(&v["total_done"])).max(0.) as i64);
+                    row.eta = seconds(v);
+                    row.output = folder(v, "save_path");
+                    updates.push(row)
+                }
+            }
+            "qbittorrent" => {
+                let response = self
+                    .http
+                    .get(format!("{}/api/v2/torrents/info", self.base))
+                    .header("Cookie", &self.cookie)
+                    .send()
+                    .await
+                    .map_err(|_| RemoteError)?;
+                for v in decoded(response).await?.as_array().ok_or(RemoteError)? {
+                    let progress = 100. * num(&v["progress"]);
+                    let status = match string(v, "state") {
+                        "error" | "missingFiles" => "failed",
+                        "moving" | "checkingDL" | "checkingUP" => "queued",
+                        _ if progress >= 100. => "importing",
+                        "pausedDL" | "stoppedDL" => "paused",
+                        "queuedDL" => "queued",
+                        _ => "downloading",
+                    };
+                    let mut row = Update::new(string(v, "hash"), status, progress);
+                    row.remaining = v["amount_left"].as_i64();
+                    row.eta = seconds(v).filter(|s| *s != 8640000);
+                    row.output = v["content_path"].as_str().map(String::from);
+                    updates.push(row)
+                }
+            }
+            _ => return Err(RemoteError),
+        }
+        for u in &mut updates {
+            u.output = u
+                .output
+                .take()
+                .filter(|v| !v.is_empty())
+                .map(|v| mapped(&self.settings, v));
+        }
+        Ok(updates)
+    }
+}
+impl Update {
+    fn new(id: &str, status: &'static str, progress: f64) -> Self {
+        Self {
+            id: id.into(),
+            status,
+            progress: progress.clamp(0., 100.),
+            remaining: None,
+            eta: None,
+            output: None,
+        }
+    }
+}
+fn num(value: &Value) -> f64 {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.parse().ok())
+        .filter(|n| n.is_finite())
+        .unwrap_or_default()
+}
+fn mb(value: &Value) -> Option<i64> {
+    if value.is_null() {
+        None
+    } else {
+        Some((num(value) * 1048576.).max(0.) as i64)
+    }
+}
+fn seconds(v: &Value) -> Option<i32> {
+    v["eta"].as_u64()?.try_into().ok()
+}
+fn eta(raw: &str) -> Option<i32> {
+    let mut parts = raw.split(':');
+    let h = parts.next()?.parse::<i32>().ok()?;
+    let m = parts.next()?.parse::<i32>().ok()?;
+    let s = parts.next()?.parse::<i32>().ok()?;
+    if h < 0 || !(0..60).contains(&m) || !(0..60).contains(&s) || parts.next().is_some() {
+        return None;
+    }
+    h.checked_mul(3600)?.checked_add(m * 60 + s)
+}
+fn folder(v: &Value, key: &str) -> Option<String> {
+    let path = std::path::Path::new(v[key].as_str()?);
+    let name = v["name"].as_str()?;
+    if !path.is_absolute()
+        || name.is_empty()
+        || name.contains(['/', '\\'])
+        || matches!(name, "." | "..")
+    {
+        return None;
+    }
+    Some(path.join(name).to_string_lossy().into())
+}
+fn mapped(settings: &Value, path: String) -> String {
+    let source = string(settings, "remotePath");
+    let target = string(settings, "localPath");
+    if !source.is_empty()
+        && !target.is_empty()
+        && let Ok(suffix) = std::path::Path::new(&path).strip_prefix(source)
+    {
+        return std::path::Path::new(target)
+            .join(suffix)
+            .to_string_lossy()
+            .into();
+    }
+    path
+}

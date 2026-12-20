@@ -1,0 +1,25 @@
+# Moving a library to the Rust alpha
+
+Keep the original service as a rollback option. First run the Rust server on a migrated Hamster 1.46.0 database copy. Mount the corresponding paths read-only. Verify users, roots, requests, item counts, historical downloads and playback. Compare a sample of each client integration. A successful route audit alone cannot establish compatibility.
+
+## What changes
+
+| Area | Rust behavior |
+| --- | --- |
+| HTTP clients | The API prefix remains `/api/v1`. The built-in web client uses same-origin cookies. Send `X-Hamster: 1` on cookie-authenticated changes. Bearer sessions are process-local. Catalog API keys cannot perform administrative actions. |
+| Household access | Select a member under Account. The member signs in once and enrolls a browser. Server restarts revoke sessions. Previously configured IP-based sign-in stays disabled. |
+| Library changes | Administrator writes require `HAMSTER_WRITABLE=true`. Shared requests and personal watchlists are separate. Clearing a request keeps the catalog entry. Removal of metadata and file links requires explicit confirmation. |
+| Search and downloads | Request flags do not trigger immediate downloads. Review the [release preview](crates/search/README.md) before confirming. Bulk automatic upgrades, RSS scheduling and individual song downloads on album creation are unavailable. |
+| Imports | Choose between copying, linking and reviewing scan suggestions. Optional background imports handle eligible single files only. Read the [import and cleanup rules](crates/imports/README.md) first. |
+| Versions | Administrators generate alternate movies and episodes in small batches. Promotion swaps file references. Review interrupted jobs manually. |
+| Queue | Archiving failures is reversible. Deduplication pauses an explicitly selected duplicate. A preview is required for requested-item searches. |
+| Background tasks | The download monitor can be controlled from System. Legacy task rows are shown for inspection. The server does not run the complete original schedule. |
+| Notifications and providers | Explicit tests contact configured services. Automatic HTTP delivery covers grab, completed download and import events. SMTP is unsupported. IMDb export and unofficial JustWatch links may change. Simkl uses manual sync. |
+| Recovery | Archives contain credentials. Restrict access. [Restore a copy](crates/system/README.md) targets a separate empty database only. |
+
+## Switch and roll back
+
+1. Stop other workers before enabling any queue polling or imports. Keep a database snapshot and filesystem backup together.
+2. Start a single writable instance with jobs, automatic imports and notifications off. Verify a small import from a disposable download folder. Review the database record, file and playback.
+3. Enable one integration at a time. Audit all queued transfers before enabling automatic imports. A pre-existing transfer may qualify immediately.
+4. To roll back, stop the Rust instance, reconcile new downloads, file renames and created copies, and restore the paired snapshot to an isolated destination. Verify its contents before starting the original service. Switching to an old snapshot can discard newer changes.

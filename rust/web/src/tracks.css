@@ -1,0 +1,67 @@
+.song-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.song-search > div,
+.song-search form,
+.song-search li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.song-search button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--tray);
+}
+.song-search input {
+  flex: 1 1 155px;
+}
+.song-search ul {
+  padding: 0;
+  list-style: none;
+}
+.song-search li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 12px;
+}
+.song-search li > svg:first-child {
+  margin: 0 4px;
+}
+.song-search li > .song-label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  text-align: left;
+  height: auto;
+  padding: 5px;
+  border: 0;
+  color: var(--dim);
+  flex: 1 1 136px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 400;
+}
+.song-label > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.song-label strong {
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.song-search small {
+  font: 12px var(--mono);
+}
+.song-search .row-buttons {
+  margin-left: auto;
+}
+.song-search [role='alert'] {
+  color: var(--red);
+}

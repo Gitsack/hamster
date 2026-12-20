@@ -1,0 +1,19 @@
+[package]
+name = "hamster-lists"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+hamster-discovery = { path = "../discovery" }
+csv = "1.3"
+
+[dev-dependencies]
+tokio.workspace = true

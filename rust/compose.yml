@@ -1,0 +1,41 @@
+name: hamster-rust
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: hamster
+      POSTGRES_USER: hamster
+      POSTGRES_PASSWORD: ${DB_SECRET:?Set DB_SECRET to a random hex string}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "hamster", "-d", "hamster"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    build: .
+    user: "${APP_UID:-65532}:${APP_GID:-65532}"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3334:3334"
+    environment:
+      PORT: "3334"
+      DATABASE_URL: postgres://hamster:${DB_SECRET}@db:5432/hamster
+      HAMSTER_MEDIA_ROOT: /media
+      HAMSTER_DOWNLOAD_ROOT: /downloads
+      HAMSTER_WRITABLE: "true"
+      HAMSTER_JOBS: "${HAMSTER_JOBS:-false}"
+      HAMSTER_AUTO_IMPORT: "${HAMSTER_AUTO_IMPORT:-false}"
+      HAMSTER_NOTIFICATIONS: "${HAMSTER_NOTIFICATIONS:-false}"
+      SECURE_COOKIES: "${SECURE_COOKIES:-false}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      BACKUP_PATH: /backups
+    volumes:
+      - ./local/media:/media
+      - ./local/downloads:/downloads:ro
+      - ./local/backups:/backups
+volumes:
+  database:

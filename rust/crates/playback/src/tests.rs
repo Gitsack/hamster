@@ -1,0 +1,116 @@
+use super::*;
+use axum::body::to_bytes;
+use sqlx::postgres::PgPoolOptions;
+
+fn user() -> Extension<User> {
+    Extension(User {
+        id: Uuid::nil(),
+        full_name: None,
+        email: "test@example.invalid".into(),
+        is_admin: false,
+    })
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated Hamster test database"]
+async fn every_file_kind_uses_the_library_root() -> Result<(), sqlx::Error> {
+    let dir = tempfile::tempdir().unwrap();
+    let db = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    // One session with only temp tables on the search path.
+    sqlx::query("SET search_path TO pg_temp, pg_catalog")
+        .execute(&db)
+        .await?;
+    for name in [
+        "root_folders",
+        "movies",
+        "movie_files",
+        "tv_shows",
+        "episode_files",
+        "albums",
+        "artists",
+        "track_files",
+        "tracks",
+        "books",
+        "authors",
+        "book_files",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {name} AS SELECT * FROM public.{name} WITH NO DATA"
+        ))
+        .execute(&db)
+        .await?;
+    }
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO root_folders(id,path) VALUES ($1,$2)")
+        .bind(id)
+        .bind(dir.path().to_str().unwrap())
+        .execute(&db)
+        .await?;
+    for table in ["movies", "tv_shows", "artists", "authors"] {
+        sqlx::query(&format!(
+            "INSERT INTO {table}(id,root_folder_id) VALUES ($1,$1)"
+        ))
+        .bind(id)
+        .execute(&db)
+        .await?;
+    }
+    for statement in [
+        "INSERT INTO movie_files(id,movie_id,relative_path) VALUES ($1,$1,'movie.mp4')",
+        "INSERT INTO episode_files(id,tv_show_id,relative_path,media_info) VALUES ($1,$1,'episode.mkv','{\"duration\":12}')",
+        "INSERT INTO books(id,author_id) VALUES ($1,$1)",
+        "INSERT INTO book_files(id,book_id,relative_path) VALUES ($1,$1,'book.epub')",
+        "INSERT INTO albums(id,artist_id,title) VALUES ($1,$1,'Music')",
+        "INSERT INTO tracks(id,album_id,title,duration_ms) VALUES ($1,$1,'Intro',1234)",
+        "INSERT INTO track_files(id,album_id,track_id,relative_path) VALUES ($1,$1,$1,'intro.flac')",
+    ] {
+        sqlx::query(statement).bind(id).execute(&db).await?;
+    }
+    for (kind, path, mime) in [
+        ("movies", "movie.mp4", "video/mp4"),
+        ("episodes", "episode.mkv", "video/x-matroska"),
+        ("books", "book.epub", "application/epub+zip"),
+        ("tracks", "intro.flac", "audio/flac"),
+    ] {
+        std::fs::write(dir.path().join(path), path).unwrap();
+        let reply = download(
+            user(),
+            State(db.clone()),
+            Path((kind.into(), id)),
+            Method::GET,
+            HeaderMap::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.headers()[header::CONTENT_TYPE], mime);
+        assert_eq!(to_bytes(reply.into_body(), 64).await.unwrap(), path);
+    }
+    let Json(video) = info(user(), State(db.clone()), Path(("episode".into(), id)))
+        .await
+        .unwrap();
+    assert_eq!(video["duration"], 12.0);
+    assert_eq!(video["needsTranscode"], true);
+    let Json(track) = music::track(user(), State(db.clone()), Path(id))
+        .await
+        .unwrap();
+    assert_eq!(track["duration"], 1.234);
+    let Json(playlist) = music::playlist(user(), State(db.clone()), Path(id))
+        .await
+        .unwrap();
+    assert_eq!(playlist, vec![track]);
+    std::fs::write(dir.path().join("cover.jpg"), "cover").unwrap();
+    let art = music::artwork(
+        user(),
+        State(db.clone()),
+        Path(id),
+        Method::GET,
+        HeaderMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(art.headers()[header::CONTENT_TYPE], "image/jpeg");
+    db.close().await;
+    Ok(())
+}

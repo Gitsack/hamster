@@ -1,0 +1,711 @@
+import Subtitles from './Subtitles'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  Download,
+  ListMusic,
+  ListPlus,
+  Maximize2,
+  Minimize2,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  SkipBack,
+  SkipForward,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react'
+import type { DetailRow, ItemDetail, Media } from './types'
+import './player.css'
+
+type Track = Media & { title: string; subtitle: string }
+type Queue = { tracks: Track[]; index: number; resume?: Bookmark }
+type Bookmark = { src: string; start: number; transcode: boolean; updated: number }
+const retention = 30 * 24 * 60 * 60 * 1000
+const validPath = (src: string) =>
+  /^\/api\/v1\/playback\/(stream|movie|episode)\/[a-zA-Z0-9_-]+$/.test(src)
+
+// Only local file identifiers and playback metadata are saved. Never persist a
+// credential, query string or arbitrary URL received from another page.
+function historyFor(userId: string) {
+  const key = 'hamster.playback.v1.' + userId
+  let recent: Bookmark[] = []
+  let saved: Queue | undefined
+  const fresh = (updated: number) => Number.isFinite(updated) && Date.now() - updated < retention
+  try {
+    const raw = JSON.parse(localStorage.getItem(key) || 'null')
+    if (Array.isArray(raw?.recent)) {
+      recent = raw.recent
+        .filter(
+          (b: Bookmark) =>
+            b &&
+            typeof b.src === 'string' &&
+            validPath(b.src) &&
+            fresh(b.updated) &&
+            Number.isFinite(b.start) &&
+            b.start > 0 &&
+            typeof b.transcode === 'boolean'
+        )
+        .slice(0, 50)
+    }
+    const queue: Queue | undefined = raw?.queue
+    if (
+      queue &&
+      fresh(raw.updated) &&
+      Array.isArray(queue.tracks) &&
+      queue.tracks.length <= 100 &&
+      Number.isInteger(queue.index) &&
+      queue.tracks[queue.index] &&
+      queue.tracks.every(
+        (t) =>
+          t &&
+          typeof t.src === 'string' &&
+          validPath(t.src) &&
+          ['audio', 'video'].includes(t.kind) &&
+          typeof t.title === 'string' &&
+          typeof t.subtitle === 'string' &&
+          (t.duration === undefined || (Number.isFinite(t.duration) && t.duration >= 0))
+      )
+    )
+      saved = { tracks: queue.tracks, index: queue.index }
+  } catch {
+    /* Storage may be disabled or corrupt. Playback still works. */
+  }
+  function save() {
+    try {
+      if (!saved && !recent.length) localStorage.removeItem(key)
+      else localStorage.setItem(key, JSON.stringify({ updated: Date.now(), recent, queue: saved }))
+    } catch {
+      /* Private browsing and quota limits should not block playback. */
+    }
+  }
+  function remember(queue?: Queue) {
+    saved = undefined
+    if (queue) {
+      // Preserve the current item, then upcoming items, even in a long series.
+      const offset = Math.min(queue.index, Math.max(0, queue.tracks.length - 100))
+      const tracks = queue.tracks.slice(offset, offset + 100).map((t) => ({
+        title: t.title.slice(0, 200),
+        subtitle: t.subtitle.slice(0, 200),
+        src: t.src,
+        kind: t.kind,
+        duration: t.duration,
+      }))
+      if (tracks.every((t) => validPath(t.src))) saved = { tracks, index: queue.index - offset }
+    }
+    save()
+  }
+  return {
+    saved,
+    remember,
+    find: (src: string) => recent.find((b) => b.src === src),
+    clear() {
+      recent = []
+      remember()
+    },
+    mark(src: string, start: number, transcode: boolean, finished = false) {
+      if (!validPath(src) || !Number.isFinite(start) || (!finished && start < 1)) return
+      recent = recent.filter((b) => b.src !== src)
+      if (!finished) recent.unshift({ src, start, transcode, updated: Date.now() })
+      recent = recent.slice(0, 50)
+      if (finished && saved && saved.index === saved.tracks.length - 1) saved = undefined
+      save()
+    },
+  }
+}
+type Journal = ReturnType<typeof historyFor>
+
+const Commands = createContext<{
+  journal: Journal
+  play: (queue: Queue) => void
+  append?: (track: Track) => void
+} | null>(null)
+
+// Keep the active media element mounted while the collection and detail routes change.
+export function Playback({
+  children,
+  userId,
+  checkSession,
+  closeDetails,
+}: {
+  children: ReactNode
+  userId: string
+  checkSession?: () => Promise<void>
+  closeDetails: () => void
+}) {
+  const [journal] = useState(() => historyFor(userId))
+  const [restore, setRestore] = useState(journal.saved)
+  const [queue, setQueue] = useState<Queue>()
+  const [minimized, setMinimized] = useState(false)
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    if (queue) journal.remember(queue)
+  }, [queue, journal])
+  function play(next: Queue) {
+    setRestore(undefined)
+    setMinimized(false)
+    setQueue(next)
+    setRevision((n) => n + 1)
+    closeDetails()
+  }
+  function dismiss() {
+    setRestore(undefined)
+    setQueue(undefined)
+    journal.remember()
+  }
+  function append(track: Track) {
+    setQueue((q) => q && { ...q, tracks: [...q.tracks, track] })
+  }
+  return (
+    <Commands.Provider value={{ play, journal, append: queue ? append : undefined }}>
+      <div inert={!minimized && queue?.tracks[queue.index]?.kind === 'video'}>{children}</div>
+      {restore && (
+        <Restore
+          queue={restore}
+          journal={journal}
+          dismiss={dismiss}
+          resume={(resume) => {
+            setRestore(undefined)
+            setQueue({ ...restore, resume })
+          }}
+        />
+      )}
+      {queue && (
+        <Player
+          key={revision}
+          journal={journal}
+          checkSession={checkSession}
+          queue={queue}
+          minimized={minimized}
+          setMinimized={setMinimized}
+          close={dismiss}
+          select={(index) => setQueue((q) => q && { ...q, index, resume: undefined })}
+        />
+      )}
+    </Commands.Provider>
+  )
+}
+
+function Restore({
+  queue,
+  journal,
+  dismiss,
+  resume,
+}: {
+  queue: Queue
+  journal: Journal
+  dismiss: () => void
+  resume: (mark?: Bookmark) => void
+}) {
+  const current = queue.tracks[queue.index]
+  const mark = journal.find(current.src)
+  return (
+    <aside className="player resume" aria-label="Saved play queue">
+      <strong>{current.title}</strong>
+      <button className="primary" onClick={() => resume(mark)}>
+        <Play />
+        Resume {mark && clock(mark.start)}
+      </button>
+      <button
+        title="Clear this account’s playback history on this device"
+        onClick={() => {
+          journal.clear()
+          dismiss()
+        }}
+      >
+        Clear history
+      </button>
+      <button className="icon" aria-label="Dismiss queue" title="Dismiss queue" onClick={dismiss}>
+        <X />
+      </button>
+    </aside>
+  )
+}
+
+function trackFor(item: ItemDetail, row?: DetailRow): Track | undefined {
+  const source = row ?? item
+  if (!source.media) return
+  const subtitle = row
+    ? [item.title, row.group].filter(Boolean).join(' · ')
+    : item.subtitle || String(item.year ?? '')
+  return { ...source.media, title: source.title, subtitle }
+}
+
+export function MediaActions({
+  item,
+  row,
+  onPlay,
+}: {
+  item: ItemDetail
+  row?: DetailRow
+  onPlay?: () => void
+}) {
+  const commands = useContext(Commands)!
+  const [added, setAdded] = useState(false)
+  const track = trackFor(item, row)
+  const download = (row ?? item).downloadUrl
+  const playAll = !row && !track && item.rows?.some((r) => r.media)
+  if (!track && !download && !playAll) return null
+  const bookmark = track && commands.journal.find(track.src)
+  function play(resume?: Bookmark) {
+    onPlay?.()
+    if (!row && track) return commands.play({ tracks: [track], index: 0, resume })
+    const playable = item.rows?.filter((r) => r.media) ?? []
+    const tracks = playable.map((r) => trackFor(item, r)!)
+    if (tracks.length) commands.play({ tracks, resume, index: row ? playable.indexOf(row) : 0 })
+  }
+  const title = (row ?? item).title
+  const label = playAll ? 'Play all' : 'Play'
+  return (
+    <div className={row ? 'row-buttons' : 'media-buttons'}>
+      {(track || playAll) && (
+        <button
+          className={row ? 'icon' : 'primary'}
+          onClick={() => play()}
+          aria-label={label + ' ' + title}
+          title={label}
+        >
+          <Play />
+          {!row && label}
+        </button>
+      )}
+      {bookmark && (
+        <button
+          className={row ? 'icon' : ''}
+          title={'Resume at ' + clock(bookmark.start)}
+          aria-label={'Resume ' + title + ' at ' + clock(bookmark.start)}
+          onClick={() => play(bookmark)}
+        >
+          <RotateCw />
+          {!row && 'Resume ' + clock(bookmark.start)}
+        </button>
+      )}
+      {track && commands.append && (
+        <button
+          className="icon"
+          aria-label={'Add to queue ' + title}
+          title={added ? 'Added to queue' : 'Add to queue'}
+          onClick={() => {
+            commands.append?.(track)
+            setAdded(true)
+          }}
+        >
+          {added ? <ListMusic /> : <ListPlus />}
+          {added && (
+            <span className="sr" role="status">
+              {title} added to queue
+            </span>
+          )}
+        </button>
+      )}
+      {download && (
+        <a
+          className="download"
+          href={download}
+          download
+          title="Download original"
+          aria-label={'Download ' + title}
+        >
+          <Download />
+          {!row && 'Download'}
+        </a>
+      )}
+    </div>
+  )
+}
+
+function clock(value: number) {
+  const whole = Math.floor(value)
+  const hours = Math.floor(whole / 3600)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return (hours ? hours + ':' : '') + pad(Math.floor(whole / 60) % 60) + ':' + pad(whole % 60)
+}
+
+type Session = {
+  journal: Journal
+  checkSession?: () => Promise<void>
+  queue: Queue
+  close: () => void
+  select: (index: number) => void
+}
+function Player(props: Session & { minimized: boolean; setMinimized: (value: boolean) => void }) {
+  const { queue, select, close, minimized, setMinimized } = props
+  const container = useRef<HTMLElement>(null)
+  const [volume, setVolume] = useState(1)
+  const [muted, setMuted] = useState(false)
+  const track = queue.tracks[queue.index]
+  const video = track.kind === 'video'
+  useEffect(() => {
+    if (!video || minimized) return
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMinimized(true)
+    }
+    const frame = requestAnimationFrame(() => container.current?.focus())
+    window.addEventListener('keydown', handleKey)
+    return () => {
+      window.removeEventListener('keydown', handleKey)
+      cancelAnimationFrame(frame)
+    }
+  }, [video, minimized, setMinimized])
+  return (
+    <aside
+      ref={container}
+      tabIndex={-1}
+      aria-label="Media player"
+      className={'player ' + (video && !minimized ? 'expanded' : '')}
+    >
+      <Transport key={queue.index} track={track} muted={muted} volume={volume} {...props}>
+        <div className="player-options">
+          {queue.tracks.length > 1 && (
+            <label className="queue-select" title="Play queue">
+              <ListMusic />
+              {queue.index + 1}/{queue.tracks.length}
+              <select
+                aria-label="Play queue"
+                value={queue.index}
+                onChange={(event) => select(Number(event.target.value))}
+              >
+                {queue.tracks.map((t, i) => (
+                  <option key={i} value={i}>
+                    {i + 1}. {t.title} · {t.subtitle}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            className="icon"
+            aria-label={muted || !volume ? 'Unmute' : 'Mute'}
+            title={muted || !volume ? 'Unmute' : 'Mute'}
+            onClick={() => {
+              if (!volume) setVolume(1)
+              setMuted(!(muted || !volume))
+            }}
+          >
+            {muted || !volume ? <VolumeX /> : <Volume2 />}
+          </button>
+          <input
+            type="range"
+            className="volume"
+            aria-label="Volume"
+            min="0"
+            max="1"
+            step="0.05"
+            value={muted ? 0 : volume}
+            onChange={(event) => {
+              setVolume(Number(event.target.value))
+              setMuted(false)
+            }}
+          />
+          {video && (
+            <button
+              className="icon"
+              aria-label={minimized ? 'Expand video' : 'Minimize video'}
+              title={minimized ? 'Expand video' : 'Minimize video'}
+              onClick={() => setMinimized(!minimized)}
+            >
+              {minimized ? <Maximize2 /> : <Minimize2 />}
+            </button>
+          )}
+          <button className="icon" aria-label="Close player" title="Close player" onClick={close}>
+            <X />
+          </button>
+        </div>
+      </Transport>
+    </aside>
+  )
+}
+
+type Source = { transcode: boolean; start: number; hls?: boolean }
+function Transport({
+  queue,
+  journal,
+  checkSession,
+  track,
+  select,
+  children,
+  muted,
+  volume,
+}: Session & { track: Track; children: ReactNode; muted: boolean; volume: number }) {
+  const [source, setSource] = useState<Source>(queue.resume ?? { transcode: false, start: 0 })
+  const [playing, setPlaying] = useState(false)
+  const [position, setPosition] = useState(source.start)
+  const lastSaved = useRef(0)
+  const [total, setTotal] = useState(track.duration || 0)
+  const [drag, setDrag] = useState<number>()
+  const [error, setError] = useState('')
+  const [waiting, setWaiting] = useState(true)
+  const media = useRef<HTMLMediaElement | null>(null)
+  const video = track.kind === 'video'
+  const Element = video ? 'video' : 'audio'
+  const offset = source.transcode && !source.hls ? source.start : 0
+  const next = queue.index + 1 < queue.tracks.length
+
+  useEffect(() => {
+    if (media.current) media.current.volume = volume
+  }, [volume])
+
+  // An unsupported container may never send loadedmetadata. Ask the server for
+  // its duration only when the user actually chooses transcoding.
+  useEffect(() => {
+    if (!video || !source.transcode || source.hls) return
+    const controller = new AbortController()
+    fetch(track.src + '/info', { signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((info) => {
+        if (!controller.signal.aborted && Number.isFinite(info?.duration) && info.duration > 0)
+          setTotal(info.duration)
+      })
+      .catch(() => {
+        /* Keep the catalog duration or relative seek controls. */
+      })
+    return () => controller.abort()
+  }, [video, source.transcode, source.hls, track.src])
+
+  useEffect(() => {
+    function flush() {
+      const node = media.current
+      if (node && !node.ended && node.currentTime > 0)
+        journal.mark(track.src, offset + node.currentTime, source.transcode)
+    }
+    window.addEventListener('pagehide', flush)
+    return () => window.removeEventListener('pagehide', flush)
+  }, [source, offset, journal, track.src])
+
+  function start(node: HTMLMediaElement) {
+    setError('')
+    node.play().catch((err) => {
+      if (node !== media.current || err.name === 'AbortError') return
+      setWaiting(false)
+      if (err.name === 'NotAllowedError') setError('Press play to start.')
+      else setError('Playback failed. Check the file or try another playback mode.')
+    })
+  }
+  useEffect(() => {
+    // A new server-side seek must stop the previous FFmpeg stream, including
+    // when the user closes the player during buffering.
+    const node = media.current!
+    const url = new URL(track.src, location.origin)
+    if (source.transcode) {
+      url.searchParams.set('transcode', '1')
+      url.searchParams.set('start', String(source.start))
+    }
+    setPosition(source.start)
+    setWaiting(true)
+    let closed = false
+    let session = ''
+    function release() {
+      if (!session) return
+      void fetch('/api/v1/playback/hls/' + session, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: { 'X-Hamster': '1' },
+        keepalive: true,
+        redirect: 'error',
+      }).catch(() => {})
+      session = ''
+    }
+    if (source.hls) {
+      const [, kind, id] =
+        track.src.match(/^\/api\/v1\/playback\/(movie|episode)\/([a-zA-Z0-9_-]+)$/) ?? []
+      void fetch('/api/v1/playback/hls', {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'error',
+        headers: { 'Content-Type': 'application/json', 'X-Hamster': '1' },
+        body: JSON.stringify({ kind, id }),
+      })
+        .then(async (r) => {
+          if (!r.ok) throw Error()
+          const data = await r.json()
+          if (!/^[a-f0-9-]{36}$/.test(data.sessionId)) throw Error()
+          session = data.sessionId
+          if (closed) {
+            release()
+            return
+          }
+          setTotal(data.duration)
+          node.src = '/api/v1/playback/hls/' + session + '/master.m3u8'
+          start(node)
+        })
+        .catch(() => {
+          if (!closed) setSource({ transcode: true, start: source.start })
+        })
+    } else {
+      node.src = url.href
+      start(node)
+    }
+    return () => {
+      closed = true
+      release()
+      if (!node.ended && node.currentTime > 0)
+        journal.mark(track.src, offset + node.currentTime, source.transcode)
+      node.pause()
+      node.removeAttribute('src')
+      node.load()
+    }
+  }, [source, track.src, journal, offset])
+
+  function seek(value: number) {
+    const target = Math.max(0, Math.min(value, total ? Math.max(0, total - 0.1) : value))
+    setDrag(undefined)
+    if (source.transcode && !source.hls) setSource({ transcode: true, start: target })
+    else if (media.current && media.current.readyState >= 1) media.current.currentTime = target
+  }
+  function toggle() {
+    const node = media.current!
+    if (!node.paused) node.pause()
+    else if (node.ended || node.error) setSource({ ...source, start: node.ended ? 0 : position })
+    else start(node)
+  }
+  return (
+    <>
+      <Element
+        ref={(node) => {
+          media.current = node
+        }}
+        playsInline
+        muted={muted}
+        aria-label={track.title}
+        onLoadedMetadata={(event) => {
+          const node = event.currentTarget
+          if (!source.transcode || source.hls) {
+            if (Number.isFinite(node.duration) && node.duration > 0) setTotal(node.duration)
+            if (source.start > 0) node.currentTime = source.start
+          }
+        }}
+        onTimeUpdate={(event) => {
+          const node = event.currentTarget
+          const elapsed = offset + node.currentTime
+          setPosition(elapsed)
+          if (!node.ended && node.currentTime > 0 && Date.now() - lastSaved.current > 5000) {
+            lastSaved.current = Date.now()
+            journal.mark(track.src, elapsed, source.transcode)
+          }
+        }}
+        onPlaying={() => {
+          setPlaying(true)
+          setWaiting(false)
+          setError('')
+        }}
+        onWaiting={() => setWaiting(true)}
+        onPause={(event) => {
+          const node = event.currentTarget
+          if (!node.ended && node.currentTime > 0)
+            journal.mark(track.src, offset + node.currentTime, source.transcode)
+          setPlaying(false)
+          setWaiting(false)
+        }}
+        onEnded={() => {
+          journal.mark(track.src, 0, false, true)
+          if (next) select(queue.index + 1)
+        }}
+        onError={() => {
+          if (source.hls) {
+            setSource({ transcode: true, start: position })
+            return
+          }
+          void checkSession?.().catch(() => {})
+          setPlaying(false)
+          setWaiting(false)
+          setError(
+            source.transcode
+              ? 'Transcoding failed. Check FFmpeg and file access.'
+              : 'Direct playback failed. Check file access or try transcoding.'
+          )
+        }}
+      />
+      {error && <p role="alert">{error}</p>}
+      <div className="deck">
+        <div className="now-playing">
+          <strong title={track.title}>{track.title}</strong>
+          <span>{waiting ? 'Buffering…' : track.subtitle}</span>
+        </div>
+        <div className="transport">
+          {queue.tracks.length > 1 && (
+            <button
+              disabled={queue.index === 0}
+              className="icon"
+              aria-label="Previous"
+              onClick={() => select(queue.index - 1)}
+            >
+              <SkipBack />
+            </button>
+          )}
+          <button
+            className="icon"
+            aria-label="Back 10 seconds"
+            title="Back 10 seconds"
+            onClick={() => seek(position - 10)}
+          >
+            <RotateCcw />
+          </button>
+          <button className="primary" aria-label={playing ? 'Pause' : 'Play'} onClick={toggle}>
+            {playing ? <Pause /> : <Play />}
+          </button>
+          <button
+            className="icon"
+            aria-label="Forward 10 seconds"
+            title="Forward 10 seconds"
+            onClick={() => seek(position + 10)}
+          >
+            <RotateCw />
+          </button>
+          {queue.tracks.length > 1 && (
+            <button
+              disabled={!next}
+              className="icon"
+              aria-label="Next"
+              onClick={() => select(queue.index + 1)}
+            >
+              <SkipForward />
+            </button>
+          )}
+        </div>
+        <div className="seek">
+          <span>{clock(drag ?? position)}</span>
+          <input
+            type="range"
+            min="0"
+            max={total || 1}
+            step="0.1"
+            value={Math.min(total, drag ?? position)}
+            aria-label="Playback position"
+            aria-valuetext={clock(drag ?? position)}
+            disabled={!total}
+            onChange={(e) => setDrag(Number(e.target.value))}
+            onPointerUp={(e) => seek(Number(e.currentTarget.value))}
+            onPointerCancel={() => setDrag(undefined)}
+            onKeyUp={(e) => {
+              if (drag !== undefined) seek(Number(e.currentTarget.value))
+            }}
+            onBlur={() => {
+              if (drag !== undefined) seek(drag)
+            }}
+          />
+          <span>{total ? clock(total) : '—'}</span>
+        </div>
+        <div className="play-mode playback-modes">
+          {video && <Subtitles src={track.src} offset={offset} video={media} />}
+          <button
+            title={source.transcode ? 'Switch to direct playback' : 'Transcode on the server'}
+            onClick={() =>
+              setSource({
+                transcode: !source.transcode,
+                start: position,
+                hls:
+                  !source.transcode &&
+                  video &&
+                  !!media.current?.canPlayType('application/vnd.apple.mpegurl'),
+              })
+            }
+          >
+            {source.transcode ? 'Play direct' : 'Transcode'}
+          </button>
+        </div>
+        {children}
+      </div>
+    </>
+  )
+}

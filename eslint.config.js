@@ -4,6 +4,7 @@ export default [
     ignores: [
       '.claude/**',
       'build/**',
+      'rust/**',
       'tmp/**',
       '.adonisjs/**',
       'database/schema.ts',

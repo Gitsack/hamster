@@ -7,6 +7,6 @@
     "jsx": "react-jsx"
   },
   "include": ["**/*.ts", ".adonisjs/**/*.ts"],
-  "exclude": ["./inertia/**/*", "node_modules", "build"],
+  "exclude": ["./rust/**/*", "./inertia/**/*", "node_modules", "build"],
   "references": [{ "path": "./tsconfig.inertia.json" }]
 }

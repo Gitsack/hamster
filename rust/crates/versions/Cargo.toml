@@ -1,0 +1,19 @@
+[package]
+name = "hamster-versions"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+axum.workspace = true
+hamster-playback = {path="../playback"}
+hamster-transcode = {path="../transcode"}
+rustix = {version="1",features=["fs"]}
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

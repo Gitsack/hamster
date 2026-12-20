@@ -1,0 +1,179 @@
+.settings-view {
+  width: min(100%, 860px);
+  margin-inline: auto;
+}
+.settings-title,
+.setting-actions,
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.settings-title {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.settings-title h2 {
+  font-size: 17px;
+}
+.settings-view nav {
+  display: flex;
+  gap: 4px;
+  overflow: auto;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 28px;
+}
+.settings-view nav button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--dim);
+  height: 44px;
+}
+.settings-view nav [aria-current] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.setting-row {
+  background: none;
+  width: 100%;
+  height: auto;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 15px 4px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+  font-size: 14px;
+}
+.setting-row span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.setting-row span + span,
+.settings-title span,
+.setting-edit small,
+.setting-row small {
+  color: var(--dim);
+  font-size: 13px;
+}
+.setting-row small {
+  display: block;
+  margin-top: 3px;
+}
+.settings-view [role='status'] {
+  color: var(--green);
+  margin-bottom: 12px;
+}
+.setting-edit {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+}
+.setting-edit .settings-title {
+  margin: 0;
+}
+.setting-edit label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.setting-edit input:not([type='checkbox']),
+.setting-edit select {
+  height: 40px;
+  width: 100%;
+}
+.setting-edit label:has(input[type='checkbox']) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.setting-edit input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.setting-edit fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.setting-edit legend {
+  font-size: 13px;
+  font-weight: 600;
+}
+.setting-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.setting-edit [role='alert'],
+.setting-remove {
+  color: var(--red);
+}
+.setting-actions button:first-child.setting-remove {
+  margin-right: auto;
+}
+.folder-picker,
+.folder-picker > section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+.folder-picker > div,
+.folder-picker > section > div:first-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.folder-picker > section {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.folder-picker code {
+  color: var(--dim);
+  font: 12px var(--mono);
+  overflow-wrap: anywhere;
+}
+.folder-picker .folder-list {
+  max-height: 176px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.folder-picker .folder-list button {
+  width: 100%;
+  border: 0;
+  justify-content: flex-start;
+  background: none;
+  height: auto;
+  min-height: 34px;
+  padding: 6px 8px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.folder-picker .folder-list button:hover {
+  background: var(--tray);
+}
+.folder-picker .folder-list svg:first-child {
+  color: var(--accent);
+}
+.folder-picker .folder-list svg:last-child {
+  margin-left: auto;
+  color: var(--dim);
+}

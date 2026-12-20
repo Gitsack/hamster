@@ -1,0 +1,10 @@
+*
+!crates/
+!Cargo.toml
+!Cargo.lock
+!web/
+web/node_modules/
+web/dist/
+web/.env*
+!docker-entrypoint.sh
+!install-postgres-client.sh

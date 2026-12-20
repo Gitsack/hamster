@@ -48,9 +48,38 @@ jobs:
       - name: Frontend tests
         run: npm run test:frontend
 
+  target:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      runtime: ${{ steps.select.outputs.runtime }}
+      version: ${{ steps.select.outputs.version }}
+      latest: ${{ steps.select.outputs.latest }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: select
+        env:
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
+        shell: bash
+        run: |
+          git ls-remote --tags --refs origin > "$RUNNER_TEMP/release-tags"
+          bash .github/scripts/release-target.sh "$RELEASE_TAG" < "$RUNNER_TEMP/release-tags" >> "$GITHUB_OUTPUT"
+
+  rust-release:
+    needs: [target, quality-checks]
+    if: needs.target.outputs.runtime == 'rust'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/rust-preview.yml
+    with:
+      version: ${{ needs.target.outputs.version }}
+      publish_latest: ${{ needs.target.outputs.latest == 'true' }}
+
   build-and-push:
-    needs: [release-please, quality-checks]
-    if: ${{ needs.release-please.outputs.release_created }}
+    needs: [release-please, quality-checks, target]
+    if: needs.target.outputs.runtime == 'legacy'
     runs-on: ubuntu-latest
     env:
       REGISTRY: ghcr.io
@@ -76,11 +105,12 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}},value=${{ needs.release-please.outputs.tag_name }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.release-please.outputs.tag_name }}
             type=semver,pattern={{major}},value=${{ needs.release-please.outputs.tag_name }}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ needs.target.outputs.latest }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6

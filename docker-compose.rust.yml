@@ -1,0 +1,13 @@
+# Merge with the repository's docker-compose.yml for a single-writer cutover.
+services:
+  hamster:
+    build: !reset null
+    image: ${HAMSTER_RUST_IMAGE:-ghcr.io/gitsack/hamster:rust-alpha}
+    environment:
+      HAMSTER_WRITABLE: "true"
+      HAMSTER_MIGRATE: "${HAMSTER_MIGRATE:-true}"
+      HAMSTER_JOBS: "${HAMSTER_JOBS:-true}"
+      HAMSTER_AUTO_IMPORT: "${HAMSTER_AUTO_IMPORT:-false}"
+      HAMSTER_NOTIFICATIONS: "${HAMSTER_NOTIFICATIONS:-false}"
+      SECURE_COOKIES: "${SECURE_COOKIES:-false}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"

@@ -1,0 +1,258 @@
+use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, unlinkat};
+use std::{
+    fs::File,
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
+    path::{Component, Path},
+};
+use uuid::Uuid;
+
+pub(super) const FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK);
+
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidInput.into()
+}
+
+// Pin every component, including the configured roots. Never reopen a validated path.
+pub(super) fn directory(path: &Path) -> io::Result<File> {
+    let relative = path.strip_prefix("/").map_err(|_| invalid())?;
+    if relative.as_os_str().is_empty() {
+        return Err(invalid());
+    }
+    let mut current = File::open("/")?;
+    for part in relative.components() {
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
+        current = openat(&current, name, FLAGS | OFlags::DIRECTORY, Mode::empty())?.into();
+    }
+    Ok(current)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stamp {
+    pub bytes: i64,
+    src: (u64, u64, i64, i64),
+    dest: (u64, u64),
+}
+
+pub(super) fn inspect(source: &File, dir: &File) -> io::Result<Stamp> {
+    let s = source.metadata()?;
+    let d = dir.metadata()?;
+    if !s.is_file() || s.len() == 0 {
+        return Err(invalid());
+    }
+    Ok(Stamp {
+        bytes: s.len().try_into().map_err(|_| invalid())?,
+        src: (s.dev(), s.ino(), s.ctime(), s.ctime_nsec()),
+        dest: (d.dev(), d.ino()),
+    })
+}
+
+pub struct Pair {
+    source: File,
+    dir: File,
+    pub name: String,
+    pub stamp: Stamp,
+}
+
+pub fn open(downloads: &Path, media: &Path, path: &Path, dest: &Path) -> io::Result<Pair> {
+    if downloads.starts_with(media)
+        || media.starts_with(downloads)
+        || !path.starts_with(downloads)
+        || !dest.starts_with(media)
+    {
+        return Err(invalid());
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(invalid)?;
+    if name.starts_with('.') || name.chars().any(|c| c.is_control() || c == '\\') {
+        return Err(invalid());
+    }
+    let parent = directory(path.parent().ok_or_else(invalid)?)?;
+    let source: File = openat(&parent, name, FLAGS, Mode::empty())?.into();
+    let dir = directory(dest)?;
+    match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => (),
+        Err(e) => return Err(e.into()),
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+    }
+    let stamp = inspect(&source, &dir)?;
+    Ok(Pair {
+        source,
+        dir,
+        name: name.into(),
+        stamp,
+    })
+}
+
+// Inspect a registered root without opening any writable descriptors.
+pub fn existing(media: &Path, root: &Path, relative: &Path) -> io::Result<Stamp> {
+    if !root.starts_with(media)
+        || !root.is_absolute()
+        || relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+        || relative.to_str().is_none_or(|s| {
+            s.split('/').any(|p| {
+                p.is_empty() || p.starts_with('.') || p.chars().any(|c| c.is_control() || c == '\\')
+            })
+        })
+    {
+        return Err(invalid());
+    }
+    let dir = directory(root)?;
+    let parent = directory(&root.join(relative.parent().ok_or_else(invalid)?))?;
+    let file: File = openat(
+        &parent,
+        relative.file_name().ok_or_else(invalid)?,
+        FLAGS,
+        Mode::empty(),
+    )?
+    .into();
+    inspect(&file, &dir)
+}
+
+pub struct Staged {
+    dir: File,
+    out: File,
+    tmp: String,
+    pub name: String,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if self.owns_temporary_name().is_ok() {
+            let _ = unlinkat(&self.dir, self.tmp.as_str(), AtFlags::empty());
+        }
+    }
+}
+
+impl Staged {
+    fn owns_temporary_name(&self) -> io::Result<()> {
+        let file: File = openat(&self.dir, self.tmp.as_str(), FLAGS, Mode::empty())?.into();
+        let actual = file.metadata()?;
+        let expected = self.out.metadata()?;
+        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    // Atomic no-clobber publish. Unlink only the temporary name, never the download.
+    pub fn publish(&self, root: &Path, bytes: i64) -> io::Result<()> {
+        // A mount or directory may have been replaced during a long copy.
+        let current = directory(root)?.metadata()?;
+        let original = self.dir.metadata()?;
+        if (current.dev(), current.ino()) != (original.dev(), original.ino())
+            || self.out.metadata()?.len() != bytes as u64
+        {
+            return Err(invalid());
+        }
+        self.owns_temporary_name()?;
+        linkat(
+            &self.dir,
+            self.tmp.as_str(),
+            &self.dir,
+            self.name.as_str(),
+            AtFlags::empty(),
+        )?;
+        self.dir.sync_all()
+    }
+}
+
+impl Pair {
+    pub(super) fn settled(&self) -> bool {
+        self.source.metadata().is_ok_and(|s| {
+            s.nlink() == 1
+                && s.modified()
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() >= 60)
+        })
+    }
+    pub fn stage(self) -> io::Result<Staged> {
+        let tmp = format!(".hamster-{}.part", Uuid::new_v4());
+        let out: File = openat(
+            &self.dir,
+            tmp.as_str(),
+            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::RUSR | Mode::WUSR | Mode::RGRP,
+        )?
+        .into();
+        let mut staged = Staged {
+            out,
+            dir: self.dir,
+            tmp,
+            name: self.name,
+        };
+        let size = self.stamp.bytes as u64;
+        if io::copy(&mut (&self.source).take(size), &mut staged.out)? != size
+            || inspect(&self.source, &staged.dir)? != self.stamp
+        {
+            return Err(invalid());
+        }
+        staged.out.sync_all()?;
+        Ok(staged)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+    #[test]
+    fn refuses_escapes_and_preserves_a_racing_destination() {
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        let src = base.join("incoming");
+        let dst = base.join("library");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let path = src.join("movie.mp4");
+        fs::write(&path, "source").unwrap();
+        symlink(&path, src.join("link.mp4")).unwrap();
+        symlink(&src, dst.join("linked")).unwrap();
+        for other in [
+            src.join("link.mp4"),
+            src.join("../incoming/movie.mp4"),
+            base.join("other"),
+        ] {
+            assert!(open(&src, &dst, &other, &dst).is_err());
+        }
+        assert!(open(&src, &dst, &path, &dst.join("linked")).is_err());
+        assert!(existing(&dst, &dst, Path::new("linked/movie.mp4")).is_err());
+        assert!(existing(&dst, &dst, Path::new("../incoming/movie.mp4")).is_err());
+        assert!(existing(&dst, &src, Path::new("movie.mp4")).is_err());
+        assert!(existing(&src, &src, Path::new("link.mp4")).is_err());
+        let staged = open(&src, &dst, &path, &dst).unwrap().stage().unwrap();
+        let temporary = dst.join(&staged.tmp);
+        fs::remove_file(&temporary).unwrap();
+        symlink(&path, &temporary).unwrap();
+        assert!(staged.publish(&dst, 6).is_err());
+        drop(staged);
+        assert!(temporary.is_symlink());
+        fs::remove_file(temporary).unwrap();
+        let staged = open(&src, &dst, &path, &dst).unwrap().stage().unwrap();
+        assert!(staged.publish(&src, 6).is_err());
+        let dest = dst.join("movie.mp4");
+        fs::write(&dest, "existing").unwrap();
+        assert_eq!(
+            staged.publish(&dst, 6).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        drop(staged);
+        assert_eq!(fs::read_to_string(dest).unwrap(), "existing");
+        assert_eq!(fs::read_to_string(path).unwrap(), "source");
+        assert_eq!(fs::read_dir(dst).unwrap().count(), 2);
+        fs::remove_dir_all(base).unwrap();
+    }
+}

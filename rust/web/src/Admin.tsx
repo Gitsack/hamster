@@ -1,0 +1,764 @@
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { ChevronRight, Plus, Trash2, X, FolderOpen, Folder, ArrowUp } from 'lucide-react'
+import type { Api } from './api'
+import './admin.css'
+
+const tabs = {
+  rootfolders: 'Folders',
+  qualityprofiles: 'Quality profiles',
+  indexers: 'Indexers',
+  downloadclients: 'Download clients',
+  users: 'Users',
+  settings: 'Libraries',
+}
+type Page = keyof typeof tabs
+type Props = { request: Api; writable: boolean }
+const media = { movies: 'Movies', tv: 'TV shows', music: 'Music', books: 'Books' }
+type Kind = keyof typeof media
+type Item = { id: number; name: string; allowed: boolean }
+type Data = {
+  id?: string
+  name?: string
+  path?: string
+  mediaType?: Kind | null
+  enabledMediaTypes?: Kind[]
+  items?: Item[]
+  cutoff?: number
+  upgradeAllowed?: boolean
+  priority?: number
+  enabled?: boolean
+  type?: string
+  url?: string
+  host?: string
+  port?: number
+  useSsl?: boolean
+  username?: string
+  category?: string
+  email?: string
+  fullName?: string
+  isAdmin?: boolean
+}
+const labels: Partial<Record<Page, string>> = {
+  rootfolders: 'folder',
+  qualityprofiles: 'profile',
+  indexers: 'indexer',
+  downloadclients: 'client',
+  users: 'user',
+}
+const clients = {
+  sabnzbd: 'SABnzbd',
+  nzbget: 'NZBGet',
+  qbittorrent: 'qBittorrent',
+  transmission: 'Transmission',
+  deluge: 'Deluge',
+  rtorrent: 'rTorrent',
+}
+const presets: Record<Kind, string[]> = {
+  movies: [
+    'Bluray 2160p',
+    'Bluray 1080p',
+    'Bluray 720p',
+    'Web 2160p',
+    'Web 1080p',
+    'Web 720p',
+    'HDTV 1080p',
+    'HDTV 720p',
+    'DVD',
+  ],
+  tv: [
+    'Bluray 2160p',
+    'Bluray 1080p',
+    'Bluray 720p',
+    'Web 2160p',
+    'Web 1080p',
+    'Web 720p',
+    'HDTV 1080p',
+    'HDTV 720p',
+    'DVD',
+  ],
+  music: [
+    'FLAC',
+    'ALAC',
+    'WAV',
+    'MP3 320',
+    'MP3 V0',
+    'MP3 256',
+    'MP3 192',
+    'AAC 256',
+    'OGG Vorbis',
+  ],
+  books: ['EPUB', 'PDF', 'MOBI', 'AZW3', 'CBZ', 'CBR'],
+}
+function summary(row: Data) {
+  return (
+    row.email ||
+    row.path ||
+    row.url ||
+    (row.host
+      ? row.host + ':' + row.port
+      : row.items
+        ? row.items
+            .filter((i) => i.allowed)
+            .map((i) => i.name)
+            .join(' · ') || 'No formats selected'
+        : row.type)
+  )
+}
+export default function Admin({ request, writable }: Props) {
+  const [page, setPage] = useState<Page>('rootfolders')
+  return (
+    <section className="settings-view">
+      <div className="settings-title">
+        <h1>Settings</h1>
+        {!writable && <span>Read only</span>}
+      </div>
+      <nav aria-label="Settings">
+        {(Object.keys(tabs) as Page[]).map((t) => (
+          <button key={t} aria-current={page === t ? 'page' : undefined} onClick={() => setPage(t)}>
+            {tabs[t]}
+          </button>
+        ))}
+      </nav>
+      <Panel key={page} page={page} request={request} writable={writable} />
+    </section>
+  )
+}
+
+function Panel({ page, request, writable }: Props & { page: Page }) {
+  const [editing, setEditing] = useState<Data | null>(null)
+  const [notice, setNotice] = useState('')
+  const query = useQuery({
+    queryKey: ['admin', page],
+    queryFn: async ({ signal }) =>
+      page === 'settings'
+        ? [await request<Data>(page, undefined, signal)]
+        : request<Data[]>(page, undefined, signal),
+    staleTime: 0,
+  })
+  const rows = query.data ?? []
+  const editable = writable
+  function edit(row: Data) {
+    setNotice('')
+    setEditing(row)
+  }
+  return (
+    <>
+      <div className="settings-title">
+        <h2>{tabs[page]}</h2>
+        {editable && labels[page] && (
+          <button className="primary" onClick={() => edit({})}>
+            <Plus />
+            Add {labels[page]}
+          </button>
+        )}
+      </div>
+      {notice && <p role="status">{notice}</p>}
+      {query.isPending ? (
+        <p>Loading…</p>
+      ) : query.isError ? (
+        <p role="alert">
+          {query.error.message} <button onClick={() => query.refetch()}>Retry</button>
+        </p>
+      ) : !rows.length ? (
+        <p>No {tabs[page].toLowerCase()} configured.</p>
+      ) : (
+        rows.map((row) => {
+          const title = row.fullName || row.name || row.email || 'Enabled libraries'
+          const note = row.enabledMediaTypes?.map((k) => media[k]).join(' · ') || summary(row)
+          const badge =
+            page === 'users'
+              ? row.isAdmin
+                ? 'Administrator'
+                : 'Member'
+              : row.mediaType
+                ? media[row.mediaType]
+                : row.enabled == null
+                  ? ''
+                  : row.enabled
+                    ? 'Enabled'
+                    : 'Disabled'
+          const line = (
+            <>
+              <span>
+                <strong>{title}</strong>
+                {title !== note && <small>{note}</small>}
+              </span>
+              <span>{badge}</span>
+              {editable && <ChevronRight />}
+            </>
+          )
+          return editable ? (
+            <button key={row.id ?? page} className="setting-row" onClick={() => edit(row)}>
+              {line}
+            </button>
+          ) : (
+            <div key={row.id ?? page} className="setting-row">
+              {line}
+            </div>
+          )
+        })
+      )}
+      {editing && (
+        <Editor
+          row={editing}
+          request={request}
+          page={page}
+          close={() => setEditing(null)}
+          saved={(msg) => {
+            setEditing(null)
+            setNotice(msg)
+            void query.refetch()
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+function Editor({
+  row,
+  page,
+  request,
+  close,
+  saved,
+}: {
+  row: Data
+  page: Page
+  request: Api
+  close: () => void
+  saved: (msg: string) => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const [kind, setKind] = useState<Kind | ''>(row.id ? (row.mediaType ?? '') : 'movies')
+  const [type, setType] = useState(row.type ?? 'sabnzbd')
+  const [items, setItems] = useState<Item[]>(
+    row.items ?? presets.movies.map((name, i) => ({ id: i + 1, name, allowed: true }))
+  )
+  const isClient = page === 'downloadclients'
+  const indexer = page === 'indexers'
+  const profile = page === 'qualityprofiles'
+  const general = page === 'settings'
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const form = new FormData(e.currentTarget)
+    const body: Record<string, unknown> = Object.fromEntries(form)
+    if (page === 'users') {
+      body.isAdmin = form.has('isAdmin')
+      if (!body.password) delete body.password
+    }
+    if (general) body.enabledMediaTypes = form.getAll('enabledMediaTypes')
+    if (profile || page === 'rootfolders') body.mediaType = kind || null
+    if (profile) {
+      body.items = items
+      body.upgradeAllowed = form.has('upgradeAllowed')
+    }
+    if (indexer || isClient) body.enabled = form.has('enabled')
+    if (isClient) {
+      body.type = type
+      body.useSsl = form.has('useSsl')
+    }
+    for (const key of ['cutoff', 'priority', 'port'])
+      if (form.has(key)) body[key] = Number(form.get(key))
+    setError('')
+    setBusy(true)
+    try {
+      await request(
+        page + (row.id ? '/' + row.id : ''),
+        confirm
+          ? page === 'users'
+            ? { confirmEmail: form.get('confirmEmail') }
+            : undefined
+          : body,
+        undefined,
+        confirm ? 'DELETE' : row.id || general ? 'PUT' : 'POST'
+      )
+      saved(confirm ? 'Removed.' : 'Changes saved.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save changes.')
+      setBusy(false)
+    }
+  }
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="setting-title"
+      onCancel={(e) => {
+        e.stopPropagation()
+        e.preventDefault()
+        if (!busy) close()
+      }}
+    >
+      <form className="setting-edit" onSubmit={submit}>
+        <div className="settings-title">
+          <h2 id="setting-title">
+            {confirm
+              ? 'Remove ' + labels[page]
+              : general
+                ? 'Enabled libraries'
+                : (row.id ? 'Edit ' : 'Add ') + labels[page]}
+          </h2>
+          <button
+            className="icon"
+            aria-label="Close settings editor"
+            type="button"
+            disabled={busy}
+            onClick={close}
+          >
+            <X />
+          </button>
+        </div>
+        {confirm && page === 'users' ? (
+          <>
+            <p>
+              This permanently removes the account, its API keys, preferences and recommendation
+              history. Shared media stays in the library.
+            </p>
+            <label>
+              <span>
+                Type <strong>{row.email}</strong> to confirm
+              </span>
+              <input name="confirmEmail" required autoComplete="off" spellCheck={false} />
+            </label>
+          </>
+        ) : confirm ? (
+          <p>
+            Remove <strong>{row.name}</strong> from Hamster? Files on disk will be kept.
+          </p>
+        ) : (
+          <>
+            {page === 'users' ? (
+              <>
+                <label>
+                  Full name
+                  <input
+                    name="fullName"
+                    autoComplete="off"
+                    maxLength={255}
+                    defaultValue={row.fullName ?? ''}
+                  />
+                </label>
+                <label>
+                  Email
+                  <input
+                    name="email"
+                    autoComplete="off"
+                    type="email"
+                    required
+                    maxLength={254}
+                    defaultValue={row.email}
+                  />
+                </label>
+                <label>
+                  {row.id ? 'New password' : 'Password'}
+                  <input
+                    name="password"
+                    autoComplete="new-password"
+                    type="password"
+                    minLength={12}
+                    maxLength={1024}
+                    required={!row.id}
+                  />
+                  <small>
+                    Use at least 12 characters.
+                    {row.id
+                      ? ' Leave blank to keep the current password. Changing it ends existing sessions.'
+                      : ''}
+                  </small>
+                </label>
+                <label>
+                  <input type="checkbox" name="isAdmin" defaultChecked={row.isAdmin ?? false} />
+                  Administrator
+                </label>
+                <small>Administrators can manage users, libraries and connections.</small>
+              </>
+            ) : general ? (
+              <fieldset>
+                <legend>Libraries for this server</legend>
+                {(Object.keys(media) as Kind[]).map((k) => (
+                  <label key={k}>
+                    <input
+                      type="checkbox"
+                      name="enabledMediaTypes"
+                      value={k}
+                      defaultChecked={row.enabledMediaTypes?.includes(k)}
+                    />
+                    {media[k]}
+                  </label>
+                ))}
+              </fieldset>
+            ) : (
+              <label>
+                Name
+                <input name="name" required maxLength={255} defaultValue={row.name} />
+              </label>
+            )}
+            {(page === 'rootfolders' || profile) && (
+              <label>
+                Library
+                <select
+                  value={kind}
+                  onChange={(e) => {
+                    const value = e.target.value as Kind | ''
+                    setKind(value)
+                    if (profile && !row.id)
+                      setItems(
+                        presets[value || 'movies'].map((name, i) => ({
+                          id: i + 1,
+                          name,
+                          allowed: true,
+                        }))
+                      )
+                  }}
+                >
+                  <option value="">All libraries</option>
+                  {Object.entries(media).map(([v, n]) => (
+                    <option key={v} value={v}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {page === 'rootfolders' && <FolderPicker request={request} initial={row.path ?? ''} />}
+            {profile && (
+              <>
+                <fieldset>
+                  <legend>Allowed formats</legend>
+                  {items.map((item, i) => (
+                    <label key={item.id}>
+                      <input
+                        type="checkbox"
+                        checked={item.allowed}
+                        onChange={() =>
+                          setItems(
+                            items.map((entry, j) =>
+                              i === j ? { ...entry, allowed: !entry.allowed } : entry
+                            )
+                          )
+                        }
+                      />
+                      {item.name}
+                    </label>
+                  ))}
+                </fieldset>
+                <label>
+                  Stop upgrading at
+                  <select name="cutoff" defaultValue={row.cutoff ?? 1}>
+                    {!items.some((i) => i.id === (row.cutoff ?? 1)) && (
+                      <option value={row.cutoff ?? 1}>Default</option>
+                    )}
+                    {items.map((i) => (
+                      <option key={i.id} value={i.id}>
+                        {i.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    name="upgradeAllowed"
+                    defaultChecked={row.upgradeAllowed ?? true}
+                  />
+                  Allow upgrades
+                </label>
+              </>
+            )}
+            {indexer && (
+              <label>
+                Base URL
+                <input
+                  type="url"
+                  required
+                  name="url"
+                  defaultValue={row.url ?? ''}
+                  placeholder="https://indexer.example.org"
+                />
+              </label>
+            )}
+            {isClient && (
+              <>
+                <label>
+                  Client
+                  <select
+                    value={type}
+                    onChange={(e) => setType(e.target.value)}
+                    disabled={!!row.id}
+                  >
+                    {Object.entries(clients).map(([v, n]) => (
+                      <option key={v} value={v}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Host
+                  <input
+                    required
+                    name="host"
+                    defaultValue={row.host ?? ''}
+                    placeholder="media-server"
+                  />
+                </label>
+                <label>
+                  Port
+                  <input
+                    required
+                    name="port"
+                    type="number"
+                    min={1}
+                    max={65535}
+                    defaultValue={row.port}
+                  />
+                </label>
+                <label>
+                  <input type="checkbox" name="useSsl" defaultChecked={row.useSsl ?? false} />
+                  Use HTTPS
+                </label>
+                <label>
+                  Category
+                  <input name="category" defaultValue={row.category ?? ''} />
+                </label>
+                {type !== 'sabnzbd' && (
+                  <>
+                    <label>
+                      Username
+                      <input name="username" defaultValue={row.username ?? ''} />
+                    </label>
+                    <label>
+                      Password
+                      <input type="password" autoComplete="new-password" name="password" />
+                    </label>
+                  </>
+                )}
+              </>
+            )}
+            {(isClient || indexer) && (
+              <>
+                {(indexer || type === 'sabnzbd') && (
+                  <label>
+                    API key
+                    <input
+                      name="apiKey"
+                      type="password"
+                      autoComplete="new-password"
+                      required={!row.id && indexer}
+                    />
+                  </label>
+                )}
+                {row.id && (
+                  <small>
+                    Leave credentials blank to keep them. Re-enter them when changing the endpoint.
+                  </small>
+                )}
+                <label>
+                  Priority
+                  <input
+                    required
+                    name="priority"
+                    type="number"
+                    min={0}
+                    max={1000}
+                    defaultValue={row.priority ?? (indexer ? 25 : 1)}
+                  />
+                </label>
+                <label>
+                  <input type="checkbox" name="enabled" defaultChecked={row.enabled ?? true} />
+                  Enabled
+                </label>
+              </>
+            )}
+          </>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <div className="setting-actions">
+          {row.id && (page !== 'users' || row.isAdmin === false) && !confirm && (
+            <button
+              type="button"
+              className="setting-remove"
+              disabled={busy}
+              onClick={() => {
+                setConfirm(true)
+                setError('')
+              }}
+            >
+              <Trash2 />
+              Remove
+            </button>
+          )}
+          <button type="button" disabled={busy} onClick={close}>
+            Cancel
+          </button>
+          <button type="submit" className={confirm ? 'setting-remove' : 'primary'} disabled={busy}>
+            {busy ? 'Working…' : confirm ? 'Confirm removal' : 'Save'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  )
+}
+
+type FolderEntry = { name: string; path: string }
+type Listing = {
+  path: string
+  parent: string | null
+  directories: FolderEntry[]
+  truncated: boolean
+}
+
+function FolderPicker({ request, initial }: { request: Api; initial: string }) {
+  const [value, setValue] = useState(initial)
+  const [path, setPath] = useState<string | null>(null)
+  const [check, setCheck] = useState('')
+  const listing = useQuery({
+    queryKey: ['admin', 'browse', path],
+    enabled: path !== null,
+    staleTime: 0,
+    queryFn: ({ signal }) =>
+      request<Listing>(
+        'filesystem/browse?path=' + encodeURIComponent(path ?? ''),
+        undefined,
+        signal
+      ),
+  })
+  const quick = useQuery({
+    queryKey: ['admin', 'quick-paths'],
+    enabled: path !== null,
+    staleTime: 0,
+    queryFn: ({ signal }) =>
+      request<{ paths: FolderEntry[] }>('filesystem/quick-paths', undefined, signal),
+  })
+  const status = useQuery({
+    queryKey: ['admin', 'check', check],
+    enabled: !!check,
+    staleTime: 0,
+    queryFn: ({ signal }) =>
+      request<{ exists: boolean; isDirectory: boolean }>(
+        'filesystem/check?path=' + encodeURIComponent(check),
+        undefined,
+        signal
+      ),
+  })
+  const data = listing.data
+  return (
+    <div className="folder-picker">
+      <label htmlFor="folder-path">Server path</label>
+      <div>
+        <input
+          id="folder-path"
+          required
+          name="path"
+          value={value}
+          placeholder="/media/movies"
+          onChange={(e) => {
+            setCheck('')
+            setValue(e.target.value)
+          }}
+          onBlur={() => setCheck(value)}
+        />
+        <button
+          type="button"
+          aria-expanded={path !== null}
+          onClick={() => setPath(path === null ? value : null)}
+        >
+          <FolderOpen />
+          {path === null ? 'Browse' : 'Close'}
+        </button>
+      </div>
+      {path === null && (
+        <small role="status">
+          {!check
+            ? 'Choose an existing folder inside the media root.'
+            : status.isFetching
+              ? 'Checking folder…'
+              : (status.error?.message ??
+                (status.data?.isDirectory
+                  ? 'Folder available.'
+                  : 'Folder unavailable or outside the media root.'))}
+        </small>
+      )}
+      {path !== null && (
+        <section aria-label="Select a server folder">
+          <div>
+            <button
+              type="button"
+              className="icon"
+              aria-label="Parent folder"
+              disabled={!data?.parent}
+              onClick={() => setPath(data?.parent ?? '')}
+            >
+              <ArrowUp />
+            </button>
+            <select aria-label="Quick paths" value="" onChange={(e) => setPath(e.target.value)}>
+              <option value="" disabled>
+                Jump to…
+              </option>
+              {quick.data?.paths.map((item) => (
+                <option key={item.path} value={item.path}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="primary"
+              disabled={!data || listing.isFetching || listing.isError}
+              onClick={() => {
+                if (data) {
+                  setValue(data.path)
+                  setCheck(data.path)
+                  setPath(null)
+                }
+              }}
+            >
+              Use folder
+            </button>
+          </div>
+          {listing.isFetching ? (
+            <small>Reading folder…</small>
+          ) : listing.error ? (
+            <div role="alert">
+              {listing.error.message}
+              {path && (
+                <button type="button" onClick={() => setPath('')}>
+                  Media root
+                </button>
+              )}
+            </div>
+          ) : (
+            data && (
+              <>
+                <code>{data.path}</code>
+                <div className="folder-list" key={path}>
+                  {data.directories.map((item) => (
+                    <button type="button" key={item.path} onClick={() => setPath(item.path)}>
+                      <Folder />
+                      {item.name}
+                      <ChevronRight />
+                    </button>
+                  ))}
+                  {!data.directories.length && <small>No visible subfolders</small>}
+                  {data.truncated && (
+                    <small>
+                      Showing a partial list. Enter the full path to open another folder.
+                    </small>
+                  )}
+                </div>
+              </>
+            )
+          )}
+        </section>
+      )}
+    </div>
+  )
+}

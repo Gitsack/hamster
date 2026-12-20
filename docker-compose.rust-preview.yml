@@ -1,0 +1,28 @@
+# Add a second, read-only process. Leave the original hamster service running.
+services:
+  hamster-rust-preview:
+    image: ${HAMSTER_RUST_IMAGE:-ghcr.io/gitsack/hamster:rust-alpha}
+    ports:
+      - "${HAMSTER_PREVIEW_HOST:-127.0.0.1}:${HAMSTER_PREVIEW_PORT:-3334}:3333"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${DB_USER:-hamster}
+      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      DB_DATABASE: ${DB_DATABASE:-hamster}
+      HAMSTER_WRITABLE: "false"
+      HAMSTER_MIGRATE: "false"
+      HAMSTER_JOBS: "false"
+      HAMSTER_AUTO_IMPORT: "false"
+      HAMSTER_NOTIFICATIONS: "false"
+    volumes:
+      - ${MUSIC_PATH:-./media/music}:/media/music:ro
+      - ${MOVIES_PATH:-./media/movies}:/media/movies:ro
+      - ${TV_PATH:-./media/tv}:/media/tv:ro
+      - ${BOOKS_PATH:-./media/books}:/media/books:ro
+      - ${DOWNLOADS_PATH:-./downloads}:/downloads:ro
+    networks:
+      - hamster-network

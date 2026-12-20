@@ -1,0 +1,93 @@
+use sqlx::PgPool;
+
+// Names are shared with --init. Match by name because Lucid batch and id vary by installation.
+const STEPS: [(&str, &str); 4] = [
+    (
+        "1781000000008_create_movie_versions",
+        include_str!("versions.sql"),
+    ),
+    (
+        "1781000000009_versions_for_episodes",
+        include_str!("episodes.sql"),
+    ),
+    (
+        "1781000000010_add_keep_only_to_media_versions",
+        "ALTER TABLE media_versions ADD COLUMN keep_only boolean NOT NULL DEFAULT false",
+    ),
+    // Never delete historical downloads automatically. Duplicate active rows abort the transaction.
+    (
+        "1781000000011_unique_active_download_external_id",
+        "CREATE UNIQUE INDEX downloads_client_external_id_active_unique ON downloads (download_client_id, external_id) WHERE external_id IS NOT NULL AND status IN ('queued','downloading','paused','importing')",
+    ),
+];
+
+pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let mut tx = pool.begin().await?;
+    sqlx::raw_sql("SET LOCAL search_path = public, pg_catalog; SET LOCAL lock_timeout = '10s'")
+        .execute(&mut *tx)
+        .await?;
+    if migrate {
+        sqlx::query("SELECT pg_advisory_xact_lock(379432129)")
+            .execute(&mut *tx)
+            .await?;
+    }
+    if !sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.adonis_schema') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(
+            "Missing Hamster schema. Check the database or use --init EMAIL on an empty database."
+                .into(),
+        );
+    }
+    let expected: Vec<_> = include_str!("schema.sql")
+        .lines()
+        .filter(|s| s.starts_with("INSERT INTO public.adonis_schema ("))
+        .filter_map(|s| s.split('\'').nth(1))
+        .collect();
+    let applied = sqlx::query_scalar::<_, String>("SELECT name FROM public.adonis_schema")
+        .fetch_all(&mut *tx)
+        .await?;
+    let base = expected
+        .len()
+        .checked_sub(STEPS.len())
+        .ok_or("Invalid schema snapshot")?;
+    if base != 61
+        || applied.len() < base
+        || applied.len() > expected.len()
+        || !expected[..applied.len()]
+            .iter()
+            .all(|name| applied.iter().any(|a| a == name))
+    {
+        return Err("Unsupported, incomplete or newer migration history. Check the database and use Hamster 1.46.0 for older upgrades.".into());
+    }
+    if applied.len() < expected.len() {
+        if !migrate {
+            return Err("Pending migrations. Upgrade with Hamster 1.46.0 or enable HAMSTER_MIGRATE and HAMSTER_WRITABLE after backup.".into());
+        }
+        let batch: i32 = sqlx::query_scalar("SELECT max(batch)+1 FROM public.adonis_schema")
+            .fetch_one(&mut *tx)
+            .await?;
+        for (i, (suffix, sql)) in STEPS.iter().enumerate().skip(applied.len() - base) {
+            let name = expected[base + i];
+            if name.strip_prefix("database/migrations/") != Some(*suffix) {
+                return Err("Migration snapshot mismatch".into());
+            }
+            eprintln!("Applying {name}");
+            sqlx::raw_sql(sql).execute(&mut *tx).await?;
+            sqlx::query(
+                "INSERT INTO public.adonis_schema(name,batch,migration_time) VALUES ($1,$2,now())",
+            )
+            .bind(name)
+            .bind(batch)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    sqlx::query("SELECT u.email,m.version_label,e.version_label,v.keep_only,p.for_tv FROM users u,movie_files m,episode_files e,media_versions v,version_profiles p LIMIT 0").execute(&mut *tx).await?;
+    if !sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('public.downloads_client_external_id_active_unique') AND indrelid='public.downloads'::regclass AND indisvalid AND indisunique)").fetch_one(&mut *tx).await? {
+        return Err("Missing active-download index. Check database integrity.".into());
+    }
+    tx.commit().await?;
+    Ok(())
+}

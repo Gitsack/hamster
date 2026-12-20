@@ -1,0 +1,82 @@
+.account-panel {
+  width: min(100%, 720px);
+  margin-inline: auto;
+}
+.account-panel h2 {
+  font-size: 16px;
+}
+.account-panel p:not([role]) {
+  color: var(--dim);
+  margin-top: 4px;
+}
+.account-panel form {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.account-panel fieldset {
+  border: 0;
+  padding: 0;
+  margin: 16px 0 0;
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+}
+.account-panel label {
+  display: grid;
+  gap: 5px;
+  font-weight: 500;
+  font-size: 13px;
+  min-width: 0;
+}
+.account-panel .account-sorts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 14px;
+}
+.account-panel label input,
+.account-panel label select {
+  width: 100%;
+  height: 39px;
+}
+.account-panel [role='status'] {
+  color: var(--green);
+  margin-left: 12px;
+}
+.account-panel [role='alert'] {
+  color: var(--red);
+}
+.account-panel :disabled {
+  cursor: default;
+}
+.account-keys {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+.account-keys form,
+.account-key,
+.key-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 0;
+  margin: 12px 0 0;
+  padding: 0;
+}
+.account-key strong,
+.account-keys form input {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.account-key code,
+.account-key small {
+  color: var(--dim);
+}
+.key-result label {
+  width: 100%;
+}
+.key-result input {
+  font-family: var(--mono);
+}

@@ -1,0 +1,93 @@
+.cf-editor,
+.cf-home,
+.cf-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cf-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cf-home > div.cf-row {
+  justify-content: space-between;
+}
+.cf-home article {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.cf-home article > div:first-child {
+  flex: 1 1 270px;
+  min-width: 0;
+}
+.cf-home article .cf-row {
+  gap: 2px;
+}
+.cf-home input[type='number'] {
+  width: 98px;
+}
+.cf-home strong {
+  font-size: 14px;
+}
+.cf-home article p {
+  margin: 2px 0;
+}
+.cf-preview,
+.cf-editor fieldset {
+  margin: 0;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 14px;
+}
+.cf-editor fieldset {
+  display: grid;
+  gap: 10px;
+}
+.cf-editor legend {
+  color: var(--accent);
+  font-weight: 600;
+}
+.cf-editor label,
+.cf-preview label {
+  display: grid;
+  gap: 5px;
+  flex: 1 1 156px;
+  min-width: 0;
+  font-weight: 500;
+}
+.cf-preview label:last-of-type {
+  flex: 2 1 240px;
+}
+.cf-preview .cf-row {
+  align-items: flex-end;
+}
+.cf-editor label:has([type='checkbox']) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.cf-editor input[type='checkbox'] {
+  height: 16px;
+  width: 16px;
+  accent-color: var(--accent);
+}
+.cf-home small,
+.cf-editor small {
+  color: var(--dim);
+  font-size: 12px;
+}
+.cf-home .cf-pass {
+  color: var(--green);
+}
+.cf-home .cf-fail {
+  color: var(--red);
+}

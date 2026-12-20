@@ -1,0 +1,293 @@
+// Exercise a clean installation with no Adonis process or external metadata.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as sleep } from 'node:timers/promises'
+import pg from 'pg'
+import { Scrypt } from '@adonisjs/hash/drivers/scrypt'
+
+const url = new URL(process.env.DATABASE_URL)
+assert.ok(['localhost', '127.0.0.1'].includes(url.hostname))
+assert.equal(url.pathname, '/hamster_smoke')
+assert.equal(url.search, '')
+const db = new pg.Client({ connectionString: url.href })
+const database = 'hamster_fresh_' + randomUUID().replaceAll('-', '')
+url.pathname = '/' + database
+const recovery = 'hamster_recovery_' + randomUUID().replaceAll('-', '')
+const recoveryUrl = new URL('/' + recovery, url)
+let hasRecovery = false
+const dir = await mkdtemp(join(tmpdir(), 'hamster-fresh-'))
+const binary = fileURLToPath(new URL('../target/debug/hamster-server', import.meta.url))
+const clientId = randomUUID()
+const email = 'admin@example.test'
+const password = randomUUID()
+const env = {
+  ...process.env,
+  DATABASE_URL: '',
+  DB_HOST: url.hostname,
+  DB_PORT: url.port || '5432',
+  DB_USER: decodeURIComponent(url.username),
+  DB_PASSWORD: decodeURIComponent(url.password),
+  DB_DATABASE: database,
+  HAMSTER_RESTORE_URL: recoveryUrl.href,
+  BACKUP_PATH: join(dir, 'backups'),
+  HAMSTER_WRITABLE: 'true',
+  HAMSTER_JOBS: 'false',
+  HAMSTER_NOTIFICATIONS: 'false',
+  HAMSTER_MEDIA_ROOT: join(dir, 'media'),
+  HAMSTER_DOWNLOAD_ROOT: join(dir, 'downloads'),
+  BIND_ADDR: '127.0.0.1:43338',
+}
+const base = 'http://' + env.BIND_ADDR
+let token
+async function api(path, body, method = body ? 'POST' : 'GET', expected = 200) {
+  const res = await fetch(base + '/api/v1/' + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30000),
+  })
+  if (res.status !== expected)
+    throw new Error(
+      method + ' ' + path + ' returned ' + res.status + ' (expected ' + expected + ')'
+    )
+  return res.status === 204 ? null : res.json()
+}
+let server
+let created = false
+try {
+  await db.connect()
+  await db.query('CREATE DATABASE ' + database)
+  created = true
+  await db.query('CREATE DATABASE ' + recovery)
+  hasRecovery = true
+  await mkdir(env.BACKUP_PATH)
+  await mkdir(env.HAMSTER_MEDIA_ROOT)
+  await mkdir(env.HAMSTER_DOWNLOAD_ROOT)
+  const init = () =>
+    spawnSync(binary, ['--init', email], {
+      env,
+      input: password + '\n',
+      encoding: 'utf8',
+      timeout: 30000,
+    })
+  const first = init()
+  assert.equal(first.status, 0, first.stderr)
+  assert.equal(init().status, 1, 'Must refuse an existing database')
+  const fresh = new pg.Client({ connectionString: url.href })
+  await fresh.connect()
+  try {
+    await fresh.query(
+      "INSERT INTO download_clients (id,name,type,enabled,settings,created_at) VALUES ($1,'Fixture','sabnzbd',false,$2,now())",
+      [clientId, { localPath: env.HAMSTER_DOWNLOAD_ROOT }]
+    )
+    // Exercise a populated pre-versions schema in this disposable database only.
+    const run = (flag, expected, message) => {
+      const result = spawnSync(binary, [flag], { env, encoding: 'utf8', timeout: 15000 })
+      assert.equal(result.status, expected, result.stderr)
+      if (message) assert.match(result.stderr, message)
+    }
+    const count = async () => (await fresh.query('SELECT count(*)::int AS n FROM adonis_schema')).rows[0].n
+    run('--check', 0)
+    await fresh.query(`
+      DROP TABLE media_versions, version_profiles;
+      ALTER TABLE movie_files DROP COLUMN version_label;
+      ALTER TABLE episode_files DROP COLUMN version_label;
+      DROP INDEX downloads_client_external_id_active_unique;
+      DELETE FROM adonis_schema WHERE id > 61;
+      INSERT INTO downloads (download_client_id, external_id, title, created_at)
+        SELECT id, 'duplicate', 'fixture', now() FROM download_clients CROSS JOIN generate_series(1,2);
+    `)
+    run('--check', 1, /Pending migrations/)
+    run('--migrate', 1, /unique index|duplicate key/)
+    assert.equal(await count(), 61)
+    assert.equal((await fresh.query("SELECT to_regclass('media_versions') AS t")).rows[0].t, null)
+    assert.equal((await fresh.query('SELECT * FROM downloads')).rowCount, 2)
+    await fresh.query("DELETE FROM downloads WHERE external_id='duplicate'")
+    run('--migrate', 0)
+    run('--migrate', 0)
+    assert.equal(await count(), 65)
+    await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
+    run('--migrate', 1, /Unsupported/)
+    await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
+    run('--check', 0)
+    const { rows } = await fresh.query('SELECT password FROM users WHERE is_admin')
+    assert.ok(
+      await new Scrypt({
+        cost: 16384,
+        blockSize: 8,
+        parallelization: 1,
+        maxMemory: 33554432,
+      }).verify(rows[0].password, password)
+    )
+  } finally {
+    await fresh.end()
+  }
+  server = spawn(binary, [], { env, stdio: 'inherit' })
+  for (let i = 0; i < 80; i++) {
+    assert.equal(server.exitCode, null)
+    if (
+      await fetch(base + '/health')
+        .then((r) => r.ok)
+        .catch(() => false)
+    )
+      break
+    await sleep(100)
+  }
+  const { audit } = await import('./routes.mjs')
+  await audit(base)
+  token = (await api('login', { email, password })).token
+  assert.deepEqual(await api('capabilities'), {
+    writable: true,
+    jobs: false,
+    media: ['music', 'movies', 'tv', 'books'],
+  })
+  const memberEmail = 'member@example.test'
+  const member = await api('users', { email: memberEmail, password, isAdmin: false }, 'POST', 201)
+  await api('settings/local-access', { userId: member.id, enabled: true }, 'PUT')
+  const browser = async (path, cookie, body) =>
+    fetch(base + '/api/v1/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        'X-Hamster': '1',
+        'Content-Type': 'application/json',
+        ...(cookie ? { cookie } : {}),
+      },
+      body: JSON.stringify(body),
+    })
+  const signin = await browser('login', null, { email: memberEmail, password })
+  const cookie = signin.headers.get('set-cookie').split(';')[0]
+  assert.equal((await browser('settings/local-access', cookie)).status, 403)
+  const enrolled = await browser('user/household', cookie, {})
+  assert.equal(enrolled.status, 200)
+  const extended = enrolled.headers.get('set-cookie').split(';')[0]
+  assert.equal((await browser('me', cookie)).status, 401)
+  assert.equal((await browser('me', extended)).status, 200)
+  await api('settings/local-access', { enabled: false }, 'PUT')
+  assert.equal((await browser('me', extended)).status, 401)
+  await api(
+    'settings/subtitle-pruning',
+    { enabled: true, maxTracks: 4, keepLanguages: ['deu', 'eng'] },
+    'PUT'
+  )
+  assert.equal((await api('settings/subtitle-pruning')).options.maxTracks, 4)
+  await api('settings/media-type', { mediaType: 'books', enabled: false })
+  assert.ok(!(await api('capabilities')).media.includes('books'))
+  await api('settings/media-type', { mediaType: 'books', enabled: true })
+  const key = await api('apikeys', { name: 'Catalog' }, 'POST', 201)
+  const lookup = async (path) =>
+    (await fetch(base + '/api/v1/' + path, { headers: { 'X-Api-Key': key.key } })).status
+  assert.equal(await lookup('movies'), 200)
+  assert.equal(await lookup('settings'), 403)
+  await api('apikeys/' + key.id, undefined, 'DELETE', 204)
+  assert.equal(await lookup('movies'), 401)
+  const media = env.HAMSTER_MEDIA_ROOT
+  const root = await api('rootfolders', { mediaType: 'movies', path: media, name: 'Movies' })
+  const movie = await api(
+    'discovery',
+    { kind: 'movies', rootFolderId: root.id, title: 'Bright River', year: 2025 },
+    'POST',
+    201
+  )
+  await api('movies/' + movie.id, { monitored: true }, 'PUT')
+  assert.equal((await api('movies/' + movie.id)).monitored, true)
+  const source = 'Bright River (2025).mp4'
+  const original = join(env.HAMSTER_DOWNLOAD_ROOT, source)
+  execFileSync('ffmpeg', [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'color=c=red:s=64x64:d=1',
+    '-c:v',
+    'libx264',
+    original,
+  ])
+  const client = 'downloadclients/' + clientId
+  assert.equal((await api(client + '/browse')).items[0].name, source)
+  const copy = await fetch(
+    base + '/api/v1/' + client + '/download?path=' + encodeURIComponent(source),
+    { headers: { Authorization: 'Bearer ' + token } }
+  )
+  assert.equal(copy.status, 200)
+  assert.deepEqual(Buffer.from(await copy.arrayBuffer()), await readFile(original))
+  const plan = await api(client + '/import', { kind: 'movie', path: source, targetId: movie.id })
+  const result = await api('imports/confirm', { token: plan.token })
+  assert.equal((await api('movies/' + movie.id)).movieFile.id, result.fileId)
+  assert.deepEqual(await readFile(join(media, source)), await readFile(original))
+  const stream = await fetch(base + '/api/v1/playback/movie/' + result.fileId, {
+    headers: { Authorization: 'Bearer ' + token, Range: 'bytes=0-63' },
+  })
+  assert.equal(stream.status, 206)
+  assert.deepEqual(
+    Buffer.from(await stream.arrayBuffer()),
+    (await readFile(original)).subarray(0, 64)
+  )
+  for (const path of [
+    'settings/naming-patterns',
+    'settings/playback',
+    'calendar',
+    'calendar?unmonitored=true',
+    'tracks/files',
+    'settings/accounts/simkl',
+    'queue',
+    'queue/failed',
+    'queue/completed',
+    'activity/counts',
+    'history',
+    'history/summary',
+    'users',
+    'settings',
+    'downloadclients',
+    'indexers',
+    'qualityprofiles',
+    'tags',
+    'import-lists',
+    'versionprofiles',
+    'unmatched',
+    'unmatched/stats',
+    'blacklist',
+    'me/watchlist',
+    'me/requests',
+    'requests/pending',
+    'customformats',
+    'notifications',
+    'webhooks',
+    'mediaservers',
+  ])
+    await api(path)
+  const { backup } = await api('system/backup', {}, 'POST', 201)
+  const archive = 'system/backup/' + backup.name
+  const confirm = { confirm: backup.name }
+  assert.equal((await api(archive + '/restore', confirm)).database, recovery)
+  await api(archive + '/restore', confirm, 'POST', 409)
+  const restored = new pg.Client({ connectionString: recoveryUrl.href })
+  await restored.connect()
+  try {
+    assert.equal(
+      (await restored.query('SELECT title FROM movies WHERE id=$1', [movie.id])).rows[0].title,
+      'Bright River'
+    )
+  } finally {
+    await restored.end()
+  }
+  await api(archive, confirm, 'DELETE', 204)
+  assert.equal((await api('system/backup')).backups.length, 0)
+  console.log(
+    'Passed backup, isolated restore, Rust initialization, Adonis password verification, admin settings, manual addition, monitoring, import, playback and activity'
+  )
+} finally {
+  server?.kill()
+  if (hasRecovery) await db.query('DROP DATABASE ' + recovery + ' WITH (FORCE)')
+  if (created) await db.query('DROP DATABASE ' + database + ' WITH (FORCE)')
+  await db.end()
+  await rm(dir, { recursive: true, force: true })
+}

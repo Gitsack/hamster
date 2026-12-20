@@ -56,3 +56,9 @@ downloads
 .editorconfig
 .eslintrc*
 .prettierrc*
+
+# Separate Rust preview image
+rust/
+
+# Local cutover records and private database dumps
+.hamster-switch*

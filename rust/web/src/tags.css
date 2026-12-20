@@ -1,0 +1,117 @@
+.tag-browser {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.tag-heading,
+.tag-controls,
+.tag-browser form,
+.tag-filter,
+.tag-filter span,
+.item-tags,
+.tag-entry > div,
+.tag-controls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tag-heading {
+  justify-content: space-between;
+}
+.tag-filter {
+  max-height: 144px;
+  overflow: auto;
+}
+.tag-filter span {
+  gap: 2px;
+}
+.tag-filter button,
+.item-tags button,
+.item-tags select,
+.item-tags > span,
+.tag-entry span {
+  height: auto;
+  max-width: 100%;
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tag-filter button[aria-pressed='true'] {
+  background: var(--tray);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.tag-filter small {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.tag-browser input:not([type='checkbox']) {
+  flex: 1;
+  min-width: 120px;
+}
+.tag-browser input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
+}
+.tag-browser select {
+  max-width: 100%;
+}
+.tag-batch {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.tag-entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+  margin-bottom: -14px;
+}
+.tag-entry > button {
+  flex: 1;
+  display: grid;
+  justify-content: start;
+  gap: 2px;
+  border: none;
+  height: auto;
+  padding: 5px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 14px;
+  font-weight: 600;
+}
+.tag-entry small {
+  color: var(--dim);
+  font-weight: 400;
+}
+.tag-entry > div {
+  max-width: 42%;
+  justify-content: end;
+}
+.item-tags > span,
+.tag-entry span {
+  background: var(--tray);
+  color: var(--ink);
+}
+.item-tags {
+  margin-block: 12px;
+}
+.item-tags svg,
+.tag-filter svg {
+  width: 13px;
+  height: 13px;
+}
+.tag-browser [role='status'] {
+  color: var(--green);
+}

@@ -1,0 +1,80 @@
+import type { ReactNode } from 'react'
+export type Media = { src: string; kind: 'audio' | 'video'; duration?: number }
+type Playable = { media?: Media; downloadUrl?: string }
+export const sections = ['movies', 'tvshows', 'albums', 'artists', 'books', 'authors'] as const
+export type Section = (typeof sections)[number]
+export type Target = { section: Section; id: string }
+export type DetailRow = Playable & {
+  title: string
+  meta?: string
+  group?: string
+  available?: boolean
+  target?: Target
+}
+export type User = { id: string; email: string; fullName: string | null; isAdmin: boolean }
+export type LibraryItem = {
+  subtitle?: string
+  progress?: string
+  partial?: boolean
+  creator?: Target & { title: string }
+  id: string
+  title: string
+  year: number | null
+  rating: number | null
+  genres: string[]
+  runtime: number | null
+  fileAddedAt: string | null
+  overview: string | null
+  posterUrl: string | null
+  status: string | null
+  requested: boolean
+  monitored: boolean
+  hasFile: boolean
+  addedAt: string
+}
+export type ItemDetail = LibraryItem &
+  Playable & {
+    rows?: DetailRow[]
+    facts?: { label: string; value: string }[]
+    backdropUrl: string | null
+    movieFile: {
+      id?: string
+      path: string
+      size: number | string
+      quality: unknown
+      summary: string | null
+    } | null
+  }
+export type ScanPreview = {
+  files: {
+    path: string
+    title: string
+    year: number | null
+    tmdb: { id: number; title: string } | null
+  }[]
+  truncated: boolean
+  skipped: number
+  lookups: number
+  failures: number
+}
+export type Props = {
+  api?: import('./api').Api
+  enabled?: Section[]
+  writable?: boolean
+  checkSession?: () => Promise<void>
+  context?: import('./Tools').Context
+  page?: import('./Tools').Page
+  actions?: (item: ItemDetail, section: Section) => ReactNode
+  section: Section
+  selectedId?: string
+  navigate: (section: Section, id?: string) => void
+  user: User | null
+  movies?: LibraryItem[]
+  error?: string
+  login: (email: string, password: string) => Promise<void>
+  logout: () => Promise<void>
+  refresh: () => void
+  detail: (id: string) => Promise<ItemDetail>
+  roots: () => Promise<{ id: string; name: string }[]>
+  scan: (id: string, lookup: boolean) => Promise<ScanPreview>
+}

@@ -1,0 +1,18 @@
+[package]
+name = "hamster-admin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rustix = { version = "1", features = ["fs"] }
+axum.workspace = true
+hamster-auth.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+tokio.workspace = true
+url = "2"

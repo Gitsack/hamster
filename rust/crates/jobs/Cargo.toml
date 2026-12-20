@@ -1,0 +1,17 @@
+[package]
+name = "hamster-jobs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hamster-integrations = { path = "../integrations" }
+axum.workspace = true
+hamster-auth.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

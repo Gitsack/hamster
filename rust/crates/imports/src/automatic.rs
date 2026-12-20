@@ -1,0 +1,306 @@
+//! Strict, opt-in import of single-file downloads. No inference from global search results.
+use super::*;
+
+const LOCK: i64 = 0x48616d496d707274;
+
+pub async fn run(pool: PgPool) {
+    for key in ["HAMSTER_JOBS", "HAMSTER_WRITABLE", "HAMSTER_AUTO_IMPORT"] {
+        if !matches!(std::env::var(key).as_deref(), Ok("1" | "true")) {
+            return;
+        }
+    }
+    let (Ok(downloads), Ok(media)) = (root("HAMSTER_DOWNLOAD_ROOT"), root("HAMSTER_MEDIA_ROOT"))
+    else {
+        tracing::warn!("Automatic import disabled: configure the media and download roots");
+        return;
+    };
+    let mut cursor = Uuid::nil();
+    loop {
+        let ids=sqlx::query_scalar::<_,Uuid>("SELECT id FROM downloads WHERE status='importing' AND id>$1 AND completed_at IS NOT NULL AND output_path IS NOT NULL ORDER BY id LIMIT 25")
+            .bind(cursor).fetch_all(&pool).await;
+        match ids {
+            Ok(rows) => {
+                for id in &rows {
+                    cursor = *id;
+                    match attempt(&pool, &downloads, &media, *id).await {
+                        Ok(true) => tracing::info!(%id,"Completed single-file import"),
+                        Ok(false) => (),
+                        Err(_) => tracing::warn!(%id,"Import requires manual review"),
+                    }
+                }
+                if rows.len() < 25 {
+                    cursor = Uuid::nil()
+                }
+            }
+            Err(error) => {
+                let _ = db(error);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
+}
+
+fn normalized(s: &str) -> String {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn matches_name(path: &Path, kind: Kind, title: &str, detail: &str) -> bool {
+    let Some(stem) = path.file_stem().and_then(|v| v.to_str()) else {
+        return false;
+    };
+    let ext = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default();
+    if !kind
+        .spec()
+        .extensions
+        .split_whitespace()
+        .any(|e| e.eq_ignore_ascii_case(ext))
+    {
+        return false;
+    }
+    let title = normalized(title);
+    let name = normalized(stem);
+    if title.is_empty()
+        || name
+            .split_whitespace()
+            .any(|x| matches!(x, "sample" | "trailer" | "partial" | "incomplete"))
+    {
+        return false;
+    }
+    match kind {
+        Kind::Movie => name == format!("{title} {detail}").trim_end(),
+        Kind::Episode => name == format!("{title} {detail}"),
+        Kind::Book => name == title || name == format!("{} {title}", normalized(detail)),
+        Kind::Track => false,
+    }
+}
+
+type Ready = (String, String, Uuid, String, String);
+async fn ready(conn: &mut PgConnection, id: Uuid) -> Result<Option<Ready>, Error> {
+    // A series or album reference alone cannot identify an episode or track.
+    sqlx::query_as(include_str!("ready.sql"))
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(db)
+}
+
+pub(super) async fn attempt(
+    pool: &PgPool,
+    downloads: &Path,
+    media: &Path,
+    id: Uuid,
+) -> Result<bool, Error> {
+    let Ok(_permit) = COPY.try_acquire() else {
+        return Ok(false);
+    };
+    let mut tx = pool.begin().await.map_err(db)?;
+    let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
+        .bind(LOCK)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+    if !acquired {
+        return Ok(false);
+    }
+    let Some(row) = ready(&mut tx, id).await? else {
+        tx.rollback().await.map_err(db)?;
+        return Ok(false);
+    };
+    let kind = match row.1.as_str() {
+        "movies" => Kind::Movie,
+        "books" => Kind::Book,
+        "tv" => Kind::Episode,
+        _ => return Ok(false),
+    };
+    let source = PathBuf::from(&row.0);
+    if !source.starts_with(downloads)
+        || !matches_name(&source, kind, &row.3, &row.4)
+        || row
+            .0
+            .split('/')
+            .skip(1)
+            .any(|s| s.is_empty() || s.starts_with('.'))
+    {
+        return Ok(false);
+    }
+    let Some(target) = find(&mut tx, kind, "", Some(row.2), false).await?.pop() else {
+        return Ok(false);
+    };
+    let from = downloads.to_owned();
+    let base = media.to_owned();
+    let staged = tokio::task::spawn_blocking(move || {
+        let pair = files::open(&from, &base, &source, Path::new(&target.2)).ok()?;
+        if !pair.settled() {
+            return None;
+        }
+        let plan = Plan {
+            user: Uuid::nil(),
+            kind,
+            target,
+            source,
+            stamp: pair.stamp.clone(),
+            link_in_place: false,
+            created: Instant::now(),
+        };
+        let staged = pair.stage().ok()?;
+        // A client may have replaced the directory entry during the copy.
+        let current = files::open(&from, &base, &plan.source, Path::new(&plan.target.2)).ok()?;
+        (current.stamp == plan.stamp).then_some((staged, plan))
+    })
+    .await
+    .map_err(internal)?;
+    let Some((copy, plan)) = staged else {
+        return Ok(false);
+    };
+    if ready(&mut tx, id).await? != Some(row) {
+        return Ok(false);
+    }
+    let _ = save(pool, tx, Some(copy), plan, media.to_owned(), Some(id)).await?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_filenames_only() {
+        let movie = |name: &str| matches_name(Path::new(name), Kind::Movie, "Silver River", "2022");
+        assert!(movie("Silver.River.(2022).mkv"));
+        for name in [
+            "Silver River 2023.mp4",
+            "Silver River 2022 sample.mp4",
+            "Silver River 2022.mp3",
+            "Other.mkv",
+        ] {
+            assert!(!movie(name))
+        }
+        assert!(matches_name(
+            Path::new("Skyline.S01E02.mkv"),
+            Kind::Episode,
+            "Skyline",
+            "s01e02"
+        ));
+        assert!(!matches_name(
+            Path::new("Skyline.S01E03.mkv"),
+            Kind::Episode,
+            "Skyline",
+            "s01e02"
+        ));
+        assert!(matches_name(
+            Path::new("Eli Cole - Orchard.pdf"),
+            Kind::Book,
+            "Orchard",
+            "Eli Cole"
+        ));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn single_file_worker() {
+    use std::{fs, time::SystemTime};
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(database, "hamster_smoke");
+    let id = Uuid::new_v4();
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(id.to_string());
+    let src = base.join("incoming");
+    let dst = base.join("library");
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir(&dst).unwrap();
+    let path = src.join("River.2022.mkv");
+    let original = src.join("temporary");
+    fs::write(&original, "original").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&original)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    sqlx::query("INSERT INTO root_folders(id,name,path,created_at) VALUES ($1,'Test',$2,now())")
+        .bind(id)
+        .bind(dst.to_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO movies(id,title,year,root_folder_id,created_at) VALUES ($1,'River',2022,$1,now())").bind(id).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO downloads(id,movie_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$1,'movies','River','downloading',100,0,$2,now(),now()-interval '2 minutes')").bind(id).bind(path.to_str()).execute(&pool).await.unwrap();
+    let tick = || attempt(&pool, &src, &dst, id);
+    std::os::unix::fs::symlink(&original, &path).unwrap();
+    assert!(!tick().await.unwrap());
+    sqlx::query("UPDATE downloads SET status='importing' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!tick().await.unwrap());
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(!tick().await.unwrap());
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&original, &path).unwrap();
+    let duplicate:Uuid=sqlx::query_scalar("INSERT INTO downloads(movie_id,title,status,created_at) VALUES ($1,'Other','queued',now()) RETURNING id").bind(id).fetch_one(&pool).await.unwrap();
+    assert!(!tick().await.unwrap());
+    sqlx::query("DELETE FROM downloads WHERE id=$1")
+        .bind(duplicate)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LOCK)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(!tick().await.unwrap());
+    tx.rollback().await.unwrap();
+    sqlx::query("UPDATE downloads SET nzb_info=$2 WHERE id=$1")
+        .bind(id)
+        .bind(json!({"manualImportOnly":true}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!tick().await.unwrap());
+    sqlx::query("UPDATE downloads SET nzb_info=NULL WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(tick().await.unwrap());
+    assert!(!tick().await.unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "original");
+    assert_eq!(
+        fs::read_to_string(dst.join("River.2022.mkv")).unwrap(),
+        "original"
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM downloads WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "completed");
+    super::cleanup::exercise(&pool, id, &src, &dst).await;
+    for table in ["downloads", "movies", "root_folders"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE id=$1"))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    fs::remove_dir_all(base).unwrap();
+}

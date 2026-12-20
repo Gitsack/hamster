@@ -1,0 +1,135 @@
+.activity-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.activity-controls,
+.activity-tabs,
+.activity-pages,
+.activity-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.activity-controls {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.activity-tabs {
+  overflow: auto;
+}
+.activity-tabs button {
+  border: 0;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--dim);
+}
+.activity-tabs button[aria-pressed='true'],
+.activity-tabs button:hover {
+  color: var(--ink);
+  background: var(--tray);
+}
+.activity-tabs span {
+  font: 12px var(--mono);
+  color: var(--dim);
+}
+.activity-row {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 0 16px;
+  gap: 14px;
+}
+.activity-main {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.activity-main strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+.activity-main small,
+.activity-main p,
+.activity-pages span {
+  font-size: 12px;
+  color: var(--dim);
+}
+.activity-main progress {
+  accent-color: var(--accent);
+  height: 7px;
+  max-width: 320px;
+  width: 100%;
+}
+.activity-warning {
+  color: var(--amber);
+}
+.activity-state {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dim);
+}
+.activity-state:first-letter {
+  text-transform: uppercase;
+}
+.activity-state[data-alert='true'] {
+  color: var(--red);
+}
+.activity-pages,
+.activity-clear {
+  justify-content: center;
+  padding: 16px;
+}
+.activity-clear {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  color: var(--dim);
+  padding: 60px 0;
+}
+.activity-clear svg {
+  width: 26px;
+  height: 26px;
+  stroke-width: 1.5;
+}
+@media (max-width: 600px) {
+  .activity-row {
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: space-between;
+  }
+  .activity-main {
+    flex-basis: 100%;
+  }
+  .activity-tabs {
+    gap: 0;
+    max-width: 100%;
+  }
+}
+.activity-manage {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: var(--panel);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.activity-manage summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.activity-manage > p,
+.activity-maint-row {
+  margin-top: 12px;
+}
+.activity-maint-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.activity-maint-row > div,
+.activity-maint-row select {
+  min-width: 0;
+  flex: 1 1 190px;
+}
