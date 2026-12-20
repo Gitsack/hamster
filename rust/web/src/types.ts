@@ -1,5 +1,19 @@
+export const sections = ['movies', 'tvshows', 'albums', 'artists', 'books', 'authors'] as const
+export type Section = (typeof sections)[number]
+export type Target = { section: Section; id: string }
+export type DetailRow = {
+  title: string
+  meta?: string
+  group?: string
+  available?: boolean
+  target?: Target
+}
 export type User = { id: string; email: string; fullName: string | null; isAdmin: boolean }
-export type Movie = {
+export type LibraryItem = {
+  subtitle?: string
+  progress?: string
+  partial?: boolean
+  creator?: Target & { title: string }
   id: string
   title: string
   year: number | null
@@ -15,7 +29,9 @@ export type Movie = {
   hasFile: boolean
   addedAt: string
 }
-export type MovieDetail = Movie & {
+export type ItemDetail = LibraryItem & {
+  rows?: DetailRow[]
+  facts?: { label: string; value: string }[]
   backdropUrl: string | null
   movieFile: {
     path: string
@@ -37,13 +53,16 @@ export type ScanPreview = {
   failures: number
 }
 export type Props = {
+  section: Section
+  selectedId?: string
+  navigate: (section: Section, id?: string) => void
   user: User | null
-  movies?: Movie[]
+  movies?: LibraryItem[]
   error?: string
   login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
   refresh: () => void
-  detail: (id: string) => Promise<MovieDetail>
+  detail: (id: string) => Promise<ItemDetail>
   roots: () => Promise<{ id: string; name: string }[]>
   scan: (id: string, lookup: boolean) => Promise<ScanPreview>
 }

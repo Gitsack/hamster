@@ -13,3 +13,6 @@ tower-http = { version = "0.6", features = ["fs", "trace"] }
 hamster-auth.workspace = true
 hamster-movies = { path = "../movies" }
 hamster-scanner = { path = "../scanner" }
+hamster-tv = { path = "../tv" }
+hamster-books = { path = "../books" }
+hamster-music = { path = "../music" }

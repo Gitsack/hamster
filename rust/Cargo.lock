@@ -534,12 +534,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-books"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "hamster-catalog",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-catalog"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "hamster-movies"
 version = "0.1.0"
 dependencies = [
  "axum",
  "hamster-auth",
- "regex",
+ "hamster-catalog",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-music"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "serde",
  "serde_json",
  "sqlx",
  "tokio",
@@ -566,13 +603,30 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "hamster-auth",
+ "hamster-books",
  "hamster-movies",
+ "hamster-music",
  "hamster-scanner",
+ "hamster-tv",
  "sqlx",
  "tokio",
  "tower-http",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "hamster-tv"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-auth",
+ "hamster-catalog",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

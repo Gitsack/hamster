@@ -1,8 +1,20 @@
 import { createRoot } from 'react-dom/client'
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
-import type { Movie, MovieDetail, User, ScanPreview } from './types'
+import { sections, type Section, type User, type ScanPreview } from './types'
+import { asItem, asDetail, type RecordData } from './catalog'
+
+function subscribe(onChange: () => void) {
+  window.addEventListener('hashchange', onChange)
+  return () => window.removeEventListener('hashchange', onChange)
+}
+function navigate(section: Section, id?: string) {
+  location.hash = '/' + section + (id ? '/' + encodeURIComponent(id) : '')
+}
+function getRoute() {
+  return location.hash
+}
 
 const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } })
 
@@ -41,13 +53,24 @@ function Library() {
     }
     return response.status === 204 ? (undefined as T) : response.json()
   }
+  const hash = useSyncExternalStore(subscribe, getRoute)
+  const [, part, id] = hash.split('/')
+  const section = sections.find((key) => key === part) ?? 'movies'
+  const selectedId = /^[a-f0-9-]{36}$/i.test(id ?? '') ? id : undefined
   const movies = useQuery({
-    queryKey: ['movies', session?.user.id],
+    queryKey: ['library', session?.user.id, section],
     enabled: !!session,
-    queryFn: ({ signal }) => request<Movie[]>('movies', undefined, signal),
+    queryFn: async ({ signal }) => {
+      const path = section === 'books' ? 'books?library=1' : section
+      const result = await request<RecordData[]>(path, undefined, signal)
+      return result.map((row) => asItem(section, row))
+    },
   })
   return (
     <App
+      section={section}
+      selectedId={selectedId}
+      navigate={navigate}
       key={session?.user.id ?? 'guest'}
       user={session?.user ?? null}
       login={async (email, password) =>
@@ -59,6 +82,7 @@ function Library() {
         } catch {
           /* Always end the local session. */
         } finally {
+          history.replaceState(null, '', location.pathname)
           clearSession()
         }
       }}
@@ -69,8 +93,8 @@ function Library() {
       }}
       detail={async (id) => {
         const row = movies.data?.find((movie) => movie.id === id)
-        if (!row) throw new Error('Refresh your library to open this movie.')
-        return { ...row, ...(await request<MovieDetail>('movies/' + encodeURIComponent(id))) }
+        const result = await request<RecordData>(section + '/' + encodeURIComponent(id))
+        return asDetail(section, result, row)
       }}
       roots={() => request<{ id: string; name: string }[]>('scan-roots')}
       scan={(rootFolderId, lookup) =>

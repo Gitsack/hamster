@@ -159,12 +159,27 @@ header .wrap {
   height: 38px;
   margin-left: -4px;
 }
-.crumb {
-  padding-left: 18px;
-  margin-left: 18px;
+header nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 22px;
+  margin-left: 22px;
   border-left: 1px solid var(--line);
+}
+header nav button {
+  border: none;
   color: var(--dim);
-  font-size: 13px;
+  background: transparent;
+  padding: 0 10px;
+}
+header nav [aria-current='page'] {
+  color: var(--ink);
+  background: var(--tray);
+  font-weight: 600;
+}
+header nav [aria-current='page'] svg {
+  color: var(--accent);
 }
 .actions {
   margin-left: auto;
@@ -183,7 +198,7 @@ main.wrap > p:not(.sr) {
 .controls {
   gap: 10px;
 }
-.toolbar h1 {
+.heading {
   margin-right: auto;
 }
 .search,
@@ -389,7 +404,7 @@ dd {
   letter-spacing: -0.22px;
 }
 .grid .movie {
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 2px 10px;
 }
 .grid .movie:hover {
@@ -634,7 +649,7 @@ dd {
   .toolbar {
     flex-wrap: wrap;
   }
-  .toolbar h1 {
+  .heading {
     width: 100%;
     margin-bottom: 8px;
   }
@@ -655,9 +670,7 @@ dd {
   header .wrap {
     height: 56px;
   }
-  .crumb {
-    display: none;
-  }
+
   .brand {
     font-size: 17px;
     gap: 3px;
@@ -677,8 +690,10 @@ dd {
   main.wrap {
     padding-top: 22px;
   }
-  .toolbar h1 {
+  .heading h1 {
     font-size: 22px;
+  }
+  .heading {
     margin-bottom: 0;
     width: auto;
   }
@@ -775,5 +790,206 @@ dd {
   }
   .list .availability span {
     display: none;
+  }
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+}
+.heading button {
+  font-size: 20px;
+  letter-spacing: -0.6px;
+  font-weight: 550;
+  border: 0;
+  color: var(--dim);
+  background: none;
+  padding: 0;
+}
+.heading button:hover {
+  color: var(--accent);
+}
+.poster:is([data-art='artists'], [data-art='albums'], [data-art='authors']) {
+  aspect-ratio: 1;
+}
+.partial {
+  color: light-dark(#116a87, #79cfe4);
+}
+.year,
+.score {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.grid .score {
+  max-width: 95px;
+}
+.grid .score:empty {
+  display: none;
+}
+.grid .availability {
+  grid-column: 3;
+}
+.grid:is([data-section='artists'], [data-section='authors']) .year {
+  grid-column: 1/-1;
+}
+.list:not([data-section='movies']) .score {
+  justify-content: end;
+}
+[data-section='books'] .year,
+[data-section='albums'] .year {
+  font: 13px system-ui;
+}
+.related {
+  list-style: none;
+  padding: 0;
+}
+.related h4 {
+  margin: 24px 0 6px;
+}
+.related li:first-child h4 {
+  margin-top: 0;
+}
+.entry,
+.byline {
+  display: flex;
+  align-items: center;
+  border: 0;
+  gap: 8px;
+  white-space: normal;
+  height: auto;
+  text-align: left;
+  padding: 9px 0;
+  font-weight: 500;
+  justify-content: start;
+}
+.entry {
+  width: 100%;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.entry [role='img'] {
+  display: flex;
+}
+.entry small {
+  margin-left: auto;
+  font: 12px var(--mono);
+  color: var(--dim);
+  flex-shrink: 0;
+  max-width: 44%;
+  text-align: right;
+}
+.entry svg:last-child:not([role='img'] svg),
+.byline {
+  color: var(--accent);
+}
+.byline {
+  padding: 6px 0 0;
+  gap: 4px;
+}
+.byline:hover {
+  background: none;
+  text-decoration: underline;
+}
+@media (min-width: 741px) {
+  .list:is([data-section='albums'], [data-section='books']) .movie {
+    grid-template-columns: 42px minmax(0, 2fr) minmax(0, 1fr) 50px minmax(0, 1fr) 100px 90px;
+  }
+  .list:is([data-section='artists'], [data-section='authors']) .movie {
+    grid-template-columns: 42px minmax(0, 2fr) 140px minmax(0, 1fr);
+  }
+  .list:is([data-section='artists'], [data-section='authors']) :is(.runtime, .score) {
+    display: none;
+  }
+  .list:not([data-section='movies']) .year {
+    text-align: left;
+  }
+  .list[data-section='tvshows'] .movie {
+    grid-template-columns: 36px minmax(0, 2fr) 50px 86px minmax(0, 1.4fr) 120px 90px;
+  }
+}
+@media (min-width: 741px) and (max-width: 940px) {
+  .list:not([data-section='movies']) .movie {
+    grid-template-columns: 36px minmax(0, 2fr) minmax(0, 1fr) 50px 100px 90px;
+  }
+  .list:is([data-section='authors'], [data-section='artists']) .movie {
+    grid-template-columns: 36px 2fr 1fr;
+  }
+}
+@media (max-width: 1000px) {
+  header .wrap {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 10px 0;
+  }
+  header nav {
+    order: 3;
+    flex: 0 0 100%;
+    padding: 0;
+    margin: 8px 0 0;
+    border: none;
+  }
+}
+@media (max-width: 740px) {
+  header nav {
+    justify-content: space-between;
+  }
+  header nav button {
+    font-size: 12px;
+    padding: 0 6px;
+    gap: 5px;
+  }
+  .heading:has(button) {
+    width: 100%;
+  }
+  .heading:has(button) + .search {
+    max-width: 100%;
+  }
+  .controls:not(:has(.select:not(.sort))) {
+    grid-template-columns: auto max-content;
+  }
+  .tabs button {
+    flex-shrink: 0;
+  }
+  .list:is([data-section='authors'], [data-section='artists']) strong {
+    grid-column: 2/-1;
+  }
+  .list:is([data-section='authors'], [data-section='artists']) .year {
+    grid-column: 2/-1;
+  }
+}
+@media (max-width: 380px) {
+  header nav button svg {
+    display: none;
+  }
+  header nav button {
+    padding: 0 9px;
+  }
+  .search {
+    width: 50%;
+  }
+}
+.grid .score span[aria-hidden] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.grid .movie {
+  column-gap: 7px;
+}
+.grid .movie:has(.score:empty) .year {
+  grid-column: 1/3;
+}
+@media (min-width: 741px) {
+  .list:is([data-section='artists'], [data-section='authors']) .year {
+    grid-column: 2/-1;
+    grid-row: 2;
+  }
+  .list:is([data-section='artists'], [data-section='authors']) .poster {
+    grid-row: 1/3;
+  }
+  .list:is([data-section='artists'], [data-section='authors']) .movie {
+    row-gap: 2px;
   }
 }

@@ -19,6 +19,12 @@ const db = new pg.Client({ connectionString: url.href })
 const bind = '127.0.0.1:43337'
 const binary = fileURLToPath(new URL('../target/debug/hamster-server', import.meta.url))
 const id = randomUUID()
+const showId = randomUUID()
+const seasonId = randomUUID()
+const authorId = randomUUID()
+const bookId = randomUUID()
+const artistId = randomUUID()
+const albumId = randomUUID()
 const email = id + '@example.test'
 const reader = 'reader-' + email
 const password = randomUUID()
@@ -69,6 +75,76 @@ async function seed() {
      VALUES ($1, $2, 7, now())`,
     [id, filename]
   )
+  await db.query("INSERT INTO tv_shows (id, title, created_at) VALUES ($1, 'Skyline', now())", [
+    showId,
+  ])
+  await db.query(
+    `INSERT INTO seasons (id, tv_show_id, season_number, episode_count, created_at)
+     VALUES ($1, $2, 1, 1, now())`,
+    [seasonId, showId]
+  )
+  await db.query(
+    `INSERT INTO episodes (tv_show_id, season_id, season_number, episode_number, title, created_at)
+     VALUES ($1, $2, 1, 1, 'Pilot', now())`,
+    [showId, seasonId]
+  )
+  await db.query("INSERT INTO authors (id, name, created_at) VALUES ($1, 'Eli Cole', now())", [
+    authorId,
+  ])
+  await db.query(
+    `INSERT INTO books (id, author_id, title, requested, created_at)
+     VALUES ($1, $2, 'The Orchard', true, now())`,
+    [bookId, authorId]
+  )
+  await db.query("INSERT INTO artists (id, name, created_at) VALUES ($1, 'Daybreak', now())", [
+    artistId,
+  ])
+  await db.query(
+    `INSERT INTO albums (id, artist_id, title, requested, created_at)
+     VALUES ($1, $2, 'Coastline', true, now())`,
+    [albumId, artistId]
+  )
+  await db.query(
+    `INSERT INTO tracks (album_id, title, track_number, created_at)
+     VALUES ($1, 'Open Sea', 1, now())`,
+    [albumId]
+  )
+}
+
+async function checkLibrary(token) {
+  async function entry(path, itemId, field, expected) {
+    await request(path, 401)
+    const items = await request(path, 200, token)
+    assert.equal(items.find((item) => item.id === itemId)?.[field], expected, path)
+    const detail = await request(path + '/' + itemId, 200, token)
+    assert.equal(detail.id, itemId)
+    assert.equal(detail[field], expected)
+    await request(path + '/' + randomUUID(), 404, token)
+    return detail
+  }
+
+  const show = await entry('/tvshows', showId, 'title', 'Skyline')
+  assert.equal(show.seasons[0].id, seasonId)
+  assert.equal(show.seasons[0].seasonNumber, 1)
+  const season = await request('/tvshows/' + showId + '/season/1', 200, token)
+  assert.equal(season.episodes[0].title, 'Pilot')
+  assert.equal(season.episodes[0].episodeNumber, 1)
+  const { episodeFile, qualityAssessment, ...overview } = season.episodes[0]
+  assert.equal(episodeFile, null)
+  assert.equal(qualityAssessment, null)
+  assert.deepEqual(show.seasons[0].episodes, [overview])
+
+  const author = await entry('/authors', authorId, 'name', 'Eli Cole')
+  const book = await entry('/books', bookId, 'title', 'The Orchard')
+  assert.equal(author.books[0].id, bookId)
+  assert.equal(book.author.id, authorId)
+
+  const artist = await entry('/artists', artistId, 'name', 'Daybreak')
+  const album = await entry('/albums', albumId, 'title', 'Coastline')
+  assert.equal(artist.albums[0].id, albumId)
+  assert.equal(album.artistId, artistId)
+  assert.equal(album.tracks[0].title, 'Open Sea')
+  assert.equal(album.tracks[0].trackNumber, 1)
 }
 
 async function check() {
@@ -87,6 +163,7 @@ async function check() {
   assert.equal(details.rootFolder.id, id)
   await request('/movies/' + randomUUID(), 404, member.token)
 
+  await checkLibrary(member.token)
   const { token, user } = await request('/login', 200, null, { email, password })
   assert.equal(user.isAdmin, true)
   assert.equal(user.password, undefined)
@@ -107,7 +184,9 @@ async function check() {
   await request('/me', 401, member.token)
   await request('/logout', 204, token, {})
   await request('/me', 401, token)
-  console.log('Passed Adonis scrypt, permissions, movie list/detail, local scan and logout')
+  console.log(
+    'Passed Adonis scrypt, permissions, movie, TV, book and music libraries, local scan and logout'
+  )
 }
 
 let server
@@ -142,6 +221,10 @@ try {
   server?.kill()
   try {
     if (seeded) {
+      // Child fixtures have ON DELETE CASCADE foreign keys.
+      await db.query('DELETE FROM tv_shows WHERE id=$1', [showId])
+      await db.query('DELETE FROM authors WHERE id=$1', [authorId])
+      await db.query('DELETE FROM artists WHERE id=$1', [artistId])
       await db.query('DELETE FROM movies WHERE id=$1', [id])
       await db.query('DELETE FROM root_folders WHERE id=$1', [id])
       await db.query('DELETE FROM users WHERE email IN ($1, $2)', [email, reader])

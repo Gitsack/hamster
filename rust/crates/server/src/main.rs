@@ -24,6 +24,9 @@ async fn admin(
 
 fn app(pool: PgPool, assets: PathBuf) -> Router {
     let protected = hamster_movies::router()
+        .merge(hamster_tv::router())
+        .merge(hamster_books::router())
+        .merge(hamster_music::router())
         .merge(hamster_scanner::router().route_layer(middleware::from_fn(admin)))
         .route_layer(middleware::from_fn_with_state(
             pool.clone(),
