@@ -33,7 +33,8 @@
   box-shadow: 0 1px 3px #0001;
 }
 .rec-note,
-.rec-view [role] {
+.rec-view [role='alert'],
+.rec-view [role='status'] {
   font-size: 13px;
   margin: 18px 0;
 }
@@ -148,4 +149,18 @@
     flex-wrap: wrap;
     gap: 10px;
   }
+}
+.home .rec-view {
+  margin: 0;
+  min-width: 0;
+  max-width: none;
+}
+.rec-view .deck-result [role='status'] {
+  margin: 0;
+}
+.rec-view .deck-result:empty {
+  display: none;
+}
+.rec-view .deck-result:has(span:only-child:empty) {
+  display: none;
 }

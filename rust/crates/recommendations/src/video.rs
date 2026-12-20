@@ -42,23 +42,31 @@ fn details(data: Value) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|v| v["site"] == "YouTube" && v["type"] == "Trailer")
-        .filter_map(|v| v["key"].as_str())
-        .find(|key| {
+        .filter(|v| v["site"] == "YouTube")
+        .filter_map(|v| Some((v["type"].as_str(), v["key"].as_str()?)))
+        .filter(|(_, key)| {
             (6..=32).contains(&key.len())
                 && key
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        });
+        })
+        .min_by_key(|(kind, _)| match *kind {
+            Some("Trailer") => 0,
+            Some("Teaser") => 1,
+            _ => 2,
+        })
+        .map(|(_, key)| key);
     let cast:Vec<_>=data["credits"]["cast"].as_array().into_iter().flatten().take(8)
         .map(|c|json!({"name":c["name"],"character":c["character"],"photo":image(&c["profile_path"],"w185")})).collect();
     json!({"key":key,"cast":cast})
 }
-async fn extras(Path((kind, id)): Path<(String, u32)>) -> Reply {
+async fn extras(State(pool): State<PgPool>, Path((kind, id)): Path<(String, u32)>) -> Reply {
     if !matches!(kind.as_str(), "movie" | "tv") || id == 0 {
         return Err(bad());
     }
-    Ok(Json(details(video_lookup(&kind, id, "extras").await?)))
+    Ok(Json(details(
+        video_lookup(&pool, &kind, id, "extras").await?,
+    )))
 }
 
 #[derive(Deserialize)]
@@ -109,7 +117,7 @@ async fn similar(
     if id == 0 {
         return Err(bad());
     }
-    let data = video_lookup(kind, id, "similar").await?;
+    let data = video_lookup(&pool, kind, id, "similar").await?;
     let rows = enrich(&pool, user.id, kind, data, "Similar on TMDB", true).await?;
     Ok(Json(json!({"results":rows,"tmdbId":id})))
 }
@@ -130,7 +138,7 @@ async fn lanes(
         feeds.insert(0, ("recommendations", id, "Based on your recent picks"))
     }
     for (key, id, label) in feeds {
-        let data = video_lookup(kind, id, key).await?;
+        let data = video_lookup(&pool, kind, id, key).await?;
         let items = enrich(&pool, user.id, kind, data, label, false).await?;
         lanes.push(json!({"key":key,"label":label,"source":"tmdb","items":items}));
     }
@@ -204,6 +212,11 @@ mod tests {
             json!({"credits":{"cast":vec![json!({"name":"Cast"});12]},"videos":{"results":[{"site":"YouTube","type":"Trailer","key":"../unsafe"},{"site":"YouTube","type":"Trailer","key":"Valid_1"}]}}),
         );
         assert_eq!(result["key"], "Valid_1");
+        let fallback = details(json!({"videos":{"results":[
+            {"site":"YouTube","type":"Clip","key":"Clip_123"},
+            {"site":"YouTube","type":"Teaser","key":"Teaser_1"}
+        ]}}));
+        assert_eq!(fallback["key"], "Teaser_1");
         assert_eq!(result["cast"].as_array().unwrap().len(), 8);
     }
 }

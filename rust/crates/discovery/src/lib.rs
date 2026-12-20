@@ -1,8 +1,9 @@
 //! Admin-only discovery and atomic additions. Provider requests always precede writes.
 mod collection;
+pub use collection::DeckRequest;
 mod enrich;
 mod providers;
-pub use providers::{recommend, recording_search, video_lookup};
+pub use providers::{recommend, recording_search, tmdb_key, video_lookup};
 mod store;
 
 use axum::{
@@ -162,29 +163,32 @@ pub fn router() -> Router<PgPool> {
         .route("/discovery", post(add))
 }
 
-async fn search(Query(s): Query<Search>) -> Result<Json<Vec<Metadata>>, Error> {
+async fn search(
+    State(pool): State<PgPool>,
+    Query(s): Query<Search>,
+) -> Result<Json<Vec<Metadata>>, Error> {
     let q = s.q.trim();
     if q.is_empty() || q.len() > 256 {
         return Err(bad("Enter a short search term."));
     }
-    providers::search(s.kind, q).await.map(Json)
+    providers::search(&pool, s.kind, q).await.map(Json)
 }
 
 async fn add(
     State(pool): State<PgPool>,
     Json(mut item): Json<Addition>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
-    let groups = prepare(&mut item).await?;
+    let groups = prepare(&pool, &mut item).await?;
     let mut tx = pool.begin().await.map_err(db)?;
     let id = store::insert(&mut tx, &item, &groups).await?;
     tx.commit().await.map_err(db)?;
     Ok((StatusCode::CREATED, Json(json!({"id":id}))))
 }
 
-async fn prepare(item: &mut Addition) -> Result<Vec<Group>, Error> {
+async fn prepare(pool: &PgPool, item: &mut Addition) -> Result<Vec<Group>, Error> {
     item.validate()?;
     let groups = if let (Tvshows, Some(id)) = (item.kind, item.data.provider_id.as_deref()) {
-        providers::seasons(id).await?
+        providers::seasons(pool, id).await?
     } else if item.kind == Albums && item.fetch_tracks && item.entries.is_empty() {
         let id = item
             .data

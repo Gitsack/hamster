@@ -4,8 +4,8 @@ import type { Api } from './api'
 import type { Section, ItemDetail } from './types'
 import './related.css'
 
-type Link = { name: string; url: string; offer: string }
-type Extra = { key: string | null; cast: { name: string }[] }
+type Link = { logoUrl?: string; name: string; url: string; offer: string }
+type Extra = { key: string | null; cast: { name: string; character?: string; photo?: string }[] }
 type Title = {
   tmdbId: string
   title: string
@@ -27,13 +27,18 @@ const offers: Record<string, string> = {
   rent: 'Rent',
 }
 
-export function VideoDetails({ request, kind, id, title }: { request: Api } & Video) {
+export function useVideoDetails(
+  { request, kind, id, title }: { request: Api } & Video,
+  enabled = true
+) {
   const extras = useQuery({
+    enabled,
     queryKey: ['video-extras', kind, id],
     queryFn: ({ signal }) => request<Extra>('for-you/extras/' + kind + '/' + id, undefined, signal),
     staleTime: 3600000,
   })
   const links = useQuery({
+    enabled,
     queryKey: ['streaming-links', kind, id, title],
     queryFn: ({ signal }) =>
       request<{ links: Link[]; configured: boolean }>(
@@ -47,6 +52,11 @@ export function VideoDetails({ request, kind, id, title }: { request: Api } & Vi
         signal
       ),
   })
+  return { extras, links }
+}
+
+export function VideoDetails(props: { request: Api } & Video) {
+  const { extras, links } = useVideoDetails(props)
   return (
     <div className="video-details">
       {extras.isPending && <small>Loading details…</small>}

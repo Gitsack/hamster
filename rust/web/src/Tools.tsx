@@ -1,6 +1,7 @@
 import { lazy, Suspense, useId, useState, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  CircleDashed,
   ChevronDown,
   Music2,
   Link2,
@@ -32,6 +33,7 @@ import type { Api } from './api'
 import type { User, ItemDetail, Section } from './types'
 import './tools.css'
 
+const Missing = lazy(() => import('./Missing'))
 const Watchlist = lazy(() => import('./Watchlist'))
 const SaveItem = lazy(() => import('./Watchlist').then((m) => ({ default: m.SaveItem })))
 const Integrations = lazy(() => import('./Integrations'))
@@ -63,28 +65,29 @@ const Admin = lazy(() => import('./Admin'))
 const Search = lazy(() => import('./Search'))
 const Imports = lazy(() => import('./Imports'))
 export const pages = {
-  Overview: LayoutGrid,
-  Tracks: Music2,
-  Watchlist: BookMarked,
+  'Overview': LayoutGrid,
+  'Missing': CircleDashed,
+  'Tracks': Music2,
+  'Watchlist': BookMarked,
   'For you': Heart,
-  Calendar: CalendarDays,
-  Activity: Pulse,
-  Discover: Compass,
-  Releases: Lens,
-  Imports: FolderInput,
-  Tags: TagIcon,
-  Formats: Sliders,
-  Connections: Link2,
-  Naming: FilePenLine,
-  Playback: MonitorPlay,
-  Versions: Copy,
-  Lists: ListPlus,
-  Review: ListFilter,
-  Settings: Settings2,
-  Prowlarr: Radio,
-  Integrations: Cable,
-  System: HardDrive,
-  Account: SlidersHorizontal,
+  'Calendar': CalendarDays,
+  'Activity': Pulse,
+  'Discover': Compass,
+  'Releases': Lens,
+  'Imports': FolderInput,
+  'Tags': TagIcon,
+  'Formats': Sliders,
+  'Connections': Link2,
+  'Naming': FilePenLine,
+  'Playback': MonitorPlay,
+  'Versions': Copy,
+  'Lists': ListPlus,
+  'Review': ListFilter,
+  'Settings': Settings2,
+  'Prowlarr': Radio,
+  'Integrations': Cable,
+  'System': HardDrive,
+  'Account': SlidersHorizontal,
 }
 export type Page = keyof typeof pages
 export type Context = {
@@ -92,11 +95,12 @@ export type Context = {
   writable: boolean
   user: User
   jobs: boolean
+  enabled: Section[]
   refresh: () => void
 }
 
 export const groups: Record<string, Page[]> = {
-  Library: ['Overview', 'Tracks', 'For you', 'Watchlist', 'Calendar', 'Activity'],
+  Library: ['Overview', 'Missing', 'Tracks', 'For you', 'Watchlist', 'Calendar', 'Activity'],
   Manage: ['Discover', 'Releases', 'Imports', 'Lists', 'Review', 'Tags'],
   Server: [
     'Settings',
@@ -133,6 +137,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
     <div className="workspace">
       <div className="ws-body" key={page}>
         <Suspense fallback={<p role="status">Loading…</p>}>
+          {page === 'Missing' && <Missing context={context} open={open} />}
           {page === 'Tracks' && (
             <Tracks
               request={request}
@@ -144,7 +149,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
               }}
             />
           )}
-          {page === 'Overview' && <Home request={request} user={user} open={open} />}
+          {page === 'Overview' && <Home context={context} />}
           {page === 'Watchlist' && (
             <Watchlist request={request} writable={writable} user={user} open={open} />
           )}

@@ -92,7 +92,7 @@ impl Source {
     }
 
     pub async fn search(&self, query: &str) -> Result<Vec<Hit>, ()> {
-        let base = self.base().ok_or(())?;
+        let base = hamster_integrations::service_url(self.base().ok_or(())?);
         let key = self.cfg["apiKey"].as_str().unwrap_or_default();
         let http = http()?;
         let request = if self.prowlarr {
@@ -218,7 +218,7 @@ impl Source {
 
     pub async fn download(&self, url: Url, torrent: bool) -> Result<Vec<u8>, ()> {
         let url = self.link(url.as_str()).ok_or(())?;
-        let mut request = http()?.get(url);
+        let mut request = http()?.get(hamster_integrations::service_url(url));
         if self.prowlarr {
             request = request.header("X-Api-Key", self.cfg["apiKey"].as_str().ok_or(())?)
         }

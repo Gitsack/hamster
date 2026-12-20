@@ -107,7 +107,7 @@ impl Input {
             if self.creator.is_none()
                 && let Some(id) = &source
             {
-                self.creator = providers::metadata(parent, id, false).await?["name"]
+                self.creator = providers::metadata(pool, parent, id, false).await?["name"]
                     .as_str()
                     .map(str::to_owned);
             }
@@ -126,7 +126,7 @@ impl Input {
             && matches!(kind, Artists | Albums | Authors)
             && let Some(id) = &provider_id
         {
-            let raw = providers::metadata(kind, id, false).await?;
+            let raw = providers::metadata(pool, kind, id, false).await?;
             if kind == Albums {
                 self.title = raw["title"].as_str().map(str::to_owned);
                 let artist = &raw["artist-credit"][0];
@@ -227,6 +227,111 @@ impl Input {
     }
 }
 
+/// Prepare provider lookups before opening the transaction shared with feedback.
+pub struct DeckRequest {
+    kind: Kind,
+    existing: Option<Uuid>,
+    addition: Option<(Input, Addition, Vec<Group>)>,
+}
+
+impl DeckRequest {
+    pub async fn prepare(pool: &PgPool, card: &Value, defaults: &Value) -> Result<Self, Error> {
+        let kind = match card["mediaType"].as_str() {
+            Some("movie") => Movies,
+            Some("tv") => Tvshows,
+            Some("album") => Albums,
+            Some("book") => Books,
+            _ => return Err(bad("Unsupported recommendation.")),
+        };
+        let external = card["externalId"]
+            .as_str()
+            .ok_or_else(|| bad("Missing identifier."))?;
+        // The legacy "new:<artist>" feedback ID identifies the suggestion,
+        // while the nested reference identifies the actual release group.
+        let external = if kind == Albums {
+            card["albumRef"]["releaseGroupMbid"]
+                .as_str()
+                .unwrap_or(external)
+        } else {
+            external
+        };
+        let (table, column) = columns(kind);
+        // 1.x pools use local UUIDs for books and albums by known artists.
+        let local = (kind == Books || (kind == Albums && card["albumRef"].is_null()))
+            && Uuid::parse_str(external).is_ok();
+        let key = if local { "id" } else { column };
+        let matches = sqlx::query_scalar::<_, Uuid>(&format!(
+            "SELECT id FROM {table} WHERE {key}::text=$1 LIMIT 2"
+        ))
+        .bind(external)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?;
+        if let [id] = matches.as_slice() {
+            return Ok(Self {
+                kind,
+                existing: Some(*id),
+                addition: None,
+            });
+        }
+        if local || !matches.is_empty() {
+            return Err(bad(
+                "This recommendation no longer matches one library entry. Refresh and try again.",
+            ));
+        }
+        if defaults.is_null() {
+            return Err(bad(
+                "Set a root folder and quality profile for this library in Settings.",
+            ));
+        }
+        let mut input: Input = serde_json::from_value(defaults.clone())
+            .map_err(|_| bad("Invalid request defaults."))?;
+        input.title = card["title"].as_str().map(str::to_owned);
+        input.year = card["year"].as_i64().and_then(|n| i32::try_from(n).ok());
+        input.overview = card["overview"].as_str().map(str::to_owned);
+        input.image = card["posterUrl"].as_str().map(str::to_owned);
+        if matches!(kind, Albums | Books) {
+            input.creator = card["subtitle"].as_str().map(str::to_owned);
+            input.creator_id = if kind == Albums {
+                &card["albumRef"]["artistMbid"]
+            } else {
+                &card["creatorId"]
+            }
+            .as_str()
+            .map(str::to_owned);
+        }
+        if kind == Tvshows {
+            input.selected_seasons = Some(vec![1]);
+        }
+        let source = canonical(kind, external)?;
+        let mut addition = input.addition(pool, kind, Some(source)).await?;
+        let groups = prepare(pool, &mut addition).await?;
+        Ok(Self {
+            kind,
+            existing: None,
+            addition: Some((input, addition, groups)),
+        })
+    }
+
+    pub async fn apply(self, conn: &mut sqlx::PgConnection) -> Result<Uuid, Error> {
+        if let Some((input, addition, groups)) = self.addition {
+            let id = store::insert(conn, &addition, &groups).await?;
+            input.configure(conn, self.kind, id).await?;
+            return Ok(id);
+        }
+        let (table, _) = columns(self.kind);
+        let id = self.existing.ok_or_else(duplicate)?;
+        sqlx::query_scalar(&format!(
+            "UPDATE {table} SET requested=true,updated_at=now() WHERE id=$1 RETURNING id"
+        ))
+        .bind(id)
+        .fetch_optional(conn)
+        .await
+        .map_err(db)?
+        .ok_or_else(duplicate)
+    }
+}
+
 async fn create(
     Extension(kind): Extension<Kind>,
     State(pool): State<PgPool>,
@@ -272,7 +377,7 @@ async fn create(
         tx.commit().await.map_err(db)?;
     }
     let mut addition = input.addition(&pool, kind, source).await?;
-    let groups = prepare(&mut addition).await?;
+    let groups = prepare(&pool, &mut addition).await?;
     let mut tx = pool.begin().await.map_err(db)?;
     let id = store::insert(&mut tx, &addition, &groups).await?;
     let reply = input.configure(&mut tx, kind, id).await?;

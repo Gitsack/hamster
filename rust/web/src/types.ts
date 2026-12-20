@@ -13,6 +13,12 @@ export type DetailRow = Playable & {
 }
 export type User = { id: string; email: string; fullName: string | null; isAdmin: boolean }
 export type LibraryItem = {
+  sortName?: string
+  episodeCount?: number
+  albumCount?: number
+  bookCount?: number
+  file?: { id: string; path: string; size: string | number; format?: string | null } | null
+  seriesName?: string | null
   subtitle?: string
   progress?: string
   partial?: boolean

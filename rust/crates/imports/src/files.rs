@@ -18,6 +18,7 @@ fn invalid() -> io::Error {
 
 // Pin every component, including the configured roots. Never reopen a validated path.
 pub(super) fn directory(path: &Path) -> io::Result<File> {
+    let path = local(path);
     let relative = path.strip_prefix("/").map_err(|_| invalid())?;
     if relative.as_os_str().is_empty() {
         return Err(invalid());
@@ -61,6 +62,8 @@ pub struct Pair {
 
 pub fn open(downloads: &Path, media: &Path, path: &Path, dest: &Path) -> io::Result<Pair> {
     if downloads.starts_with(media)
+        || local(downloads).starts_with(local(dest))
+        || local(dest).starts_with(local(downloads))
         || media.starts_with(downloads)
         || !path.starts_with(downloads)
         || !dest.starts_with(media)
@@ -255,4 +258,46 @@ mod tests {
         assert_eq!(fs::read_dir(dst).unwrap().count(), 2);
         fs::remove_dir_all(base).unwrap();
     }
+}
+
+// Preserve logical paths in the database, previews and download inventory.
+pub(super) fn local(path: &Path) -> std::path::PathBuf {
+    mapped(path, &std::env::var("SERVICE_PATH_MAP").unwrap_or_default())
+}
+
+fn mapped(path: &Path, rules: &str) -> std::path::PathBuf {
+    rules
+        .split(',')
+        .filter_map(|entry| {
+            let (from, to) = entry.split_once(':')?;
+            let (from, to) = (Path::new(from.trim()), Path::new(to.trim()));
+            if ![from, to].iter().all(|p| {
+                p.is_absolute()
+                    && p.parent().is_some()
+                    && !p.components().any(|c| c == Component::ParentDir)
+            }) {
+                return None;
+            }
+            let suffix = path.strip_prefix(from).ok()?;
+            Some((from.components().count(), to.join(suffix)))
+        })
+        .max_by_key(|(len, _)| *len)
+        .map_or_else(|| path.to_owned(), |(_, path)| path)
+}
+
+#[test]
+fn maps_longest_complete_prefix() {
+    let rules = "/downloads:/mnt/nas/download,/downloads/tv:/mnt/shows";
+    assert_eq!(
+        mapped(Path::new("/downloads/tv/one"), rules),
+        Path::new("/mnt/shows/one")
+    );
+    assert_eq!(
+        mapped(Path::new("/downloads"), rules),
+        Path::new("/mnt/nas/download")
+    );
+    assert_eq!(
+        mapped(Path::new("/downloads2"), rules),
+        Path::new("/downloads2")
+    );
 }

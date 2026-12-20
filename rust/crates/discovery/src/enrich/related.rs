@@ -7,7 +7,7 @@ pub(super) async fn tracks(Path(id): Path<Uuid>) -> Reply {
 
 pub(super) async fn albums(State(pool): State<PgPool>, Path(id): Path<Uuid>) -> Reply {
     let key = id.to_string();
-    let data = providers::metadata(Artists, &key, true).await?;
+    let data = providers::metadata(&pool, Artists, &key, true).await?;
     let mut rows: Vec<_> = data["release-groups"]
         .as_array()
         .ok_or_else(|| bad("Invalid discography."))?
@@ -36,7 +36,7 @@ pub(super) async fn albums(State(pool): State<PgPool>, Path(id): Path<Uuid>) -> 
 
 pub(super) async fn works(State(pool): State<PgPool>, Path(id): Path<String>) -> Reply {
     let key = canonical(Authors, &id)?;
-    let data = providers::metadata(Authors, &key, true).await?;
+    let data = providers::metadata(&pool, Authors, &key, true).await?;
     let rows = data["entries"]
         .as_array()
         .ok_or_else(|| bad("Invalid bibliography."))?;

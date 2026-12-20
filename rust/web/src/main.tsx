@@ -1,3 +1,4 @@
+import { legacyRoute } from './routes'
 import { Tools, toolRoute } from './Tools'
 import type { Api } from './api'
 import { createRoot } from 'react-dom/client'
@@ -6,6 +7,9 @@ import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-quer
 import App from './App'
 import { sections, type Section, type User, type ScanPreview } from './types'
 import { asItem, asDetail, type RecordData } from './catalog'
+
+const legacy = legacyRoute(location.pathname, location.search)
+if (legacy) history.replaceState(null, '', '/#/' + legacy)
 
 function subscribe(onChange: () => void) {
   window.addEventListener('hashchange', onChange)
@@ -73,9 +77,19 @@ function Library() {
         signal
       ),
   })
+  const tabs = {
+    movies: 'movies',
+    tvshows: 'tv',
+    albums: 'music',
+    books: 'books',
+    artists: 'music',
+    authors: 'books',
+  }
+  const enabled = sections.filter((key) => capabilities.data?.media?.includes(tabs[key]) ?? true)
   const context = user
     ? {
         user,
+        enabled,
         request,
         writable: capabilities.data?.writable ?? false,
         jobs: capabilities.data?.jobs ?? false,
@@ -87,16 +101,7 @@ function Library() {
     : null
   const hash = useSyncExternalStore(subscribe, getRoute)
   const [, part, id] = hash.split('/')
-  const page = toolRoute(part, id, !!user?.isAdmin)
-  const tabs = {
-    movies: 'movies',
-    tvshows: 'tv',
-    albums: 'music',
-    books: 'books',
-    artists: 'music',
-    authors: 'books',
-  }
-  const enabled = sections.filter((key) => capabilities.data?.media?.includes(tabs[key]) ?? true)
+  const page = !part ? 'Overview' : toolRoute(part, id, !!user?.isAdmin)
   const section =
     sections.find((key) => key === part && (id || enabled.includes(key))) ??
     enabled.find((key) => key !== 'artists' && key !== 'authors') ??

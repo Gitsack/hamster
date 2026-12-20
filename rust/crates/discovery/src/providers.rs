@@ -46,11 +46,26 @@ async fn get(req: reqwest::RequestBuilder) -> Result<Value, Error> {
     serde_json::from_slice(&bytes).map_err(|_| upstream())
 }
 
-async fn tmdb(c: &reqwest::Client, path: &str, q: Option<&str>) -> Result<Value, Error> {
-    let key = std::env::var("TMDB_API_KEY")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| bad("Set TMDB_API_KEY on the server or add manually."))?;
+pub async fn tmdb_key(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+    if let Ok(key) = std::env::var("TMDB_API_KEY")
+        && !key.trim().is_empty()
+    {
+        return Ok(Some(key.trim().to_owned()));
+    }
+    sqlx::query_scalar("SELECT value #>> '{}' FROM app_settings WHERE key='tmdbApiKey' AND jsonb_typeof(value)='string' AND length(trim(value #>> '{}'))>0")
+        .fetch_optional(pool).await
+}
+
+async fn tmdb(
+    pool: &PgPool,
+    c: &reqwest::Client,
+    path: &str,
+    q: Option<&str>,
+) -> Result<Value, Error> {
+    let key = tmdb_key(pool)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| bad("Add a TMDB API key in Settings → Libraries or set TMDB_API_KEY."))?;
     let mut req = c
         .get(format!("https://api.themoviedb.org/3/{path}"))
         .query(&[("api_key", key)]);
@@ -143,12 +158,13 @@ pub async fn recording_search(q: &str, artist: &str) -> Result<Value, Error> {
     Ok(data)
 }
 
-pub async fn search(kind: Kind, q: &str) -> Result<Vec<Metadata>, Error> {
+pub async fn search(pool: &PgPool, kind: Kind, q: &str) -> Result<Vec<Metadata>, Error> {
     let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
     let c = client()?;
     let (data, key) = match kind {
         Movies | Tvshows => (
             tmdb(
+                pool,
                 &c,
                 if kind == Movies {
                     "search/movie"
@@ -196,11 +212,11 @@ pub async fn search(kind: Kind, q: &str) -> Result<Vec<Metadata>, Error> {
         .collect())
 }
 
-pub async fn seasons(id: &str) -> Result<Vec<Group>, Error> {
+pub async fn seasons(pool: &PgPool, id: &str) -> Result<Vec<Group>, Error> {
     let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
     timeout(Duration::from_secs(55), async {
         let c = client()?;
-        let data = tmdb(&c, &format!("tv/{id}"), None).await?;
+        let data = tmdb(pool, &c, &format!("tv/{id}"), None).await?;
         let rows = data["seasons"].as_array().ok_or_else(upstream)?;
         if rows.len() > 80 {
             return Err(bad("Over 80 seasons. Add manually instead."));
@@ -212,7 +228,7 @@ pub async fn seasons(id: &str) -> Result<Vec<Group>, Error> {
                 .as_i64()
                 .and_then(|n| i32::try_from(n).ok())
                 .ok_or_else(upstream)?;
-            let season = tmdb(&c, &format!("tv/{id}/season/{number}"), None).await?;
+            let season = tmdb(pool, &c, &format!("tv/{id}/season/{number}"), None).await?;
             let episodes = season["episodes"].as_array().ok_or_else(upstream)?;
             count += episodes.len();
             if count > 5000 {
@@ -338,13 +354,13 @@ pub async fn track_data(id: &str) -> Result<(Vec<Group>, Vec<Value>), Error> {
     track_groups(&data)
 }
 
-pub async fn metadata(kind: Kind, id: &str, related: bool) -> Result<Value, Error> {
+pub async fn metadata(pool: &PgPool, kind: Kind, id: &str, related: bool) -> Result<Value, Error> {
     let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
     let c = client()?;
     match kind {
         Movies | Tvshows => {
             let category = if kind == Movies { "movie" } else { "tv" };
-            tmdb(&c, &format!("{category}/{id}"), None).await
+            tmdb(pool, &c, &format!("{category}/{id}"), None).await
         }
         Books | Authors => {
             let suffix = if related {
@@ -371,6 +387,7 @@ pub async fn metadata(kind: Kind, id: &str, related: bool) -> Result<Value, Erro
 /// Bounded candidates for an explicit, authenticated refresh. Only a public
 /// numeric TMDB identifier may be sent as a personalization signal.
 pub async fn recommend(
+    pool: &PgPool,
     kind: &str,
     mode: &str,
     seed: Option<u32>,
@@ -405,15 +422,33 @@ pub async fn recommend(
                 ("top-rated", _) => (format!("{kind}/top_rated"), "Top rated on TMDB"),
                 _ => (format!("{kind}/popular"), "Popular on TMDB"),
             };
-            let data = tmdb(&client()?, &endpoint, None).await?;
-            let rows = data["results"]
+            let data = tmdb(pool, &client()?, &endpoint, None).await?;
+            return Ok(data["results"]
                 .as_array()
                 .ok_or_else(upstream)?
                 .iter()
                 .take(20)
-                .filter_map(|row| parse(category, row))
-                .collect();
-            (rows, reason)
+                .filter_map(|row| {
+                    let metadata = parse(category, row)?;
+                    let is_new = metadata.year.is_some_and(|release| release >= year - 1);
+                    let mut pick = card(kind, metadata, reason)?;
+                    pick["rating"] = json!(row["vote_average"].as_f64());
+                    pick["isNew"] = json!(is_new);
+                    pick["backdropUrl"] = json!(
+                        text(&row["backdrop_path"])
+                            .map(|path| format!("https://image.tmdb.org/t/p/w780{path}"))
+                    );
+                    pick["genres"] = json!(
+                        row["genre_ids"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(genre)
+                            .collect::<Vec<_>>()
+                    );
+                    Some(pick)
+                })
+                .collect());
         }
         "album" => {
             let query = match mode {
@@ -428,7 +463,7 @@ pub async fn recommend(
                 "top-rated" => return Err(bad("MusicBrainz has no top-rated feed.")),
                 _ => "primarytype:album AND tag:rock".to_owned(),
             };
-            (search(Albums, &query).await?, "MusicBrainz selection")
+            (search(pool, Albums, &query).await?, "MusicBrainz selection")
         }
         "book" => {
             let query = match mode {
@@ -437,7 +472,7 @@ pub async fn recommend(
                 "top-rated" => "ratings_average:[4 TO 5] AND ratings_count:[100 TO *]".to_owned(),
                 _ => "subject:fiction".to_owned(),
             };
-            (search(Books, &query).await?, "Open Library selection")
+            (search(pool, Books, &query).await?, "Open Library selection")
         }
         _ => return Err(bad("Unknown recommendation type.")),
     };
@@ -445,6 +480,38 @@ pub async fn recommend(
         .into_iter()
         .filter_map(|d| card(kind, d, reason))
         .collect())
+}
+
+// TMDB movie and TV genre IDs, matching the labels used by 1.x feedback.
+fn genre(id: &Value) -> Option<&'static str> {
+    Some(match id.as_u64()? {
+        28 | 10759 => "Action",
+        12 => "Adventure",
+        16 => "Animation",
+        35 => "Comedy",
+        80 => "Crime",
+        99 => "Documentary",
+        18 => "Drama",
+        10751 => "Family",
+        14 => "Fantasy",
+        36 => "History",
+        27 => "Horror",
+        10402 => "Music",
+        9648 => "Mystery",
+        10749 => "Romance",
+        878 | 10765 => "Sci-Fi",
+        10770 => "TV Movie",
+        53 => "Thriller",
+        10752 => "War",
+        37 => "Western",
+        10762 => "Kids",
+        10763 => "News",
+        10764 => "Reality",
+        10766 => "Soap",
+        10767 => "Talk",
+        10768 => "Politics",
+        _ => return None,
+    })
 }
 
 fn card(kind: &str, d: Metadata, reason: &str) -> Option<Value> {
@@ -455,6 +522,9 @@ fn card(kind: &str, d: Metadata, reason: &str) -> Option<Value> {
     let mut card = json!({"key":format!("{kind}:{id}"),"mediaType":kind,"externalId":id,"title":d.title,
         "year":d.year,"subtitle":d.creator,"posterUrl":d.image,"overview":d.overview.map(|s|s.chars().take(1200).collect::<String>()),
         "genres":[],"reason":reason,"score":0,"isNew":false,"rating":null,"backdropUrl":null});
+    if kind == "book" {
+        card["creatorId"] = json!(d.creator_id);
+    }
     if kind == "album" {
         card["albumRef"] = json!({"artistMbid":d.creator_id?,"releaseGroupMbid":id});
     }
@@ -463,7 +533,12 @@ fn card(kind: &str, d: Metadata, reason: &str) -> Option<Value> {
 
 /// Bounded TMDB lookups used by recommendation and streaming availability views.
 /// Keep route construction here so callers cannot supply arbitrary URLs.
-pub async fn video_lookup(kind: &str, id: u32, operation: &str) -> Result<Value, Error> {
+pub async fn video_lookup(
+    pool: &PgPool,
+    kind: &str,
+    id: u32,
+    operation: &str,
+) -> Result<Value, Error> {
     if !matches!(kind, "movie" | "tv") {
         return Err(bad("Invalid media type"));
     }
@@ -478,7 +553,7 @@ pub async fn video_lookup(kind: &str, id: u32, operation: &str) -> Result<Value,
         _ => return Err(bad("Invalid video lookup")),
     };
     let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
-    tmdb(&client()?, &path, None).await
+    tmdb(pool, &client()?, &path, None).await
 }
 
 #[cfg(test)]

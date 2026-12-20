@@ -147,7 +147,7 @@ impl Config {
         let url = base(&self.url)?.join(route).map_err(|_| failed())?;
         let req = http()
             .map_err(|_| failed())?
-            .get(url)
+            .get(hamster_integrations::service_url(url))
             .header("X-Api-Key", &self.key);
         let data = read(req, 4 * 1024 * 1024).await.map_err(|_| failed())?;
         serde_json::from_slice(&data).map_err(|_| failed())

@@ -31,5 +31,11 @@ LEFT JOIN reverse_link r ON f.track_id IS NULL AND r.track_file_id = f.id AND r.
 LEFT JOIN tracks t ON t.id = coalesce(f.track_id, r.id) AND t.album_id = a.id
 WHERE ($1 IS NULL OR a.id = $1)
     AND ($2::text = '' OR strpos(lower(concat_ws(' ', ar.name, a.title, t.title, f.relative_path)), lower($2)) > 0)
-ORDER BY ar.name, a.title, a.id, f.relative_path, f.id
+ORDER BY CASE WHEN $5='Name (A–Z)' THEN lower(coalesce(t.title,f.relative_path)) END,
+    CASE WHEN $5='Name (Z–A)' THEN lower(coalesce(t.title,f.relative_path)) END DESC,
+    CASE WHEN $5='Recently Added' THEN coalesce(f.date_added,f.created_at) END DESC,
+    CASE WHEN $5='Oldest Added' THEN coalesce(f.date_added,f.created_at) END,
+    CASE WHEN $5='Album' THEN lower(a.title) END,
+    CASE WHEN $5='File Size' THEN f.size_bytes END DESC,
+    ar.name, a.title, a.id, f.relative_path, f.id
 LIMIT $3 OFFSET $4

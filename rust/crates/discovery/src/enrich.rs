@@ -113,9 +113,9 @@ async fn update(
     {
         return Err(bad("This item already has a different provider ID."));
     }
-    let raw = providers::metadata(kind, &source, false).await?;
+    let raw = providers::metadata(&pool, kind, &source, false).await?;
     let groups = match (kind, opts.sync.unwrap_or(refresh)) {
-        (Tvshows, true) => providers::seasons(&source).await?,
+        (Tvshows, true) => providers::seasons(&pool, &source).await?,
         (Albums, true) => providers::tracks(&source).await?,
         _ => vec![],
     };

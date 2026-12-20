@@ -5,6 +5,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 #[serde(default)]
 pub(super) struct Search {
     q: String,
+    sort: String,
     artist: String,
     offset: u32,
     limit: Option<u32>,
@@ -32,6 +33,7 @@ async fn list(
         .bind(search.q.trim())
         .bind(search.limit.map(|n| i64::from(n.clamp(1, 100))))
         .bind(i64::from(search.offset))
+        .bind(search.sort)
         .fetch_all(pool)
         .await
         .map(Json)

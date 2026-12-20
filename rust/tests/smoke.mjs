@@ -238,10 +238,17 @@ async function checkPlayback(fileId) {
 
 async function check() {
   await request('/movies', 401)
+  await request('/dashboard', 401)
   await request('/login', 401, null, { email, password: 'wrong' })
   const member = await request('/login', 200, null, { email: reader, password })
   await request('/scan-roots', 403, member.token)
   await request('/scan-preview', 403, member.token, { rootFolderId: id })
+  const summary = await request('/dashboard', 200, member.token)
+  assert.ok(summary.shelves.movies.owned >= 1)
+  assert.ok(summary.recent.some(row => row.id === id && row.title === 'Silver River'))
+  assert.ok(summary.recent.length <= 12)
+  const missing = await request('/missing?sections=movies,tvshows,albums,books&q=&offset=0&sort=Media%20Type', 200, member.token)
+  assert.ok(!missing.items.some(row => row.id === id))
   const list = await request('/movies', 200, member.token)
   const movie = list.find((item) => item.id === id)
   assert.equal(movie.title, 'Silver River')

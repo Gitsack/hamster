@@ -95,6 +95,12 @@ function lengthLabel(ms?: number | null) {
 export function asItem(section: Section, row: RecordData): LibraryItem {
   const item: LibraryItem = {
     id: row.id,
+    sortName: row.sortName,
+    episodeCount: row.episodeCount,
+    albumCount: row.albumCount,
+    bookCount: row.bookCount,
+    file: row.file,
+    seriesName: row.seriesName,
     title: row.title || row.name || 'Untitled',
     year: row.year ?? (Number(row.releaseDate?.slice(0, 4)) || null),
     rating: row.rating == null ? null : Number(row.rating),

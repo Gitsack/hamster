@@ -43,6 +43,7 @@ pub fn router() -> Router<PgPool> {
         .route("/for-you", get(deck))
         .route("/for-you/refresh", post(refresh::refresh))
         .route("/for-you/preferences", put(preferences))
+        .route("/for-you/request", post(request_card))
         .route("/for-you/feedback", post(feedback))
         .route("/for-you/feedback/{kind}/{id}", delete(undo))
         .route("/for-you/lists/skipped", get(skipped).delete(clear))
@@ -172,7 +173,79 @@ struct Feedback {
     details: Details,
 }
 
+#[derive(Deserialize)]
+struct Pick {
+    #[serde(flatten)]
+    target: Target,
+    mode: String,
+}
+
+async fn request_card(
+    Extension(user): Extension<User>,
+    State(pool): State<PgPool>,
+    Json(pick): Json<Pick>,
+) -> Reply {
+    pick.target.validate()?;
+    if !MODES.contains(&pick.mode.as_str()) {
+        return Err(bad());
+    }
+    // Never trust a browser-supplied profile, title or provider reference.
+    let Json(data) = deck(
+        Extension(user.clone()),
+        State(pool.clone()),
+        Query(DeckQuery {
+            mode: Some(pick.mode),
+        }),
+    )
+    .await?;
+    let kind = &pick.target.media_type;
+    let card = data["cards"]
+        .as_array()
+        .and_then(|cards| {
+            cards
+                .iter()
+                .find(|c| c["mediaType"] == *kind && c["externalId"] == pick.target.external_id)
+        })
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error":"This card has changed. Reload your suggestions."})),
+            )
+        })?;
+    let mut details: Details = serde_json::from_value(card.clone()).map_err(|_| bad())?;
+    details.genres.truncate(20);
+    let plan = if user.is_admin {
+        Some(
+            hamster_discovery::DeckRequest::prepare(&pool, card, &data["requestDefaults"][kind])
+                .await?,
+        )
+    } else {
+        None
+    };
+    let mut tx = pool.begin().await.map_err(db)?;
+    let id = match plan {
+        Some(plan) => Some(plan.apply(&mut tx).await?),
+        None => None,
+    };
+    store_feedback(&mut tx, user.id, pick.target, "requested", details).await?;
+    tx.commit().await.map_err(db)?;
+    Ok(Json(json!({"id":id})))
+}
+
 async fn record(pool: &PgPool, user: Uuid, t: Target, action: &str, d: Details) -> Write {
+    let mut tx = pool.begin().await.map_err(db)?;
+    store_feedback(&mut tx, user, t, action, d).await?;
+    tx.commit().await.map_err(db)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn store_feedback(
+    tx: &mut sqlx::PgConnection,
+    user: Uuid,
+    t: Target,
+    action: &str,
+    d: Details,
+) -> Result<(), Error> {
     t.validate()?;
     let title = d.title.as_deref().map(str::trim);
     if !matches!(action, "skipped" | "interested" | "requested")
@@ -185,7 +258,6 @@ async fn record(pool: &PgPool, user: Uuid, t: Target, action: &str, d: Details) 
     {
         return Err(bad());
     }
-    let mut tx = pool.begin().await.map_err(db)?;
     sqlx::query("INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,title,year,poster_url,genres,created_at)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,now()) ON CONFLICT(user_id,media_type,external_id) DO UPDATE SET
         action=excluded.action,title=excluded.title,year=excluded.year,poster_url=excluded.poster_url,
@@ -198,8 +270,7 @@ async fn record(pool: &PgPool, user: Uuid, t: Target, action: &str, d: Details) 
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    tx.commit().await.map_err(db)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 async fn feedback(
@@ -260,7 +331,7 @@ async fn enabled_types(pool: &PgPool) -> Result<Vec<&'static str>, Error> {
     .fetch_optional(pool)
     .await
     .map_err(db)?
-    .unwrap_or(json!(["movies"]));
+    .unwrap_or(json!(["movies", "tv", "music", "books"]));
     if let Some(raw) = enabled.as_str() {
         enabled = serde_json::from_str(raw).unwrap_or(json!(["movies"]))
     }

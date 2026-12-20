@@ -92,8 +92,9 @@ async fn preview(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut report = result.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if scan.lookup
-        && let Ok(key) = std::env::var("TMDB_API_KEY")
-        && !key.trim().is_empty()
+        && let Some(key) = hamster_discovery::tmdb_key(&pool)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     {
         tmdb::suggest(&mut report, key.trim()).await;
     }

@@ -29,7 +29,7 @@ const ALBUMS:&str="SELECT a.id,a.release_date AS sort,json_build_object(
     AND NOT EXISTS(SELECT FROM track_files f WHERE f.album_id=a.id)";
 
 pub fn router() -> Router<PgPool> {
-    let mut routes = Router::new();
+    let mut routes = Router::new().route("/missing", get(combined));
     for (path, sql) in [
         ("/movies/requested", MOVIES),
         ("/tvshows/requested", EPISODES),
@@ -64,4 +64,27 @@ async fn load(pool: PgPool, sql: &str, page: Page) -> Reply {
     Ok(Json(
         json!({"data":rows,"meta":{"total":total,"perPage":count,"currentPage":current,"lastPage":((total+count-1)/count).max(1)}}),
     ))
+}
+
+#[derive(Deserialize)]
+struct Filter {
+    sections: String,
+    q: String,
+    sort: String,
+    offset: u32,
+}
+
+async fn combined(State(pool): State<PgPool>, Query(filter): Query<Filter>) -> Reply {
+    if filter.q.len() > 800 || filter.sections.len() > 100 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    sqlx::query_scalar(include_str!("missing.sql"))
+        .bind(filter.sections.split(',').collect::<Vec<_>>())
+        .bind(filter.q.trim())
+        .bind(filter.sort)
+        .bind(i64::from(filter.offset))
+        .fetch_one(&pool)
+        .await
+        .map(Json)
+        .map_err(db)
 }

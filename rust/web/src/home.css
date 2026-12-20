@@ -1,103 +1,92 @@
-.home-tools,
-.home-filters,
-.home-heading,
-.home-copy,
-.home-state,
-.home-art {
-  display: flex;
-  align-items: center;
-}
-.home-tools {
-  gap: 8px;
-}
-.home-search {
-  flex: 1;
-  position: relative;
+.home {
+  max-width: 72rem;
+  margin-inline: auto;
   min-width: 0;
 }
-.home-search svg {
-  position: absolute;
-  left: 11px;
-  top: 10px;
-  color: var(--dim);
-  pointer-events: none;
+.home-tools,
+.home-heading,
+.home-copy,
+.home-art,
+.home-heading a,
+.home-shelf > div > div,
+.home-download > div,
+.home-services {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.home-search input {
-  width: 100%;
-  padding-left: 34px;
+.home-tools input[type='search'] {
+  flex: 1;
 }
 .home-tools select {
-  width: auto;
   max-width: 180px;
 }
-.home-filters {
-  gap: 16px;
-  flex-wrap: wrap;
-  border-bottom: 1px solid var(--line);
-  margin: 10px 0 16px;
-}
-.home-filters button,
-.home-heading button,
-.home-recent button,
-.home-result {
-  border: none;
-  background: transparent;
-  padding: 0;
-  color: var(--dim);
-  border-radius: 0;
-}
-.home-filters button {
-  height: 42px;
-  border-bottom: 2px solid transparent;
-  gap: 6px;
-}
-.home-filters button:hover,
-.home-heading button:hover {
-  color: var(--ink);
-}
-.home-filters [aria-pressed='true'] {
-  border-bottom-color: var(--accent);
-  font-weight: 600;
-  color: var(--ink);
-}
-.home-filters button span {
-  font: 11px/1.5 var(--mono);
-  background: var(--tray);
-  padding: 1px 5px;
-  border-radius: 4px;
-  color: var(--dim);
+@media (max-width: 690px) {
+  .home-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home-tools > input {
+    grid-column: 1/-1;
+  }
+  .home-tools select {
+    width: 100%;
+    max-width: none;
+  }
 }
 .home-heading {
   justify-content: space-between;
-  gap: 8px;
   margin-bottom: 8px;
 }
-.home-heading h2 {
-  font-size: 15px;
-  letter-spacing: -0.25px;
-}
-.home-heading button {
-  height: 30px;
+.home-heading,
+.home-heading h2,
+.home-heading a {
   font-size: 12px;
-  gap: 5px;
+  font-weight: 500;
+  color: var(--dim);
 }
-.home-heading button svg {
+.home-heading a {
+  gap: 2px;
+}
+.home-heading svg {
   width: 14px;
+}
+.home a {
+  text-decoration: none;
+  color: inherit;
+}
+.home a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.home-result {
+  border: none;
+  background: transparent;
+  color: var(--dim);
 }
 .home > p {
   font-size: 13px;
   margin: 12px 0;
 }
 .home-recent {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 15px;
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scroll-snap-type: x proximity;
+  padding-bottom: 8px;
 }
-.home-recent button {
-  display: block;
-  text-align: left;
-  height: auto;
-  align-self: start;
+.home-recent a {
+  flex: none;
+  width: 85px;
+  scroll-snap-align: start;
+}
+.home-recent a.albums {
+  width: 128px;
+}
+.home-recent time {
+  font-size: 12px;
+  color: var(--dim);
 }
 .home-art {
   width: 36px;
@@ -127,13 +116,10 @@
   height: 28px;
   opacity: 0.6;
 }
-.home-recent .home-art:is(.albums, .authors, .artists) {
-  margin-block: 25% calc(25% + 8px);
-}
 .home-result strong,
 .home-result small,
 .home-recent strong,
-.home-recent small {
+.home-recent time {
   display: block;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -147,22 +133,10 @@
   font-size: 13px;
   letter-spacing: -0.15px;
 }
-.home-recent small,
 .home-result small {
   font-size: 12px;
   color: var(--dim);
   font-weight: 400;
-}
-.home-columns {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 26px;
-  margin-top: 24px;
-}
-.home-columns p {
-  padding: 12px 0;
-  font-size: 13px;
-  border-top: 1px solid var(--line);
 }
 .home-result {
   width: 100%;
@@ -177,7 +151,7 @@
   background: var(--panel);
 }
 .home-result:hover strong,
-.home-recent button:hover strong {
+.home-recent a:hover strong {
   color: var(--accent);
 }
 .home-result:focus-visible {
@@ -190,113 +164,122 @@
   min-width: 0;
   gap: 3px;
 }
-.home-state {
-  gap: 5px;
+
+.home-recent .home-art {
+  height: 128px;
+}
+.home-recent strong {
   font-size: 12px;
 }
-.home-columns .home-state span {
-  position: absolute;
-  clip-path: inset(50%);
-  width: 1px;
-  height: 1px;
+.home-dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 19rem;
+  align-items: start;
+  gap: clamp(24px, 3vw, 40px);
+  margin-bottom: 32px;
+}
+.home-dashboard .deck-controls {
+  margin-top: 0;
+}
+.home-status {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.home-status section {
+  padding: 14px 16px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.home-status section + section {
+  border-top: 1px solid var(--line);
+}
+.home-status .home-heading {
+  margin: 0;
+}
+.home-status p,
+.home-status span,
+.home-status small {
+  color: var(--dim);
+}
+.home-status .attention {
+  color: var(--red);
+  font-size: 13px;
+}
+.home-shelf {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.home-shelf > svg {
+  width: 28px;
+  height: 28px;
+  background: var(--tray);
+  padding: 6px;
+  border-radius: 6px;
+  color: var(--dim);
+}
+.home-shelf > div > div a {
+  color: var(--amber);
+  font-size: 12px;
+  flex: none;
+}
+.home-status progress {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 4px;
+  appearance: none;
+  border: none;
+  background: var(--tray);
+  border-radius: 2px;
   overflow: hidden;
 }
-.home-columns .home-result > svg {
-  display: none;
+.home-status progress::-webkit-progress-bar {
+  background: var(--tray);
 }
-.home-columns .home-art {
-  width: 29px;
+.home-status progress::-webkit-progress-value {
+  background: var(--green);
 }
-.home-columns .home-result {
-  min-height: 60px;
+.home-status progress::-moz-progress-bar {
+  background: var(--green);
 }
-.home-results .home-art {
-  width: 34px;
+.home-download > div {
+  justify-content: space-between;
+  font-size: 12px;
+  margin-bottom: 4px;
 }
-@media (max-width: 840px) {
-  .home-columns {
-    grid-template-columns: 1fr;
-    gap: 16px;
-  }
-  .home-columns section {
-    min-width: 0;
-  }
-  .home-columns .home-result {
-    min-height: auto;
-  }
-  .home-recent {
-    gap: 10px;
-  }
-  .home-tools button span {
-    display: none;
-  }
-  .home-filters {
-    gap: 8px 14px;
-  }
+.home-download span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: 14px;
 }
-@media (max-width: 690px) {
-  .home-tools {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) max-content max-content;
-  }
-  .home-search {
-    grid-column: 1/-1;
-  }
-  .home-tools select {
-    width: 100%;
-    max-width: none;
-  }
-  .home-tools button span {
-    display: inline;
-  }
-  .home-recent {
-    display: flex;
-    overflow-x: auto;
-    scroll-snap-type: x proximity;
-    padding: 4px;
-    margin: -4px;
-  }
-  .home-recent button {
-    flex: 0 0 max(31%, 110px);
-    scroll-snap-align: start;
-  }
-  .home-filters {
-    gap: 0 14px;
-  }
-  .home-filters button {
-    height: 36px;
-  }
-  .home-result > svg {
-    display: none;
-  }
+.home-services {
+  font-size: 13px;
 }
-@media (max-width: 480px) {
-  .home-filters button {
-    font-size: 12px;
-  }
-  .home-filters button:not([aria-pressed='true']) span,
-  .home-tools button span {
-    display: none;
-  }
-  .home-filters {
-    gap: 0 10px;
-  }
-  .home-search input::placeholder {
-    font-size: 13px;
-  }
+.home-services::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--green);
+  border-radius: 50%;
 }
-@media (max-width: 390px) {
-  .home-filters {
-    gap: 0 8px;
-  }
-  .home-filters button span {
-    display: none;
-  }
-  .home-state span {
-    position: absolute;
-    clip-path: inset(50%);
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
+.home-services[data-state='warning']::before {
+  background: var(--amber);
+}
+.home-services[data-state='pending']::before {
+  background: var(--dim);
+}
+@media (max-width: 1110px) and (min-width: 1001px), (max-width: 840px) {
+  .home-dashboard {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

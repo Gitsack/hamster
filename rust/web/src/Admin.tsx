@@ -23,6 +23,8 @@ type Data = {
   path?: string
   mediaType?: Kind | null
   enabledMediaTypes?: Kind[]
+  hasTmdbApiKey?: boolean
+  tmdbManaged?: boolean
   items?: Item[]
   cutoff?: number
   upgradeAllowed?: boolean
@@ -383,6 +385,24 @@ function Editor({
             ) : general ? (
               <fieldset>
                 <legend>Libraries for this server</legend>
+                <label>
+                  TMDB API key
+                  <input
+                    name="tmdbApiKey"
+                    type="password"
+                    autoComplete="new-password"
+                    maxLength={255}
+                    disabled={row.tmdbManaged}
+                    placeholder={
+                      row.tmdbManaged
+                        ? 'Configured by server'
+                        : row.hasTmdbApiKey
+                          ? 'Leave blank to keep current key'
+                          : 'Optional'
+                    }
+                  />
+                  <small>Used for movie and TV search, recommendations and trailers.</small>
+                </label>
                 {(Object.keys(media) as Kind[]).map((k) => (
                   <label key={k}>
                     <input

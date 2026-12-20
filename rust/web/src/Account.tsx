@@ -3,22 +3,20 @@ import { useQuery } from '@tanstack/react-query'
 import type { Api } from './api'
 import type { User } from './types'
 import './account.css'
+import { sortOptions } from './sort'
 
 type Props = { user: User; request: Api; writable: boolean }
 type Profile = User & { librarySorts: Record<string, string> }
 const views = {
-  movies: 'Movies',
-  tv: 'TV shows',
-  albums: 'Albums',
-  music: 'Artists',
-  books: 'Books',
-  authors: 'Authors',
-}
-const orders = {
-  'Name (A–Z)': 'Title A–Z',
-  'Recently Added': 'Added recently',
-  'Newest Year': 'Release year',
-  'Highest Rated': 'Top rated',
+  'movies': 'Movies',
+  'tv': 'TV shows',
+  'albums': 'Albums',
+  'music': 'Artists',
+  'books': 'Books',
+  'authors': 'Authors',
+  'music-files': 'Tracks',
+  'books-files': 'Book files',
+  'missing': 'Missing',
 }
 function errorMessage(e: unknown) {
   return e instanceof Error ? e.message : 'Unable to update account.'
@@ -75,7 +73,7 @@ function ProfileForm({
     const form = new FormData(event.currentTarget)
     const librarySorts = Object.fromEntries(
       Object.keys(views)
-        .filter((k) => form.get(k) !== (profile.librarySorts[k] ?? 'Name (A–Z)'))
+        .filter((k) => form.get(k) !== (profile.librarySorts[k] ?? sortOptions(k)[0]))
         .map((k) => [k, form.get(k)])
     )
     setError('')
@@ -111,23 +109,18 @@ function ProfileForm({
         <h2>Default sorting</h2>
         <div className="account-sorts">
           {Object.entries(views).map(([view, label]) => {
-            const current = profile.librarySorts[view] ?? 'Name (A–Z)'
-            const options = Object.entries(orders).filter(
-              ([k]) =>
-                k === current ||
-                ((k !== 'Highest Rated' || ['movies', 'tv'].includes(view)) &&
-                  (k !== 'Newest Year' || !['music', 'authors'].includes(view)))
-            )
+            const options = sortOptions(view)
+            const current = profile.librarySorts[view] ?? options[0]
             return (
               <label key={view}>
                 {label}
                 <select name={view} defaultValue={current}>
-                  {!Object.hasOwn(orders, current) && (
+                  {!options.includes(current) && (
                     <option value={current}>{current} (legacy)</option>
                   )}
-                  {options.map(([value, name]) => (
+                  {options.map((value) => (
                     <option key={value} value={value}>
-                      {name}
+                      {value}
                     </option>
                   ))}
                 </select>

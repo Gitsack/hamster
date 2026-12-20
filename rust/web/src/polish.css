@@ -4,11 +4,6 @@
   opacity: 1;
 }
 
-
-.workspace .home-filters button {
-  min-width: 28px;
-}
-
 .workspace .settings-view nav,
 .workspace .activity-tabs {
   flex-wrap: wrap;

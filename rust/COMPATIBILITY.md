@@ -2,6 +2,20 @@
 
 Keep the original service as a rollback option. First run the Rust server on a migrated Hamster 1.46.0 database copy. Mount the corresponding paths read-only. Verify users, roots, requests, item counts, historical downloads and playback. Compare a sample of each client integration. A successful route audit alone cannot establish compatibility.
 
+## Dashboard and library
+
+The original dashboard, status panel, For You deck and library sort options in `inertia/` are the reference for these features.
+
+| Area | Rust behavior |
+| --- | --- |
+| Overview | Start matching, queue progress, library counts, service warnings and a row of recent imports. Search and collection filters live in the library. |
+| For you | Uses existing recommendation pools and preferences. Swipe left to skip, right to request, or use ↑ to save. Undo a skip or save. Opening a streaming offer changes the next skip on that title to a save. Customize picks changes the media mix and mode. |
+| Video cards | Starting a match looks up TMDB details and streaming offers for the current and next picks. Inline trailers use YouTube’s privacy-enhanced player. Reduced motion and data saver use manual playback. The deck works without a video. |
+| Requests | Members submit personal requests for review. Administrators add to the library using saved defaults. TV requests select season one. Download searches remain separate. |
+| Library | Saved sort choices, book files, track files and a combined Missing page. Common dashboard, library and item bookmarks redirect into the new client. |
+
+Refresh explicitly rebuilds the selected feeds and can send a recent saved or requested TMDB ID to personalize suggestions. The original background refill, multi-source ranking and full service health monitor remain different. Read-only mode provides list browsing.
+
 ## What changes
 
 | Area | Rust behavior |

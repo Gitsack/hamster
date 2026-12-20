@@ -1,8 +1,20 @@
 # Hamster
 
-> **Docker upgrade notice** · Stable 2.0.0 switches `ghcr.io/gitsack/hamster:latest` to Rust. To stay on the original app, pin a tested 1.x version such as `ghcr.io/gitsack/hamster:1.46.0` before updating. See the [Compose migration guide](rust/MIGRATION.md), [behavior changes](rust/COMPATIBILITY.md) and [Rust setup](rust/README.md). The instructions below cover the original application.
+> **Docker upgrade notice** · Stable 2.0.0 switches `ghcr.io/gitsack/hamster:latest` to Rust. To stay on the original app, pin a tested 1.x version such as `ghcr.io/gitsack/hamster:1.46.0` before updating. See the [Compose migration guide](rust/MIGRATION.md), [behavior changes](rust/COMPATIBILITY.md) and [Rust setup](rust/README.md). The Docker quick start below covers the original application.
 
 A self-hosted media management application for organizing and streaming your personal media library.
+
+## Develop Rust Hamster
+
+With PostgreSQL and your other services already running in Docker, run this from the checkout root on Linux.
+
+```sh
+make dev
+```
+
+Open [localhost:3333](http://localhost:3333) or your configured port. The command installs the web dependencies, builds the server and starts Vite with hot reload. It leaves the Docker services alone. Use Node 24, npm and Make. If Cargo and a C compiler are unavailable, Docker runs the Rust build.
+
+The server uses your root `.env` and **enables writes** by default. Set `HAMSTER_WRITABLE=false` for a read-only preview. See [local development](rust/README.md#local-development-with-existing-services) for directories, ports and overrides.
 
 ## Features
 
@@ -102,7 +114,7 @@ docker compose exec hamster node ace migration:run
 docker compose exec hamster sh
 ```
 
-## Development
+## Original Node application development
 
 ### Prerequisites
 

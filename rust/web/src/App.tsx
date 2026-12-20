@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
+import { sorted, views as viewNames } from './sort'
+import { useSort } from './useSort'
 import {
   Fragment,
   useLayoutEffect,
@@ -98,6 +99,7 @@ function LibraryNav({
         {link('Watchlist')}
         {link('Calendar')}
         {link('Activity')}
+        {link('Missing')}
         <h2>Library</h2>
         {(['movies', 'tvshows', 'albums', 'books'] as const)
           .filter((key) => !enabled || enabled.includes(key))
@@ -632,19 +634,10 @@ const groups = {
   Requested: (movie: LibraryItem) => movie.requested,
 }
 
-const sorts = {
-  'Title A–Z': (a: LibraryItem, b: LibraryItem) => a.title.localeCompare(b.title),
-  'Added recently': (a: LibraryItem, b: LibraryItem) =>
-    (Date.parse(b.addedAt) || 0) - (Date.parse(a.addedAt) || 0),
-  'Release year': (a: LibraryItem, b: LibraryItem) => (b.year ?? 0) - (a.year ?? 0),
-  'Top rated': (a: LibraryItem, b: LibraryItem) => (b.rating ?? 0) - (a.rating ?? 0),
-}
-
 type View = {
   query: string
   genre: string
   group: keyof typeof groups
-  sort?: keyof typeof sorts
   limit: number
   scroll: number
 }
@@ -655,22 +648,21 @@ function Collection({
   section,
   navigate,
   views,
-  defaultSort,
-}: Navigation & { movies: LibraryItem[]; views: Views; defaultSort?: string }) {
+  context,
+}: Navigation & { movies: LibraryItem[]; views: Views; context?: Props['context'] }) {
   const saved = views[section]
   const [query, setQuery] = useState(saved?.query ?? '')
   const [genre, setGenre] = useState(saved?.genre ?? '')
   const [group, setGroup] = useState<keyof typeof groups>(saved?.group ?? 'All')
-  const [override, setSort] = useState<keyof typeof sorts | undefined>(saved?.sort)
-  const sort =
-    override ??
-    (defaultSort === 'Recently Added'
-      ? 'Added recently'
-      : defaultSort === 'Highest Rated'
-        ? 'Top rated'
-        : defaultSort === 'Newest Year'
-          ? 'Release year'
-          : 'Title A–Z')
+  const [files, setFiles] = useState(
+    () => section === 'books' && preference('library.books') === 'files'
+  )
+  const {
+    sort,
+    options: sortNames,
+    change,
+    error: sortError,
+  } = useSort(files ? 'books-files' : viewNames[section], context)
   const [list, setList] = useState(() => preference('view') === 'list')
   const [limit, setLimit] = useState(saved?.limit ?? 60)
   const { label, icon: Icon } = sections[section]
@@ -683,8 +675,8 @@ function Collection({
     }
   }, [section, views])
   useLayoutEffect(() => {
-    views[section] = { query, genre, group, sort: override, limit, scroll: window.scrollY }
-  }, [section, views, query, genre, group, override, limit])
+    views[section] = { query, genre, group, limit, scroll: window.scrollY }
+  }, [section, views, query, genre, group, limit])
   const search = useRef<HTMLInputElement>(null)
   useEffect(() => {
     const focusSearch = (event: KeyboardEvent) => {
@@ -711,17 +703,27 @@ function Collection({
     () =>
       movies.filter(
         (m) =>
+          (!files || m.file) &&
           (!genre || m.genres.includes(genre)) &&
-          [m.title, m.subtitle, m.creator?.title]
+          [
+            m.title,
+            m.subtitle,
+            m.creator?.title,
+            m.seriesName,
+            m.file?.path,
+            m.file?.format,
+            m.year,
+            ...m.genres,
+          ]
             .join(' ')
             .toLowerCase()
             .includes(query.trim().toLowerCase())
       ),
-    [movies, genre, query]
+    [movies, genre, query, files]
   )
   const visible = useMemo(
-    () => matches.filter(groups[group]).sort(sorts[sort]),
-    [matches, group, sort]
+    () => sorted(matches.filter(groups[group]), sort, files),
+    [matches, group, sort, files]
   )
   const tabs = useMemo(() => {
     const keys: Array<keyof typeof groups> = creator
@@ -730,13 +732,6 @@ function Collection({
     if (section === 'tvshows' || section === 'albums') keys.splice(2, 0, 'Partial')
     return keys.map((name) => ({ name, count: matches.filter(groups[name]).length }))
   }, [matches, section, creator])
-  const sortNames = (Object.keys(sorts) as Array<keyof typeof sorts>).filter((name) => {
-    if (name === sort) return true
-    if (name === 'Top rated') return movies.some((m) => Number(m.rating) > 0)
-    if (name === 'Release year') return movies.some((m) => m.year)
-    if (name === 'Added recently') return movies.some((m) => m.addedAt)
-    return true
-  })
   function chooseView(value: boolean) {
     setList(value)
     preference('view', value ? 'list' : 'grid')
@@ -761,6 +756,19 @@ function Collection({
           {!query && <kbd>/</kbd>}
         </label>
         <div className="controls">
+          {section === 'books' && (
+            <button
+              aria-pressed={files}
+              onClick={() => {
+                setFiles(!files)
+                preference('library.books', files ? 'titles' : 'files')
+                setGroup('All')
+                setLimit(60)
+              }}
+            >
+              {files ? 'Show all titles' : 'Files only'}
+            </button>
+          )}
           {(genres.length > 0 || genre) && (
             <label className="select">
               <select
@@ -784,11 +792,11 @@ function Collection({
             <select
               aria-label={'Sort ' + noun}
               value={sort}
-              onChange={(e) => setSort(e.target.value as keyof typeof sorts)}
+              onChange={(e) => change(e.target.value)}
             >
               {sortNames.map((name) => (
                 <option key={name} value={name}>
-                  {creator && name === 'Title A–Z' ? 'Name A–Z' : name}
+                  {name}
                 </option>
               ))}
             </select>
@@ -814,6 +822,7 @@ function Collection({
           </div>
         </div>
       </div>
+      {sortError && <p role="alert">{sortError}</p>}
       <div className="tabs">
         {tabs.map(({ name, count }) => (
           <button
@@ -846,8 +855,15 @@ function Collection({
                     movie.year ||
                     '—'}
                 </span>
-                <span className="runtime">
-                  {movie.subtitle && movie.year ? movie.year : duration(movie.runtime)}
+                <span className="runtime" title={files ? movie.file?.path : undefined}>
+                  {files && movie.file
+                    ? movie.file.format +
+                      ' · ' +
+                      (Number(movie.file.size) / 1048576).toFixed(1) +
+                      ' MB'
+                    : movie.subtitle && movie.year
+                      ? movie.year
+                      : duration(movie.runtime)}
                 </span>
                 <span className="genres">{movie.genres.join(', ')}</span>
                 <span className="score" title={movie.progress}>
@@ -937,13 +953,6 @@ export default function App({
   }, [page, section])
   const [scanning, setScanning] = useState(false)
   const views = useRef<Views>({})
-  const profile = useQuery({
-    queryKey: ['profile', user?.id],
-    enabled: !!user && !!api,
-    queryFn: ({ signal }) =>
-      api!<{ librarySorts: Record<string, string> }>('user/profile', undefined, signal),
-  })
-  const viewKey = section === 'tvshows' ? 'tv' : section === 'artists' ? 'music' : section
   const selected = selectedId ? movies?.find((m) => m.id === selectedId) : undefined
   const [failure, setFailure] = useState('')
   useEffect(() => {
@@ -1057,7 +1066,7 @@ export default function App({
                 section={section}
                 navigate={navigate}
                 views={views.current}
-                defaultSort={profile.data?.librarySorts?.[viewKey]}
+                context={context}
               />
             ) : (
               !error && <p role="status">Loading library…</p>

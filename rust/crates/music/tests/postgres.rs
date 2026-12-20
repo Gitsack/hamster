@@ -77,6 +77,7 @@ async fn music_catalog() -> Result<(), sqlx::Error> {
             .bind(q)
             .bind(limit)
             .bind(offset)
+            .bind("Artist")
     };
     let list = files(Some(album), "", None, 0).fetch_all(&mut *tx).await?;
     assert_eq!(list.len(), 3);

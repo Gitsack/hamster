@@ -808,6 +808,7 @@ name = "hamster-scanner"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hamster-discovery",
  "reqwest",
  "serde",
  "serde_json",

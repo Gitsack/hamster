@@ -71,7 +71,10 @@ impl Remote {
             .map_err(|_| RemoteError)?;
         Ok(Self {
             http,
-            base: url.as_str().trim_end_matches('/').into(),
+            base: hamster_integrations::service_url(url)
+                .as_str()
+                .trim_end_matches('/')
+                .into(),
             kind: kind.into(),
             settings: settings.clone(),
             cookie: String::new(),

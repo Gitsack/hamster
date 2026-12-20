@@ -1,5 +1,7 @@
 //! Mount under the admin/write guard. Never serialize stored connection records.
 mod delivery;
+mod mapping;
+pub use mapping::service_url;
 mod store;
 
 use axum::{

@@ -45,7 +45,7 @@ pub(super) async fn rebuild(
     pool: &PgPool,
     user: Uuid,
     mode: Option<String>,
-    fetch: impl AsyncFn(&str, &str, Option<u32>, i32) -> Result<Vec<Value>, Error>,
+    fetch: impl AsyncFn(&PgPool, &str, &str, Option<u32>, i32) -> Result<Vec<Value>, Error>,
 ) -> Reply {
     let (year, saved, choices) = sqlx::query_as::<_, (i32, Option<String>, Option<Vec<String>>)>(
         "SELECT extract(year FROM current_date)::integer,s.for_you_mode,s.for_you_types
@@ -83,7 +83,12 @@ pub(super) async fn rebuild(
         } else {
             None
         };
-        let cards = match timeout(Duration::from_secs(12), fetch(kind, &mode, seed, year)).await {
+        let cards = match timeout(
+            Duration::from_secs(12),
+            fetch(pool, kind, &mode, seed, year),
+        )
+        .await
+        {
             Ok(Ok(cards)) if !cards.is_empty() => cards,
             Ok(Err((_, Json(e)))) => {
                 issues.push(format!(

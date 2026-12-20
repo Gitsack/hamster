@@ -6,6 +6,7 @@ import { asDetail } from './catalog'
 import { MediaActions } from './Player'
 import type { DetailRow, Section, User } from './types'
 import './tracks.css'
+import { useSort } from './useSort'
 
 type Props = {
   request: Api
@@ -77,7 +78,8 @@ function SongRow({ song, open, close }: { song: Song } & Pick<Props, 'open' | 'c
 }
 
 const pageSize = 50
-export default function Tracks({ request, user, open, close }: Props) {
+export default function Tracks({ request, user, open, close, writable }: Props) {
+  const order = useSort('music-files', { request, user, writable })
   const [external, setExternal] = useState(false)
   const [text, setText] = useState('')
   const [artist, setArtist] = useState('')
@@ -88,12 +90,17 @@ export default function Tracks({ request, user, open, close }: Props) {
     return () => clearTimeout(handle)
   }, [text, q, external])
   const local = useQuery({
-    queryKey: ['library', user.id, 'tracks', q, offset],
+    queryKey: ['library', user.id, 'tracks', q, offset, order.sort],
     enabled: !external,
     queryFn: ({ signal }) =>
       request<Song[]>(
         'tracks/files?' +
-          new URLSearchParams({ q, limit: String(pageSize + 1), offset: String(offset) }),
+          new URLSearchParams({
+            q,
+            sort: order.sort,
+            limit: String(pageSize + 1),
+            offset: String(offset),
+          }),
         undefined,
         signal
       ),
@@ -131,6 +138,20 @@ export default function Tracks({ request, user, open, close }: Props) {
             remote.reset()
           }}
         />
+        {!external && (
+          <select
+            aria-label="Sort tracks"
+            value={order.sort}
+            onChange={(e) => {
+              order.change(e.target.value)
+              setPage({ q, offset: 0 })
+            }}
+          >
+            {order.options.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+        )}
         {external && (
           <>
             <input
@@ -155,6 +176,7 @@ export default function Tracks({ request, user, open, close }: Props) {
         </p>
       )}
       {state.isPending && <p role="status">Finding songs…</p>}
+      {order.error && <p role="alert">{order.error}</p>}
       {state.error && <p role="alert">{state.error.message}</p>}
       {state.data?.length === 0 && (
         <p role="status">

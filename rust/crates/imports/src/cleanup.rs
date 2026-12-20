@@ -125,6 +125,8 @@ async fn check(
     let library = Path::new(&root).join(&relative);
 
     if source.file_name() != Some(std::ffi::OsStr::new(&relative))
+        || files::local(&downloads).starts_with(files::local(Path::new(&root)))
+        || files::local(Path::new(&root)).starts_with(files::local(&downloads))
         || !source.extension().is_some_and(|ext| {
             spec.extensions
                 .split_whitespace()

@@ -4,6 +4,16 @@ A standalone Rust server, PostgreSQL and a React client. The server serves the c
 
 Already running Hamster? Follow the [Compose migration guide](MIGRATION.md) for a read-only preview, switch and rollback. The image recognizes the original Compose environment. The defaults below describe native execution.
 
+## Local development with existing services
+
+Run `make dev` from the repository root with Node 24, npm and Make on Linux. Use a recent stable Rust compiler and a C linker, or Docker for the compiler. Docker builds cache dependencies under `rust/target`. The resulting executable runs on the host. Media conversion needs FFmpeg and ffprobe on the host.
+
+- Keep your database and download services running separately. The command expects an initialized Hamster schema. It does not initialize PostgreSQL or start Compose. Point `DB_HOST` and `DB_PORT` at the published PostgreSQL port and use the existing `DB_USER`, `DB_PASSWORD` and `DB_DATABASE`. A configured `DATABASE_URL` takes precedence.
+- Settings load from the root `.env`, then the ignored `.env.local`, then exported variables. Vite listens on `HOST` and `PORT` (defaults `127.0.0.1:3333`) and proxies the API to loopback on `HAMSTER_API_PORT` (normally 3334). Set `HOST=127.0.0.1` for local access only.
+- Development enables writes by default. Use `HAMSTER_WRITABLE=false make dev` to preview. Migrations, background jobs, automatic imports and notifications stay off unless explicitly enabled. Avoid concurrent workers on the same queue.
+- Use `SERVICE_HOST_MAP=gluetun:localhost,jellyfin:localhost` to reach published ports without editing saved service URLs. For imports, `SERVICE_PATH_MAP=/downloads:/mnt/nas/download` translates the client path when opening files. Set `HAMSTER_DOWNLOAD_ROOT` to the client prefix (default `/downloads`) and `HAMSTER_MEDIA_ROOT` to the parent of the configured library folders (default `/media`). Use separate download and destination directories.
+- Vite refreshes frontend edits. Stop both processes with Ctrl+C and run `make dev` again after changing Rust or environment settings. Server restarts expire sessions.
+
 ## Start a new library with Docker Compose
 
 Run these commands in `rust/` with Bash and Docker Compose. Create a private environment file once, then keep it with your deployment. The example uses a dedicated PostgreSQL volume and local folders. It enables writes on that database. The web port binds to localhost only.
@@ -24,9 +34,9 @@ docker compose up -d app
 Replace the example email with yours. Use an unprivileged user with access to the three local folders. Initialization refuses a populated public schema. After initialization, use `docker compose up -d` to restart. Keep the same database secret.
 
 1. Open [Hamster](http://127.0.0.1:3334) and sign in. Use **Server → Settings** to add a movie folder at `/media/movies`.
-2. Use **Discover** to add a title manually. Provider search is optional. Movie and TV lookups use `TMDB_API_KEY`.
+2. Use **Discover** to add a title manually. Provider search is optional. Movie and TV lookups use `TMDB_API_KEY` or the key stored in Settings → Libraries.
 3. Place a finished file in `local/downloads`. In **Imports**, select the title and preview the copy. Confirm the destination, then open the movie to play it. For existing library files choose **Link in place**.
-4. Use **Overview** for cross-library search, **Watchlist** for saves and requests, and **Activity** to follow downloads. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
+4. Use **Overview** for matching, download progress and recent imports, **Watchlist** for saves and requests, and **Activity** to follow downloads. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
 
 ## Native setup and migration checks
 
@@ -53,7 +63,7 @@ The native server starts **read-only**. Use an existing migrated database with a
 | HAMSTER_NOTIFICATIONS | false | Set to true to send configured grab, download and import events. Explicit tests can contact configured services in write mode. |
 | HAMSTER_RESTORE_URL | unset | Optional separate, empty PostgreSQL database for a restore drill. The database name must start with hamster_recovery_. |
 | BACKUP_PATH | unset | Private directory for pg_dump archives outside web and media roots |
-| TMDB_API_KEY | unset | Enable TMDB lookups |
+| TMDB_API_KEY | saved key | Override the TMDB key stored in Settings → Libraries |
 | SECURE_COOKIES | false | Set to true behind HTTPS |
 
 Standard sessions expire after eight hours or on restart. In Account, an administrator can enable household enrollment for one non-administrator. That member can sign in and enroll a trusted browser for up to 30 days. Changing the policy, signing out or restarting invalidates enrollment. No IP-based automatic sign-in is enabled. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against Adonis.

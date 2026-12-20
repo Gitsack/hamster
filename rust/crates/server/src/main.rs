@@ -8,13 +8,13 @@ use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
-    response::{Redirect, Response},
+    response::Response,
     routing::get,
 };
 use hamster_auth::User;
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{env, net::SocketAddr, path::PathBuf};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 async fn admin(
     Extension(user): Extension<User>,
@@ -68,6 +68,16 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
         .merge(hamster_tags::router())
         .merge(hamster_watchlist::router())
         .merge(calendar::router())
+        .route(
+            "/dashboard",
+            get(|State(pool): State<PgPool>| async move {
+                sqlx::query_scalar::<_, serde_json::Value>(include_str!("dashboard.sql"))
+                    .fetch_one(&pool)
+                    .await
+                    .map(axum::Json)
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+            }),
+        )
         .merge(hamster_account::router())
         .merge(hamster_auth::household::router())
         .merge(hamster_playback::router())
@@ -119,9 +129,26 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
                 response
             },
         ));
-    Router::new()
-        .route("/health", get(hamster_system::health))
-        .route("/library", get(|| async { Redirect::to("/") }))
+    let mut web = Router::new();
+    for path in [
+        "/dashboard",
+        "/library",
+        "/library/add",
+        "/requests",
+        "/watchlist",
+        "/activity",
+        "/calendar",
+        "/settings",
+        "/movie/{id}",
+        "/tvshow/{id}",
+        "/artist/{id}",
+        "/album/{id}",
+        "/author/{id}",
+        "/book/{id}",
+    ] {
+        web = web.route_service(path, ServeFile::new(assets.join("index.html")));
+    }
+    web.route("/health", get(hamster_system::health))
         .nest("/api/v1", api)
         .fallback_service(ServeDir::new(assets))
         .with_state(pool)

@@ -208,7 +208,7 @@ pub(super) async fn server(row: &Value, refresh: bool) -> Result<(), ()> {
         "http"
     };
     let port = row["port"].as_u64().ok_or(())?;
-    let base = url(&format!("{scheme}://{host}:{port}/"))?;
+    let base = super::service_url(url(&format!("{scheme}://{host}:{port}/"))?);
     let key = required(row, "api_key")?;
     let client = http()?;
     match required(row, "type")? {

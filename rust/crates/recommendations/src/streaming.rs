@@ -85,7 +85,7 @@ async fn options(
     let mut providers = Vec::new();
     let mut seen = BTreeSet::new();
     for kind in ["movie", "tv"] {
-        let data = video_lookup(kind, 0, &code).await?;
+        let data = video_lookup(&pool, kind, 0, &code).await?;
         for entry in data["results"]
             .as_array()
             .into_iter()
@@ -143,7 +143,7 @@ async fn links(
     if pick.ids.is_empty() {
         return Ok(Json(json!({"links":[],"configured":false})));
     }
-    let data = video_lookup(&q.kind, q.id, "watch").await?;
+    let data = video_lookup(&pool, &q.kind, q.id, "watch").await?;
     let mut providers = filter(&data, &pick);
     let url = format!(
         "https://www.themoviedb.org/{}/{}/watch?locale={}",
@@ -190,7 +190,7 @@ async fn batch(
         }
         tokio::time::timeout(std::time::Duration::from_secs(22), async {
             for id in ids {
-                let data = video_lookup(&q.kind, id, "watch").await?;
+                let data = video_lookup(&pool, &q.kind, id, "watch").await?;
                 let rows = filter(&data, &pick);
                 if !rows.is_empty() {
                     providers[id.to_string()] = json!(rows);

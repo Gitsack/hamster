@@ -108,10 +108,12 @@ async fn download(
         return Err(invalid());
     }
     let relative = path.strip_prefix(&root).map_err(|_| invalid())?;
-    let file =
-        hamster_playback::file::open(root.display().to_string(), relative.display().to_string())
-            .await
-            .map_err(|_| stale())?;
+    let file = hamster_playback::file::open(
+        files::local(&root).display().to_string(),
+        relative.display().to_string(),
+    )
+    .await
+    .map_err(|_| stale())?;
     file.serve(headers, method == Method::HEAD, true)
         .await
         .map_err(|s| fail(s, "Unable to serve file"))

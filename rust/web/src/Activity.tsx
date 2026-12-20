@@ -56,7 +56,9 @@ function date(value?: string) {
     : ''
 }
 export default function Activity({ request, writable, user }: Props) {
-  const [tab, setTab] = useState<Tab>('Queue')
+  const [tab, setTab] = useState<Tab>(
+    () => tabs.find((tab) => location.hash.endsWith('/' + tab.toLowerCase())) ?? 'Queue'
+  )
   const [page, setPage] = useState(1)
   const [severity, setSeverity] = useState('all')
   const [busy, setBusy] = useState(false)
