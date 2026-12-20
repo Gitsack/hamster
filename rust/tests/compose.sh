@@ -29,7 +29,7 @@ replace up -d --no-deps --no-build --wait --wait-timeout 90 hamster
 bash rust/scripts/switch.sh switch
 test -s .hamster-switch/database.dump
 verify 3333 true
-docker top hamster -eo uid,gid,comm | grep -E '^ *12345 +12346 +hamster-server'
+docker top hamster -eo pid,uid,gid,comm | awk '$2 == 12345 && $3 == 12346 && $4 == "hamster-server" { found=1 } END { exit !found }'
 bash rust/scripts/switch.sh rollback
 verify 3333 true
 replace stop hamster
