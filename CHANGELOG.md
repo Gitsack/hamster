@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.0.0](https://github.com/Gitsack/hamster/compare/hamster-v1.46.0...hamster-v2.0.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* The 2.x image uses the Rust server and redesigned library. Review the migration guide and pin 1.x for legacy automation.
+
+### Features
+
+* add Compose preview, guarded Rust cutover, migration checks and tested alpha publishing ([3b5c115](https://github.com/Gitsack/hamster/commit/3b5c115514205b9b1c148c191d652df238265df4))
+* browse TV, music and books in the shared Rust library ([d5fe97b](https://github.com/Gitsack/hamster/commit/d5fe97b2e09f385da463ba73a032e73cb2f35a56))
+* complete Rust route coverage, add HLS and media management, and verify migration workflows ([0e472b3](https://github.com/Gitsack/hamster/commit/0e472b37d04cca7167b0695cf3d6f511c079f2d0))
+* preview the movie library in Rust with a responsive React UI ([d2a4759](https://github.com/Gitsack/hamster/commit/d2a4759c966afb698cfde507d442760a64dd5726))
+* prompt for an account password reset through the original Bun container ([d3b4f4b](https://github.com/Gitsack/hamster/commit/d3b4f4b65574aa8c72664c7258e0a7e56e3b7b57))
+* restore the Hamster sidebar with full-page tools and a mobile navigation drawer ([f0e1204](https://github.com/Gitsack/hamster/commit/f0e120414e4d368582648b50121c1b320f945010))
+* run Hamster as a standalone Rust media server with playback, imports and a redesigned web client ([e51bd8d](https://github.com/Gitsack/hamster/commit/e51bd8d4a282ebef07211c4c72b172cb40cd8886))
+* switch stable Docker releases to Rust starting with Hamster 2.0 ([7dceb23](https://github.com/Gitsack/hamster/commit/7dceb236199dfc9cd5421bf48d758b09f2c8f592))
+
+
+### Bug Fixes
+
+* allow private LAN preview bindings and redirect legacy library links ([9e2adb7](https://github.com/Gitsack/hamster/commit/9e2adb7af531fe3b7b90e44e1a39f4acc4d4ce88))
+* match backup and recovery clients to PostgreSQL 16 and 17 ([fb207db](https://github.com/Gitsack/hamster/commit/fb207db2c655bc6b54a27392a4e6a38e4451ce1c))
+* preview a running Hamster container outside the current Compose project ([9955f75](https://github.com/Gitsack/hamster/commit/9955f75cdaa11a61e033209a8c0eb97e9f9d2638))
+
 ## [1.46.0](https://github.com/Gitsack/hamster/compare/hamster-v1.45.3...hamster-v1.46.0) (2026-12-18)
 
 
