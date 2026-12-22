@@ -9,8 +9,11 @@ import {
   MicVocal,
   Tv,
   Film,
+  Dices,
+  X,
 } from 'lucide-react'
-import type { Section } from './types'
+import type { LibraryItem, Section } from './types'
+import type { Filters, filterFields } from './libraryFilters'
 
 export const sections = {
   movies: { label: 'Movies', singular: 'Movie', icon: Film },
@@ -65,7 +68,12 @@ export function LibraryFilter({
         !event.metaKey &&
         !event.altKey &&
         !document.querySelector('dialog[open]') &&
-        event.target !== search.current
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        !(
+          event.target instanceof HTMLElement &&
+          (event.target.isContentEditable || event.target.matches('input, textarea, select'))
+        )
       ) {
         event.preventDefault()
         search.current?.focus()
@@ -113,5 +121,88 @@ export function LibrarySort({
       </select>
       <ChevronDown />
     </label>
+  )
+}
+
+export function PickForMe({ items, open }: { items: LibraryItem[]; open: (id: string) => void }) {
+  const last = useRef<string>(null)
+  if (items.length < 2) return null
+  return (
+    <button
+      className="library-pick"
+      title="Open a random match"
+      aria-label="Pick for me"
+      onClick={() => {
+        const choices = items.filter((item) => item.id !== last.current)
+        const pick = choices[Math.floor(Math.random() * choices.length)]
+        last.current = pick.id
+        open(pick.id)
+      }}
+    >
+      <Dices />
+      <span>Pick for me</span>
+    </button>
+  )
+}
+
+export function LibraryRefinements({
+  fields,
+  filters,
+  expanded,
+  change,
+  clear,
+}: {
+  fields: ReturnType<typeof filterFields>
+  filters: Filters
+  expanded: boolean
+  change: (next: Filters) => void
+  clear?: () => void
+}) {
+  const active = Object.values(filters).some(Boolean)
+  const update = (key: keyof Filters, value: string) => change({ ...filters, [key]: value })
+  return (
+    <div
+      id="library-refinements"
+      className="library-refinements"
+      role="group"
+      aria-label="More library filters"
+      hidden={!expanded && !active}
+    >
+      {fields.map(({ key, label, choices }) => {
+        const current = filters[key] || ''
+        const title = choices.find(([value]) => value === current)?.[1] ?? current
+        if (!expanded) {
+          return (
+            current && (
+              <button key={key} aria-label={'Remove ' + title} onClick={() => update(key, '')}>
+                {title} <X />
+              </button>
+            )
+          )
+        }
+        return (
+          <label key={key}>
+            {label}
+            <select
+              aria-label={label}
+              value={current}
+              onChange={(event) => update(key, event.target.value)}
+            >
+              <option value="">Any</option>
+              {choices.map(([value, name]) => (
+                <option key={value} value={value}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )
+      })}
+      {active && clear && (
+        <button className="library-reset" onClick={clear}>
+          Clear filters
+        </button>
+      )}
+    </div>
   )
 }

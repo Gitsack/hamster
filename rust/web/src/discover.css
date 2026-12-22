@@ -69,6 +69,9 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 20px;
 }
+.explore .detail-strip > div {
+  min-height: 36px;
+}
 .explore .detail-strip ul {
   --visible: 7;
   --gap: 16px;
@@ -335,4 +338,55 @@ dialog.discover-add {
   .discover-caption strong {
     font-size: 14px;
   }
+}
+.explore-toggle {
+  border-radius: 9px;
+  font-size: 13px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--dim);
+}
+.explore-toggle[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  color: var(--accent);
+}
+.explore-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: fixed;
+  z-index: 20;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  right: 20px;
+  width: fit-content;
+  max-width: min(440px, calc(100vw - 40px));
+  border: 1px solid var(--line);
+  padding: 6px 6px 6px 16px;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 6px 28px #0002;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.explore-notice > :is(a, button) {
+  flex: none;
+}
+.discover .explore-notice [role='alert'] {
+  margin: 0;
+}
+
+@container (max-width: 325px) {
+  .detail-genres .explore-toggle {
+    width: 36px;
+    padding: 0;
+  }
+  .detail-genres .explore-toggle span {
+    display: none;
+  }
+}
+
+.member-explore {
+  margin-block: 12px;
+  font-size: 20px;
 }

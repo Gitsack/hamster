@@ -4,6 +4,8 @@ import { useQuery } from '@tanstack/react-query'
 import { BookOpen, ChevronRight, Disc3, Film, Tv } from 'lucide-react'
 import Recommendations from './Recommendations'
 import type { Context } from './Tools'
+import { DownloadSummary } from './DownloadSummary'
+import { DetailStrip } from './DetailStrip'
 import './home.css'
 
 const shelves = {
@@ -75,81 +77,6 @@ function Recent({ item, request }: { item: Addition; request: Context['request']
       <strong>{item.title}</strong>
       <time dateTime={item.imported}>{age(item.imported)}</time>
     </a>
-  )
-}
-
-function Downloads({ context, stuck }: { context: Context; stuck: string[] }) {
-  const { request, user } = context
-  const counts = useQuery({
-    queryKey: ['activityCounts', user.id],
-    queryFn: ({ signal }) =>
-      request<{ active: number; importing: number; failed: number; stuckImporting: number }>(
-        'activity/counts',
-        undefined,
-        signal
-      ),
-    refetchInterval: 15000,
-  })
-  const activity = counts.data
-  const queue = useQuery({
-    queryKey: ['dashboard-queue', user.id],
-    queryFn: ({ signal }) =>
-      request<{ id: string; title: string; progress: number; status: string }[]>(
-        'queue',
-        undefined,
-        signal
-      ),
-    enabled: !!activity?.active,
-    refetchInterval: 10000,
-    select: (rows) => rows.slice(0, 3),
-  })
-  return (
-    <section>
-      <div className="home-heading">
-        <h2>Downloads</h2>
-        <a href="#/tools/activity">
-          Queue <ChevronRight />
-        </a>
-      </div>
-      {activity ? (
-        <>
-          {!activity.active && !activity.importing && <p>Nothing downloading.</p>}
-          {activity.active > 0 &&
-            (queue.data?.length ? (
-              <>
-                {queue.data.map((row) => (
-                  <div key={row.id} className="home-download">
-                    <div>
-                      <span title={row.title}>{row.title}</span>
-                      {row.status === 'downloading' ? Math.round(row.progress) + '%' : row.status}
-                    </div>
-                    <progress aria-label={row.title} max={100} value={row.progress} />
-                  </div>
-                ))}
-                {activity.active > queue.data.length && (
-                  <small>+{activity.active - queue.data.length} more in the queue</small>
-                )}
-              </>
-            ) : (
-              <p>{activity.active} active</p>
-            ))}
-          {activity.importing > 0 && <p>{activity.importing} importing</p>}
-          {activity.failed > 0 && (
-            <a className="attention" href="#/tools/activity/failed">
-              {count(activity.failed, 'failed download')}
-            </a>
-          )}
-          {activity.stuckImporting > 0 && (
-            <a className="attention" href="#/tools/activity/importing">
-              {activity.stuckImporting} stuck importing
-            </a>
-          )}
-          {activity.stuckImporting > 0 && stuck.map((name, i) => <small key={i}>{name}</small>)}
-        </>
-      ) : (
-        <p>{counts.error ? 'Activity unavailable' : 'Checking activity…'}</p>
-      )}
-    </section>
   )
 }
 
@@ -226,7 +153,7 @@ export default function Home({ context }: { context: Context }) {
       <div className="home-dashboard">
         <Recommendations compact request={request} writable={writable} user={user} />
         <aside className="home-status" aria-label="Library status">
-          <Downloads context={context} stuck={summary?.stuck ?? []} />
+          <DownloadSummary context={context} stuck={summary?.stuck ?? []} />
           <section>
             <div className="home-heading">
               <h2>Library</h2>
@@ -271,22 +198,24 @@ export default function Home({ context }: { context: Context }) {
           </section>
           {summary && <Services context={context} summary={summary} />}
         </aside>
-      </div>
-      {recent.length > 0 && (
-        <section aria-label="Recently imported">
-          <div className="home-heading">
-            <h2>Recently imported</h2>
-            <a href="#/tools/activity/history">
-              History <ChevronRight />
-            </a>
-          </div>
-          <div className="home-recent">
+        {recent.length > 0 && (
+          <DetailStrip
+            variant="recent"
+            title="Recently imported"
+            actions={
+              <a className="recent-history" href="#/tools/activity/history">
+                History <ChevronRight />
+              </a>
+            }
+          >
             {recent.map((item) => (
-              <Recent key={item.section + item.id} item={item} request={request} />
+              <li key={item.section + item.id}>
+                <Recent item={item} request={request} />
+              </li>
             ))}
-          </div>
-        </section>
-      )}
+          </DetailStrip>
+        )}
+      </div>
     </section>
   )
 }

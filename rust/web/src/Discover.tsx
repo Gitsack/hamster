@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Bookmark,
+  BookmarkCheck,
   Download,
   X,
   ArrowUpRight,
@@ -10,6 +12,7 @@ import {
   Film,
   Globe,
   Music2,
+  Library,
   Plus,
   Search,
   Tv,
@@ -17,10 +20,11 @@ import {
 import type { Api } from './api'
 import { sections, type Section } from './types'
 import Explore from './Explore'
+import { useExploreSaves, type ExploreSaves } from './useExploreSaves'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
 import Releases from './Search'
-import { Sheet } from './Sheet'
+import { Sheet, type Pager } from './Sheet'
 import { DetailHero } from './DetailHero'
 import { ReleaseDialog } from './ReleaseDialog'
 import './discover.css'
@@ -38,6 +42,7 @@ type VideoInfo = {
   rating?: number
 }
 export type Match = VideoInfo & {
+  saved?: boolean
   title: string
   year?: number
   creator?: string
@@ -46,6 +51,23 @@ export type Match = VideoInfo & {
   overview?: string
   providerId?: string
   libraryId?: string
+}
+
+// Keep the opened row stable if another feed finishes loading or a save reshuffles it.
+export function usePreviewSelection<T = Match>() {
+  const [selection, setSelection] = useState<{ items: T[]; index: number }>()
+  function choose(items?: T[], index = 0) {
+    setSelection(items ? { items, index } : undefined)
+  }
+  const pager =
+    selection && selection.items.length > 1
+      ? {
+          index: selection.index,
+          total: selection.items.length,
+          go: (index: number) => choose(selection.items, index),
+        }
+      : undefined
+  return { selected: selection?.items[selection.index], choose, pager }
 }
 const labels = {
   movies: 'Movies',
@@ -173,7 +195,7 @@ function TrackSearch({
   findAlbum,
   writable,
 }: Fields & { writable: boolean; findAlbum: (name: string) => void }) {
-  const [selected, setSelected] = useState<Track>()
+  const { selected, choose, pager } = usePreviewSelection<Track>()
   const [download, setDownload] = useState(false)
   const [artist, setArtist] = useState('')
   const [search, setSearch] = useState('')
@@ -228,11 +250,11 @@ function TrackSearch({
       ) : !tracks.data.length ? (
         <p>No tracks found. Try a shorter title.</p>
       ) : (
-        tracks.data.map((hit) => (
+        tracks.data.map((hit, index, results) => (
           <button
             key={hit.musicbrainzId}
             className="discover-track"
-            onClick={() => setSelected(hit)}
+            onClick={() => choose(results, index)}
           >
             <Music2 />
             <span>
@@ -248,12 +270,14 @@ function TrackSearch({
       {selected && (
         <Sheet
           title="Track details"
+          pager={download ? undefined : pager}
           close={() => {
-            setSelected(undefined)
+            choose()
             setDownload(false)
           }}
         >
           <DetailHero
+            key={selected.musicbrainzId}
             section="albums"
             title={selected.title}
             image={
@@ -289,7 +313,7 @@ function TrackSearch({
                   aria-label="Open album"
                   href={'#/albums/' + selected.albumId}
                 >
-                  Open album <ArrowUpRight />
+                  Open album <Library />
                 </a>
               ) : (
                 selected.albumTitle && (
@@ -347,7 +371,8 @@ function Catalog({
   setBusy,
 }: Props & Fields & { kind: Section }) {
   const cache = useQueryClient()
-  const [selected, setSelected] = useState<Match>()
+  const { selected, choose: preview, pager } = usePreviewSelection()
+  const saves = useExploreSaves(request, userId, kind === 'movies' ? 'movie' : 'tv')
   const [manual, setManual] = useState(false)
   const [added, setAdded] = useState<Record<string, string>>({})
   const [hits, setHits] = useState<Match[]>()
@@ -358,8 +383,8 @@ function Catalog({
   const provider = providers[media[kind]]
   const video = kind === 'movies' || kind === 'tvshows'
 
-  function choose(item?: Match) {
-    setSelected(item)
+  function choose(items?: Match[], index?: number) {
+    preview(items, index)
     setManual(false)
     setError('')
     setSuccess(undefined)
@@ -454,10 +479,22 @@ function Catalog({
         </p>
       )}
       {!hits && !term && video && (
-        <Explore userId={userId} request={request} kind={kind} choose={choose} added={added} />
+        <Explore
+          saves={saves}
+          userId={userId}
+          request={request}
+          kind={kind}
+          choose={choose}
+          added={added}
+          writable={writable}
+        />
       )}
       {hits?.map((hit, i) => (
-        <button className="discover-result" key={hit.providerId ?? i} onClick={() => choose(hit)}>
+        <button
+          className="discover-result"
+          key={hit.providerId ?? i}
+          onClick={() => choose(hits, i)}
+        >
           <CatalogCover section={kind} src={hit.image} />
           <span className="discover-caption">
             <strong>{hit.title}</strong>
@@ -483,6 +520,8 @@ function Catalog({
       {error && <p role="alert">{error}</p>}
       {selected && (
         <CatalogPreview
+          saves={video && writable ? saves : undefined}
+          pager={pager}
           kind={kind}
           selected={selected}
           libraryId={libraryId}
@@ -507,8 +546,10 @@ function Catalog({
 }
 
 export function CatalogPreview({
+  saves,
   kind,
   selected,
+  pager,
   libraryId,
   admin,
   writable,
@@ -518,6 +559,8 @@ export function CatalogPreview({
 }: {
   kind: Section
   selected: Match
+  pager?: Pager
+  saves?: ExploreSaves
   libraryId?: string
   admin: boolean
   writable: boolean
@@ -526,11 +569,20 @@ export function CatalogPreview({
   onAdded: (title: string, id: string) => void
 }) {
   const [action, setAction] = useState<'download' | 'add'>()
+  const id = selected.providerId
+  const saved = selected.saved || (id && saves?.isSaved(id))
+  const saveError = saves?.mutation.variables?.providerId === id && saves?.mutation.error
   const video = kind === 'movies' || kind === 'tvshows'
   return (
     <>
-      <Sheet title={labels[kind].slice(0, -1) + ' details'} close={close}>
+      <Sheet
+        title={labels[kind].slice(0, -1) + ' details'}
+        close={close}
+        pager={action ? undefined : pager}
+      >
         <DetailHero
+          key={pager?.index}
+          notice={saveError && <p role="alert">{saveError.message}</p>}
           section={kind}
           title={selected.title}
           image={selected.image}
@@ -561,7 +613,7 @@ export function CatalogPreview({
                 aria-label="Open in library"
                 href={'#/' + kind + '/' + libraryId}
               >
-                Open in library <ArrowUpRight />
+                Open in library <Library />
               </a>
             ) : (
               admin &&
@@ -575,6 +627,21 @@ export function CatalogPreview({
                   Add to library
                 </button>
               )
+            )}
+            {saves && id && !libraryId && (
+              <button
+                title={saved ? 'Saved to watchlist' : 'Save to watchlist'}
+                aria-label={saved ? 'Saved to watchlist' : 'Save to watchlist'}
+                aria-pressed={!!saved}
+                aria-disabled={!!saved || saves.mutation.isPending}
+                onClick={() => {
+                  if (!saved && !saves.mutation.isPending)
+                    saves.mutation.mutate({ ...selected, providerId: id })
+                }}
+              >
+                {saved ? <BookmarkCheck /> : <Bookmark />}
+                {saved ? 'Saved' : 'Save'}
+              </button>
             )}
             {!admin && video && selected.providerId && (
               <a
@@ -691,7 +758,12 @@ function AddDialog({
       const { id } = await request<{ id: string }>('discovery', {
         providerId: draft.providerId,
         creatorId: draft.creatorId,
-        image: draft.image,
+        // Simkl and JustWatch artwork is preview-only. Rust only accepts TMDB video covers.
+        image:
+          (kind === 'movies' || kind === 'tvshows') &&
+          !draft.image?.startsWith('https://image.tmdb.org/')
+            ? undefined
+            : draft.image,
         overview: draft.overview,
         kind,
         title,

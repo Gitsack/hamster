@@ -1,0 +1,63 @@
+.library-entry {
+  position: relative;
+  min-width: 0;
+}
+.library-entry .cover-actions {
+  position: absolute;
+  right: 6px;
+  bottom: 13px;
+}
+
+.library-entry .cover-actions > :is(button, a) {
+  background: transparent;
+  border: none;
+  border-radius: 7px;
+  box-shadow: none;
+  color: var(--dim);
+  text-decoration: none;
+}
+.library-entry .cover-actions > :is(button, a):is(:hover, :focus-visible) {
+  background: var(--tray);
+  color: var(--accent);
+}
+.library-collection .list .library-entry:has(.cover-actions > *) .movie {
+  padding-right: 52px;
+}
+.list .library-entry .cover-actions {
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+}
+
+.library-collection .grid .library-caption strong {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.library-collection .grid .library-entry:has(.cover-actions > *) .library-caption {
+  padding-right: 10px;
+}
+.library-collection .grid .library-entry:has(.cover-actions > *) .library-subtitle,
+.library-collection .grid .library-entry:has(.cover-actions > *) .library-sort-value {
+  margin-right: 32px;
+}
+.grid .library-entry .cover-actions {
+  right: 3px;
+  bottom: 1px;
+}
+.grid .library-entry .cover-actions > :is(button, a) {
+  height: 32px;
+}
+.library-collection .grid .library-entry {
+  align-self: stretch;
+}
+.library-collection .grid .movie {
+  height: 100%;
+  grid-template-rows: auto 1fr;
+}
+.library-collection .grid .library-caption {
+  align-self: stretch;
+  grid-template-rows: 1fr auto;
+}

@@ -2,6 +2,7 @@ import { Bookmark, BookmarkCheck, Check } from 'lucide-react'
 import type { Api } from './api'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
+import { CoverPreview } from './TrailerButton'
 import './poster-tile.css'
 
 type Props = {
@@ -51,6 +52,7 @@ export function PosterTile({
           </span>
         </span>
       </button>
+      <CoverPreview request={request} section={section} id={id} title={title} openDetails={open} />
       {library || saved ? (
         <span className="poster-status" title={library ? 'In library' : 'Saved'}>
           {library ? <Check /> : <BookmarkCheck />}

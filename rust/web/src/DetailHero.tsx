@@ -6,7 +6,7 @@ import type { Section } from './types'
 import { DetailStrip } from './DetailStrip'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
-import { useExtras } from './Related'
+import { useExtras } from './useExtras'
 
 type HeroProps = {
   section: Section
@@ -25,6 +25,7 @@ type HeroProps = {
   controls?: (trailer: ReactNode) => ReactNode
   children?: ReactNode
   contents?: ReactNode
+  notice?: ReactNode
 }
 
 function count(n: number | undefined, unit: string) {
@@ -105,6 +106,7 @@ export function DetailHero({
           </div>
         </div>
       </div>
+      {info.notice}
       {request && id && (
         <StreamingBadges request={request} kind={kind} id={id} title={title} detailed />
       )}

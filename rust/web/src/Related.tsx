@@ -5,22 +5,12 @@ import { PosterTile } from './PosterTile'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
 import type { ItemDetail } from './types'
+import { useExtras } from './useExtras'
 import './related.css'
 import { useStreamLinks, StreamOptions } from './StreamingBadges'
 
 const CatalogPreview = lazy(() => import('./Discover').then((m) => ({ default: m.CatalogPreview })))
 
-type Extra = {
-  genres?: string[]
-  backdropUrl?: string
-  overview?: string
-  rating?: number
-  runtime?: number
-  seasons?: number
-  episodes?: number
-  key: string | null
-  cast: { name: string; character?: string; photo?: string }[]
-}
 type Title = {
   tmdbId: string
   title: string
@@ -44,16 +34,6 @@ export function useVideoDetails(
   const extras = useExtras(request, kind, id, enabled)
   const links = useStreamLinks({ request, kind, id, title }, enabled)
   return { extras, links }
-}
-
-export function useExtras(request: Api | undefined, kind: string, id: string, enabled = true) {
-  return useQuery({
-    enabled: enabled && !!request && !!id,
-    queryKey: ['video-extras', kind, id],
-    queryFn: ({ signal }) =>
-      request!<Extra>('for-you/extras/' + kind + '/' + id, undefined, signal),
-    staleTime: 3600000,
-  })
 }
 
 export function VideoDetails(props: { request: Api } & Video) {

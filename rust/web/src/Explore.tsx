@@ -1,6 +1,7 @@
-import { useLayoutEffect } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, EyeOff, X } from 'lucide-react'
+import type { ExploreSaves } from './useExploreSaves'
 import type { Api } from './api'
 import type { Match } from './Discover'
 import { PosterTile } from './PosterTile'
@@ -24,8 +25,15 @@ type Props = {
   kind: Kind
   userId: string
   request: Api
-  choose: (item: Match) => void
+  choose: (items: Match[], index: number) => void
+  saves: ExploreSaves
+  writable: boolean
   added: Record<string, string>
+}
+
+type Browser = Props & {
+  hideLibrary: boolean
+  toggleLibrary: () => void
 }
 
 const genres: Record<Kind, Record<string, number>> = {
@@ -81,46 +89,57 @@ function unique(items: Video[]) {
   })
 }
 
-function Tile({ video, context }: { video: Video; context: Props }) {
-  const { kind, request, added, choose } = context
-  const id = String(video.tmdbId)
-  const libraryId = video.libraryId || added[id]
-  return (
-    <PosterTile
-      section={kind}
-      request={request}
-      title={video.title}
-      id={id}
-      year={video.year}
-      poster={video.posterUrl}
-      library={!!libraryId}
-      saved={video.saved}
-      open={() =>
-        choose({
-          title: video.title,
-          providerId: id,
-          libraryId,
-          year: video.year,
-          image: video.posterUrl,
-          overview: video.overview,
-          rating: video.rating,
-          genres: video.genres,
-        })
-      }
-    />
+function visible(context: Browser, items: Video[]) {
+  return unique(items).filter(
+    (v) => !context.hideLibrary || !(v.libraryId || context.added[v.tmdbId])
   )
 }
 
-function cards(context: Props, items: Video[]) {
-  return items.map((video) => (
-    <li key={video.tmdbId}>
-      <Tile context={context} video={video} />
+function LibraryToggle({ context }: { context: Browser }) {
+  return (
+    <button
+      className="explore-toggle"
+      title="Hide library titles"
+      aria-label="Hide library titles"
+      aria-pressed={context.hideLibrary}
+      onClick={context.toggleLibrary}
+    >
+      <EyeOff /> <span>Hide library titles</span>
+    </button>
+  )
+}
+
+function cards(
+  { kind, request, added, choose, writable, saves: { mutation, isSaved } }: Browser,
+  items: Video[]
+) {
+  const matches = items.map((video) => ({
+    ...video,
+    providerId: String(video.tmdbId),
+    libraryId: video.libraryId || added[video.tmdbId],
+    image: video.posterUrl,
+  }))
+  return matches.map((item, index) => (
+    <li key={item.providerId}>
+      <PosterTile
+        section={kind}
+        request={request}
+        title={item.title}
+        id={item.providerId}
+        year={item.year}
+        poster={item.image}
+        library={!!item.libraryId}
+        saved={item.saved || isSaved(item.providerId)}
+        save={writable ? () => mutation.mutate(item) : undefined}
+        busy={mutation.isPending}
+        open={() => choose(matches, index)}
+      />
     </li>
   ))
 }
 
-function row(context: Props, lane: Lane) {
-  const items = unique(lane.items)
+function row(context: Browser, lane: Lane) {
+  const items = visible(context, lane.items)
   if (!items.length) return null
   return (
     <DetailStrip
@@ -143,7 +162,7 @@ function ExploreGrid({
   local,
   loading,
 }: {
-  context: Props
+  context: Browser
   title: string
   lane: string
   genre?: number
@@ -168,7 +187,8 @@ function ExploreGrid({
     getNextPageParam: (page) =>
       page.page < page.totalPages && !page.unavailable ? page.page + 1 : undefined,
   })
-  const items = unique(local ?? feed.data?.pages.flatMap((page) => page.results) ?? [])
+  const all = local ?? feed.data?.pages.flatMap((page) => page.results) ?? []
+  const items = visible(context, all)
   const waiting = local ? loading : feed.isFetching
   return (
     <section className="explore-page">
@@ -177,6 +197,7 @@ function ExploreGrid({
           <ArrowLeft />
         </a>
         <h2>{title}</h2>
+        <LibraryToggle context={context} />
         {genre && (
           <select
             aria-label="Sort suggestions"
@@ -195,6 +216,9 @@ function ExploreGrid({
         )}
       </div>
       {items.length > 0 && <ul className="explore-grid">{cards(context, items)}</ul>}
+      {!items.length && all.length > 0 && context.hideLibrary && (
+        <p>All loaded titles are in your library.</p>
+      )}
       {waiting ? (
         <p role="status">Loading suggestions…</p>
       ) : feed.isError || feed.data?.pages.at(-1)?.unavailable ? (
@@ -211,13 +235,40 @@ function ExploreGrid({
           Show more
         </button>
       ) : (
-        !items.length && <p>No titles available for this selection.</p>
+        !all.length && <p>No titles available for this selection.</p>
       )}
     </section>
   )
 }
 
-export default function Explore(context: Props) {
+export default function Explore(props: Props) {
+  const [hideLibrary, setHideLibrary] = useState(false)
+  const { mutation } = props.saves
+  return (
+    <>
+      <Browse
+        {...props}
+        hideLibrary={hideLibrary}
+        toggleLibrary={() => setHideLibrary(!hideLibrary)}
+      />
+      {(mutation.error || mutation.isSuccess) && (
+        <div className="explore-notice">
+          {mutation.error ? (
+            <span role="alert">{mutation.error.message}</span>
+          ) : (
+            <span role="status">{mutation.variables.title} saved</span>
+          )}
+          <a href="#/tools/watchlist">Watchlist</a>
+          <button className="icon" aria-label="Dismiss notice" onClick={() => mutation.reset()}>
+            <X />
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
+function Browse(context: Browser) {
   const { kind, userId, request } = context
   const movie = kind === 'movies'
   const source = movie ? 'movies' : 'tv'
@@ -243,8 +294,22 @@ export default function Explore(context: Props) {
     Object.hasOwn(categories, requested) || (requested === 'genre' && genre) || localSource
       ? requested
       : ''
+  const overview = useRef<HTMLDivElement>(null)
+  const origin = useRef<{ href: string; top: number; left: number }>(null)
   useLayoutEffect(() => {
-    window.scrollTo(0, 0)
+    const saved = origin.current
+    if (!lane && saved && overview.current) {
+      const link = Array.from(overview.current.querySelectorAll('a')).find(
+        (a) => a.href === saved.href
+      )
+      const list = link?.closest('section')?.querySelector('ul')
+      if (list) list.scrollLeft = saved.left
+      link?.focus({ preventScroll: true })
+      window.scrollTo(0, saved.top)
+      origin.current = null
+    } else {
+      window.scrollTo(0, 0)
+    }
   }, [lane, kind, genre?.[1]])
   const picks = useQuery({
     ...fresh,
@@ -310,9 +375,29 @@ export default function Explore(context: Props) {
     items: q.data?.results ?? [],
   }))
   const empty = ![...rows, ...lanes].some((l) => l.items.length)
+  const filtered = !empty && ![...rows, ...lanes].some((l) => visible(context, l.items).length)
   return (
-    <div className="explore">
-      <DetailStrip title="Browse by genre" variant="genres">
+    <div
+      className="explore"
+      ref={overview}
+      onClickCapture={(event) => {
+        const a = (event.target as Element).closest('a')
+        if (
+          !a ||
+          !a.hash.startsWith(base + '?lane=') ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey
+        )
+          return
+        origin.current = {
+          href: a.href,
+          top: window.scrollY,
+          left: a.closest('section')?.querySelector('ul')?.scrollLeft ?? 0,
+        }
+      }}
+    >
+      <DetailStrip title="Genres" variant="genres" actions={<LibraryToggle context={context} />}>
         {Object.entries(genres[kind]).map(([name, id]) => (
           <li key={id}>
             <a href={base + '?lane=genre&genreId=' + id}>{name}</a>
@@ -331,6 +416,12 @@ export default function Explore(context: Props) {
         )
       )}
       {lanes.slice(1).map((l) => row(context, l))}
+      {!busy && filtered && (
+        <p>
+          All suggestions are in your library.{' '}
+          <button onClick={context.toggleLibrary}>Show all titles</button>
+        </p>
+      )}
       {!busy && empty && (
         <p>
           No suggestions available. Try searching by title.{' '}
