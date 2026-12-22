@@ -22,6 +22,8 @@ import {
   CalendarDays,
   Compass,
   HardDrive,
+  Database,
+  Workflow,
   Radio,
   Activity as Pulse,
   Search as Lens,
@@ -57,6 +59,8 @@ export const pages = {
   'Settings': Settings2,
   'Prowlarr': Radio,
   'Integrations': Cable,
+  'Storage': Database,
+  'Automation': Workflow,
   'System': HardDrive,
   'Account': SlidersHorizontal,
 }

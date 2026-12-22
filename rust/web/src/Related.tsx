@@ -43,7 +43,29 @@ export function VideoDetails(props: { request: Api } & Video) {
       {extras.isPending && <small>Loading details…</small>}
       {extras.error && <small role="alert">{extras.error.message}</small>}
       <TrailerButton videoKey={extras.data?.key} title={props.title} />
-      {!!extras.data?.cast.length && <p>{extras.data.cast.map((c) => c.name).join(' · ')}</p>}
+      {!!extras.data?.cast.length && (
+        <p>
+          {extras.data.cast.map((c, i) => (
+            <span key={i}>
+              {i > 0 ? ' · ' : ''}
+              {c.id ? (
+                <a
+                  href={
+                    '#/tools/discover/' +
+                    (props.kind === 'movie' ? 'movies' : 'tvshows') +
+                    '?lane=person&id=' +
+                    c.id
+                  }
+                >
+                  {c.name}
+                </a>
+              ) : (
+                c.name
+              )}
+            </span>
+          ))}
+        </p>
+      )}
       {links.error && <small role="alert">{links.error.message}</small>}
       {links.data && !links.data.configured && <small>Choose streaming services in Profile.</small>}
       {links.data?.configured && !links.data.links.length && (

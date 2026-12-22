@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
   CircleDashed,
@@ -12,34 +12,30 @@ import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
 import { SeasonActions } from './TvRemoval'
 import { MediaActions } from './Player'
+import { CirclePlus } from 'lucide-react'
+import {
+  GuideActions,
+  NextEpisode,
+  episodeCode as code,
+  episodeState,
+  useGuide,
+  type Guide,
+} from './SeriesGuide'
 import './episodes.css'
+import './episode-guide.css'
 
 function name(n: number) {
   return n === 0 ? 'Specials' : 'Season ' + n
 }
-function code(row: DetailRow) {
-  return (
-    'S' +
-    String(row.seasonNumber).padStart(2, '0') +
-    'E' +
-    String(row.episodeNumber).padStart(2, '0')
-  )
-}
-function Episode({ item, row }: { item: ItemDetail; row: DetailRow }) {
+function Episode({ item, row, guide }: { item: ItemDetail; row: DetailRow; guide: Guide }) {
   const [expanded, setExpanded] = useState(false)
   const [failed, setFailed] = useState(false)
-  const state = row.downloading
-    ? 'Downloading'
-    : row.available
-      ? 'Available'
-      : row.requested
-        ? 'Requested'
-        : 'Missing'
+  const state = episodeState(row)
   const Icon = row.downloading
     ? CircleDot
     : row.available
       ? CheckCircle2
-      : row.requested
+      : row.requested || state === 'Upcoming'
         ? Clock3
         : CircleDashed
   const description = (
@@ -82,6 +78,19 @@ function Episode({ item, row }: { item: ItemDetail; row: DetailRow }) {
         )}
         {row.media || row.downloadUrl ? (
           <MediaActions item={item} row={row} />
+        ) : guide.request && row.episodeId && state === 'Missing' ? (
+          <button
+            className="guide-request"
+            disabled={guide.busy}
+            onClick={() =>
+              guide.submit('episodes/' + row.episodeId + '/request', { requested: true })
+            }
+            aria-label={'Request ' + code(row)}
+            title="Request this episode"
+          >
+            <CirclePlus />
+            <span>Request</span>
+          </button>
         ) : (
           <small>{state}</small>
         )}
@@ -91,8 +100,28 @@ function Episode({ item, row }: { item: ItemDetail; row: DetailRow }) {
   )
 }
 
-export default function Episodes({ item, request }: { item: ItemDetail; request?: Api }) {
+export default function Episodes({
+  item,
+  request,
+  jobs,
+}: {
+  item: ItemDetail
+  request?: Api
+  jobs?: boolean
+}) {
+  const guide = useGuide(request, item.id)
   const [selected, select] = useState<number>()
+  const active = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const button = active.current
+    if (!button) return
+    const strip = button.parentElement!
+    if (
+      button.offsetLeft < strip.scrollLeft ||
+      button.offsetLeft + button.offsetWidth > strip.scrollLeft + strip.clientWidth
+    )
+      strip.scrollLeft = button.offsetLeft - 12
+  }, [selected])
   const [query, search] = useState('')
   const [onDisk, filter] = useState(false)
   const [limit, setLimit] = useState(40)
@@ -103,7 +132,13 @@ export default function Episodes({ item, request }: { item: ItemDetail; request?
     if (!seasons.has(n)) seasons.set(n, [])
     seasons.get(n)!.push(row)
   }
-  if (!seasons.size) return null
+  if (!seasons.size)
+    return request && item.tmdbId ? (
+      <section className="episode-list">
+        <h2>Episodes</h2>
+        <GuideActions item={item} guide={guide} season={1} jobs={jobs} />
+      </section>
+    ) : null
   const numbers = [...seasons.keys()].sort((a, b) => (a || Infinity) - (b || Infinity))
   const current = selected !== undefined && seasons.has(selected) ? selected : numbers[0]
   const index = numbers.indexOf(current)
@@ -113,9 +148,17 @@ export default function Episodes({ item, request }: { item: ItemDetail; request?
   const matches = (searching ? rows : season).filter((row) => {
     if (onDisk && !row.available) return false
     if (!searching) return true
+    if (query.toUpperCase() === code(row)) return true
+    if (/^s\d+e\d{2,}$/i.test(query)) return false
     const text = [row.title, code(row), row.group, row.meta].join(' ').toLowerCase()
     return words.every((word) => text.includes(word))
   })
+  function show(row: DetailRow) {
+    select(row.seasonNumber)
+    filter(false)
+    search(code(row))
+    setLimit(40)
+  }
   function choose(n: number) {
     select(n)
     search('')
@@ -131,7 +174,8 @@ export default function Episodes({ item, request }: { item: ItemDetail; request?
             : season.filter((row) => row.available).length + ' of ' + season.length + ' on disk'}
         </small>
       </div>
-      {numbers.length <= 5 ? (
+      <NextEpisode rows={rows} show={show} />
+      {numbers.length <= 5 || numbers.some((n) => !!seasons.get(n)?.[0].seasonPoster) ? (
         <div className="season-tabs" role="group" aria-label="Season">
           {numbers.map((n) => {
             const list = seasons.get(n)!
@@ -141,14 +185,30 @@ export default function Episodes({ item, request }: { item: ItemDetail; request?
                 aria-label={name(n)}
                 aria-pressed={!searching && current === n}
                 onClick={() => choose(n)}
+                ref={current === n ? active : undefined}
               >
-                {numbers.length > 3 && n !== 0 ? 'S' + n : name(n)}
+                {!!list[0].seasonPoster && (
+                  <img
+                    src={list[0].seasonPoster}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    alt=""
+                    onError={(e) => (e.currentTarget.hidden = true)}
+                  />
+                )}
+                <span>
+                  {name(n)}
+                  <small>
+                    {list.filter((row) => row.available).length} / {list.length}
+                  </small>
+                </span>
                 <progress value={list.filter((row) => row.available).length} max={list.length} />
               </button>
             )
           })}
         </div>
-      ) : (
+      ) : null}
+      {numbers.length > 5 && (
         <div className="season-picker">
           <button
             className="icon"
@@ -182,6 +242,22 @@ export default function Episodes({ item, request }: { item: ItemDetail; request?
           </button>
         </div>
       )}
+      {!searching && season.length > 1 && season.length <= 100 && (
+        <div className="episode-map" role="group" aria-label="Find an episode">
+          {season.map((row) => (
+            <button
+              key={code(row)}
+              data-state={episodeState(row)}
+              title={[row.title, episodeState(row), row.meta].filter(Boolean).join(' · ')}
+              aria-label={code(row) + ' · ' + episodeState(row)}
+              onClick={() => show(row)}
+            >
+              {row.episodeNumber}
+            </button>
+          ))}
+        </div>
+      )}
+      <GuideActions item={item} guide={guide} season={current} jobs={jobs} />
       {request && !searching && (
         <SeasonActions
           key={current}
@@ -191,7 +267,7 @@ export default function Episodes({ item, request }: { item: ItemDetail; request?
           episodes={season}
         />
       )}
-      {(rows.length > 8 || seasons.size > 1) && (
+      {(rows.length > 1 || searching) && (
         <div className="work-search">
           <input
             type="search"
@@ -218,7 +294,7 @@ export default function Episodes({ item, request }: { item: ItemDetail; request?
       {!matches.length && <p>No matching episodes.</p>}
       <ul>
         {matches.slice(0, limit).map((row) => (
-          <Episode item={item} row={row} key={code(row)} />
+          <Episode guide={guide} item={item} row={row} key={code(row)} />
         ))}
       </ul>
       {matches.length > limit && (

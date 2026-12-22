@@ -1,14 +1,16 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query'
-import { ArrowLeft, EyeOff, X } from 'lucide-react'
+import { ArrowLeft, Dices, EyeOff, Shuffle, X } from 'lucide-react'
 import type { ExploreSaves } from './useExploreSaves'
 import type { Api } from './api'
 import type { Match } from './Discover'
 import { PosterTile } from './PosterTile'
 import { DetailStrip } from './DetailStrip'
+import { ExploreFilters, filterQuery, sortOptions } from './ExploreFilters'
+import { ExploreCredits } from './ExploreCredits'
 
 type Kind = 'movies' | 'tvshows'
-type Video = {
+export type Video = {
   title: string
   tmdbId: number | string
   year?: number
@@ -31,7 +33,7 @@ type Props = {
   added: Record<string, string>
 }
 
-type Browser = Props & {
+export type Browser = Props & {
   hideLibrary: boolean
   toggleLibrary: () => void
 }
@@ -109,16 +111,49 @@ function LibraryToggle({ context }: { context: Browser }) {
   )
 }
 
-function cards(
-  { kind, request, added, choose, writable, saves: { mutation, isSaved } }: Browser,
-  items: Video[]
-) {
-  const matches = items.map((video) => ({
+export function previews({ added }: Browser, items: Video[]) {
+  return items.map((video) => ({
     ...video,
     providerId: String(video.tmdbId),
     libraryId: video.libraryId || added[video.tmdbId],
     image: video.posterUrl,
   }))
+}
+
+function Surprise({ context, items }: { context: Browser; items: Video[] }) {
+  const last = useRef<string | undefined>(undefined)
+  return (
+    <button
+      className="explore-surprise"
+      aria-label="Surprise me"
+      title="Surprise me"
+      disabled={!items.length}
+      onClick={() => {
+        const matches = previews(context, items)
+        const choices =
+          matches.length === 1
+            ? matches
+            : matches.filter((item) => item.providerId !== last.current)
+        const picked = choices[Math.floor(Math.random() * choices.length)]
+        last.current = picked.providerId
+        context.choose(matches, matches.indexOf(picked))
+      }}
+    >
+      <Dices />
+      <span>Surprise me</span>
+    </button>
+  )
+}
+
+export function cards(context: Browser, items: Video[]) {
+  const {
+    kind,
+    request,
+    choose,
+    writable,
+    saves: { mutation, isSaved },
+  } = context
+  const matches = previews(context, items)
   return matches.map((item, index) => (
     <li key={item.providerId}>
       <PosterTile
@@ -157,26 +192,24 @@ function ExploreGrid({
   context,
   title,
   lane,
-  genre,
-  sort,
+  filters,
   local,
+  sources,
   loading,
 }: {
   context: Browser
   title: string
   lane: string
-  genre?: number
-  sort: string
+  filters?: URLSearchParams
   local?: Video[]
+  sources?: string[]
   loading: boolean
 }) {
   const { kind, request, userId } = context
   const base = '#/tools/discover/' + kind
-  const params = new URLSearchParams({ category: lane })
-  if (genre) {
-    params.set('genreId', String(genre))
-    params.set('sortBy', sort)
-  }
+  const params = new URLSearchParams(filters)
+  params.set('category', lane)
+  if (lane === 'genre' && !params.has('sortBy')) params.set('sortBy', 'popularity.desc')
   const feed = useInfiniteQuery({
     ...fresh,
     queryKey: ['explore', userId, kind, params.toString()],
@@ -197,24 +230,42 @@ function ExploreGrid({
           <ArrowLeft />
         </a>
         <h2>{title}</h2>
-        <LibraryToggle context={context} />
-        {genre && (
+        {lane === 'genre' && (
           <select
             aria-label="Sort suggestions"
-            value={sort}
-            onChange={(e) => {
-              location.hash = base + '?lane=genre&genreId=' + genre + '&sortBy=' + e.target.value
+            value={params.get('sortBy')!}
+            onChange={(event) => {
+              const updated = new URLSearchParams(location.hash.split('?')[1])
+              updated.set('sortBy', event.target.value)
+              location.hash = base + '?' + updated
             }}
           >
-            <option value="popularity.desc">Popular</option>
-            <option value={kind === 'movies' ? 'primary_release_date.desc' : 'first_air_date.desc'}>
-              Newest
-            </option>
-            <option value="vote_average.desc">Top rated</option>
-            {kind === 'movies' && <option value="revenue.desc">Revenue</option>}
+            {Object.entries(sortOptions(kind)).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
           </select>
         )}
+        {!filters && (
+          <>
+            <LibraryToggle context={context} />
+            <Surprise context={context} items={items} />
+          </>
+        )}
       </div>
+      {filters && (
+        <ExploreFilters
+          key={kind + filters.toString() + context.userId}
+          genres={genres[kind]}
+          context={context}
+          applied={filters}
+        >
+          <LibraryToggle context={context} />
+          <Surprise context={context} items={items} />
+        </ExploreFilters>
+      )}
+      {!!sources?.length && <p className="explore-sources">{sources.join(' · ')}</p>}
       {items.length > 0 && <ul className="explore-grid">{cards(context, items)}</ul>}
       {!items.length && all.length > 0 && context.hideLibrary && (
         <p>All loaded titles are in your library.</p>
@@ -244,12 +295,20 @@ function ExploreGrid({
 export default function Explore(props: Props) {
   const [hideLibrary, setHideLibrary] = useState(false)
   const { mutation } = props.saves
+  const query = new URLSearchParams(location.hash.split('?')[1])
+  const filtered = query.get('lane') === 'filtered'
+  function toggleLibrary() {
+    if (!filtered) return setHideLibrary(!hideLibrary)
+    if (query.get('hide') === '1') query.delete('hide')
+    else query.set('hide', '1')
+    location.hash = location.hash.split('?')[0] + '?' + query
+  }
   return (
     <>
       <Browse
         {...props}
-        hideLibrary={hideLibrary}
-        toggleLibrary={() => setHideLibrary(!hideLibrary)}
+        hideLibrary={filtered ? query.get('hide') === '1' : hideLibrary}
+        toggleLibrary={toggleLibrary}
       />
       {(mutation.error || mutation.isSuccess) && (
         <div className="explore-notice">
@@ -266,6 +325,38 @@ export default function Explore(props: Props) {
       )}
     </>
   )
+}
+
+// Preserve each source's ranking while giving every feed a turn. Some feeds
+// return IDs as strings. Merge duplicate library and artwork data before hiding.
+function blend(lists: Video[][]): Video[] {
+  const sources = lists.map(unique)
+  const items = new Map<string, Video>()
+  const count = Math.max(0, ...sources.map((source) => source.length))
+  for (let index = 0; index < count; index++) {
+    for (const source of sources) {
+      const item = source[index]
+      if (!item) continue
+      const id = String(item.tmdbId)
+      const prior = items.get(id)
+      items.set(
+        id,
+        prior
+          ? {
+              ...prior,
+              libraryId: prior.libraryId || item.libraryId,
+              saved: prior.saved || item.saved,
+              overview: prior.overview || item.overview,
+              posterUrl: prior.posterUrl || item.posterUrl,
+              year: prior.year ?? item.year,
+              rating: prior.rating ?? item.rating,
+              genres: prior.genres?.length ? prior.genres : item.genres,
+            }
+          : item
+      )
+    }
+  }
+  return [...items.values()]
 }
 
 function Browse(context: Browser) {
@@ -287,11 +378,14 @@ function Browse(context: Browser) {
     ? 'simkl'
     : requested.startsWith('justwatch-')
       ? 'justwatch'
-      : requested === 'picks'
-        ? 'picks'
+      : requested === 'picks' || requested === 'mix'
+        ? requested
         : ''
   const lane =
-    Object.hasOwn(categories, requested) || (requested === 'genre' && genre) || localSource
+    Object.hasOwn(categories, requested) ||
+    ['person', 'collection', 'similar', 'filtered'].includes(requested) ||
+    (requested === 'genre' && genre) ||
+    localSource
       ? requested
       : ''
   const overview = useRef<HTMLDivElement>(null)
@@ -314,7 +408,7 @@ function Browse(context: Browser) {
   const picks = useQuery({
     ...fresh,
     queryKey: ['recommendations', userId, 'for-you'],
-    enabled: !lane || localSource === 'picks',
+    enabled: !lane || lane === 'mix' || localSource === 'picks',
     queryFn: ({ signal }) =>
       request<{ cards: (Video & { mediaType: string; externalId: string })[] }>(
         'for-you',
@@ -329,7 +423,7 @@ function Browse(context: Browser) {
     queries: ['simkl', 'justwatch'].map((service) => ({
       ...fresh,
       queryKey: ['explore', userId, kind, service],
-      enabled: !lane || localSource === service,
+      enabled: !lane || lane === 'mix' || localSource === service,
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         request<{ lanes: Lane[] }>(
           'recommendations/' + source + '?source=' + service,
@@ -343,7 +437,7 @@ function Browse(context: Browser) {
     queries: keys.map((category) => ({
       ...fresh,
       queryKey: ['explore', userId, kind, category],
-      enabled: !lane,
+      enabled: !lane || (lane === 'mix' && ['recommendations', 'trending'].includes(category)),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         request<Page>(kind + '/discover?category=' + category + '&page=1', undefined, signal),
     })),
@@ -354,26 +448,46 @@ function Browse(context: Browser) {
       .flatMap((q) => q.data?.lanes ?? [])
       .map((l) => ({ ...l, key: l.key.replace(/-(movies|shows)$/, '') })),
   ]
-  if (lane) {
-    const selection = lanes.find((l) => l.key === lane)
-    return (
-      <ExploreGrid
-        context={context}
-        title={lane === 'genre' ? genre![0] : categories[lane] || selection?.label || 'Explore'}
-        lane={lane}
-        genre={lane === 'genre' ? genre?.[1] : undefined}
-        sort={params.get('sortBy') || 'popularity.desc'}
-        local={localSource ? (selection?.items ?? []) : undefined}
-        loading={picks.isFetching || external.some((q) => q.isFetching)}
-      />
-    )
-  }
   const busy = [...feeds, ...external, picks].some((q) => q.isFetching)
   const rows = feeds.map((q, i) => ({
     key: keys[i],
     label: categories[keys[i]],
     items: q.data?.results ?? [],
   }))
+  const sources = [
+    ...lanes,
+    ...rows.filter((r) => r.key === 'recommendations' || r.key === 'trending'),
+  ].filter((l) => l.items.length)
+  const mix = { key: 'mix', label: 'Discovery mix', items: blend(sources.map((l) => l.items)) }
+  if (lane === 'person' || lane === 'collection' || lane === 'similar')
+    return (
+      <ExploreCredits
+        key={kind + lane + params.get('id')}
+        context={context}
+        lane={lane}
+        id={Number(params.get('id'))}
+      />
+    )
+  if (lane) {
+    const selection = lane === 'mix' ? mix : lanes.find((l) => l.key === lane)
+    return (
+      <ExploreGrid
+        context={context}
+        title={
+          lane === 'genre'
+            ? genre![0]
+            : lane === 'filtered'
+              ? 'Filtered ' + (movie ? 'movies' : 'shows')
+              : categories[lane] || selection?.label || 'Explore'
+        }
+        lane={lane}
+        filters={lane === 'genre' || lane === 'filtered' ? filterQuery(params) : undefined}
+        sources={lane === 'mix' ? sources.map((source) => source.label) : undefined}
+        local={localSource ? (selection?.items ?? []) : undefined}
+        loading={busy}
+      />
+    )
+  }
   const empty = ![...rows, ...lanes].some((l) => l.items.length)
   const filtered = !empty && ![...rows, ...lanes].some((l) => visible(context, l.items).length)
   return (
@@ -397,7 +511,25 @@ function Browse(context: Browser) {
         }
       }}
     >
-      <DetailStrip title="Genres" variant="genres" actions={<LibraryToggle context={context} />}>
+      <ExploreFilters key={kind + userId} genres={genres[kind]} context={context}>
+        {sources.length > 1 && (
+          <a
+            className="explore-mix"
+            href={base + '?lane=mix'}
+            aria-label="Discovery mix"
+            title="Discovery mix"
+          >
+            <Shuffle />
+            <span>Discovery mix</span>
+          </a>
+        )}
+        <LibraryToggle context={context} />
+        <Surprise
+          context={context}
+          items={visible(context, [...mix.items, ...rows.flatMap((r) => r.items)])}
+        />
+      </ExploreFilters>
+      <DetailStrip title="Genres" variant="genres">
         {Object.entries(genres[kind]).map(([name, id]) => (
           <li key={id}>
             <a href={base + '?lane=genre&genreId=' + id}>{name}</a>

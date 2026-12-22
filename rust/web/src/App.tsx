@@ -539,6 +539,7 @@ function Details({
             item &&
             (section === 'tvshows' ? (
               <Episodes
+                jobs={context?.jobs}
                 item={item}
                 request={context?.writable && context.user.isAdmin ? context.request : undefined}
               />
@@ -1178,6 +1179,7 @@ export default function App({
   return (
     <Playback
       userId={user.id}
+      sync={context?.writable ? context.request : undefined}
       checkSession={checkSession}
       closeDetails={selectedId ? () => navigate(section) : undefined}
     >
@@ -1236,8 +1238,10 @@ export default function App({
                       ? 'Monitoring on'
                       : 'Manual mode'}
                 </small>
-                {user.isAdmin && page !== 'Settings' && <SettingsFinder overview={false} />}
-                {context && page !== 'Overview' && page !== 'Activity' && (
+                {context && page !== 'Settings' && (
+                  <SettingsFinder context={context} overview={false} />
+                )}
+                {context && page !== 'Activity' && (
                   <DownloadIndicator key={page ?? section} context={context} />
                 )}
                 {!page && section === 'movies' && user.isAdmin && (

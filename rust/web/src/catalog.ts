@@ -16,6 +16,7 @@ type Release = {
   seriesPosition?: number | string | null
 }
 type Episode = {
+  id?: string
   requested?: boolean
   stillUrl?: string | null
   overview?: string | null
@@ -52,7 +53,7 @@ export type RecordData = Partial<Omit<LibraryItem, 'id'>> & {
   seasonCount?: number
   episodeCount?: number
   downloadedEpisodeCount?: number
-  seasons?: { seasonNumber: number; episodes?: Episode[] }[]
+  seasons?: { posterUrl?: string | null; seasonNumber: number; episodes?: Episode[] }[]
   imageUrl?: string | null
   coverUrl?: string | null
   authorId?: string
@@ -192,6 +193,9 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
         rows.push({
           seasonNumber: season.seasonNumber,
           episodeNumber: ep.episodeNumber,
+          episodeId: ep.id,
+          seasonPoster: season.posterUrl,
+          airDate: ep.airDate,
           requested: ep.requested,
           title: ep.title || 'Episode ' + ep.episodeNumber,
           group: season.seasonNumber === 0 ? 'Specials' : 'Season ' + season.seasonNumber,

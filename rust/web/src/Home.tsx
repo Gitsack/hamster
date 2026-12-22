@@ -1,3 +1,4 @@
+import { HomeRows, Preview } from './HomeRows'
 import { StreamingBadges } from './StreamingBadges'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -151,7 +152,31 @@ export default function Home({ context }: { context: Context }) {
   return (
     <section className="home" aria-label="Library overview">
       <div className="home-dashboard">
-        <Recommendations compact request={request} writable={writable} user={user} />
+        <HomeRows
+          context={context}
+          recent={
+            recent.length > 0 && (
+              <DetailStrip
+                variant="recent"
+                title="Recently imported"
+                actions={
+                  <a className="recent-history" href="#/tools/activity/history">
+                    History <ChevronRight />
+                  </a>
+                }
+              >
+                {recent.map((item) => (
+                  <li key={item.section + item.id}>
+                    <Recent item={item} request={request} />
+                    <Preview request={request} item={item} />
+                  </li>
+                ))}
+              </DetailStrip>
+            )
+          }
+        >
+          <Recommendations compact request={request} writable={writable} user={user} />
+        </HomeRows>
         <aside className="home-status" aria-label="Library status">
           <DownloadSummary context={context} stuck={summary?.stuck ?? []} />
           <section>
@@ -198,23 +223,6 @@ export default function Home({ context }: { context: Context }) {
           </section>
           {summary && <Services context={context} summary={summary} />}
         </aside>
-        {recent.length > 0 && (
-          <DetailStrip
-            variant="recent"
-            title="Recently imported"
-            actions={
-              <a className="recent-history" href="#/tools/activity/history">
-                History <ChevronRight />
-              </a>
-            }
-          >
-            {recent.map((item) => (
-              <li key={item.section + item.id}>
-                <Recent item={item} request={request} />
-              </li>
-            ))}
-          </DetailStrip>
-        )}
       </div>
     </section>
   )

@@ -41,6 +41,8 @@ const ItemTags = lazy(() => import('./Tags').then((m) => ({ default: m.ItemTags 
 const Recommendations = lazy(() => import('./Recommendations'))
 const Home = lazy(() => import('./Home'))
 const Calendar = lazy(() => import('./Calendar'))
+const Storage = lazy(() => import('./Storage'))
+const Automation = lazy(() => import('./Automation'))
 const System = lazy(() => import('./System'))
 const Prowlarr = lazy(() => import('./Prowlarr'))
 const Account = lazy(() => import('./Account'))
@@ -80,6 +82,11 @@ function ClientSettings({ context }: { context: Context }) {
 
 export function ToolPage({ context, page }: { context: Context; page: Page }) {
   const { request, writable, user } = context
+  const params = new URLSearchParams(location.hash.split('?')[1])
+  const discoverKey =
+    params.has('q') || ['person', 'collection', 'similar'].includes(params.get('lane') ?? '')
+      ? location.hash
+      : ''
   const open = (section: Section, id: string) => {
     location.hash = '/' + section + '/' + id
   }
@@ -107,6 +114,8 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
           {page === 'Playback' && user.isAdmin && (
             <PlaybackSettings request={request} writable={writable} />
           )}
+          {page === 'Storage' && user.isAdmin && <Storage context={context} />}
+          {page === 'Automation' && user.isAdmin && <Automation context={context} />}
           {page === 'System' && user.isAdmin && (
             <System user={user} request={request} writable={writable} />
           )}
@@ -117,6 +126,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
           {page === 'Account' && <Account request={request} writable={writable} user={user} />}
           {page === 'Discover' && user.isAdmin && (
             <Discover
+              key={discoverKey}
               userId={user.id}
               enabled={context.enabled}
               request={request}
@@ -124,7 +134,9 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
               refresh={context.refresh}
             />
           )}
-          {page === 'Discover' && !user.isAdmin && <LibrarySearch context={context} />}
+          {page === 'Discover' && !user.isAdmin && (
+            <LibrarySearch key={discoverKey} context={context} />
+          )}
           {page === 'Releases' && user.isAdmin && (
             <Search request={request} writable={writable} initialQuery="" />
           )}

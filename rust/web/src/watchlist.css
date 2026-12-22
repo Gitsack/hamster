@@ -169,3 +169,105 @@
 .watch-art:has([data-section='albums']) .watch-remove {
   top: calc(16.6667% + 6px);
 }
+.watch-art .cover-preview {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 34px;
+  height: 34px;
+}
+.watchlist ul {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.watchlist li > button {
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+}
+.watchlist li > button + a {
+  margin-top: 0;
+  justify-content: center;
+  height: 26px;
+}
+.watch-options {
+  display: grid;
+  gap: 14px;
+  align-items: start;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.watch-options label,
+.watch-status-line,
+.watch-alert {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+}
+.watch-options input[type='number'] {
+  max-width: 90px;
+}
+.watch-options input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  margin: 0;
+}
+.watch-options > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.watch-alert {
+  color: var(--green);
+  padding: 10px 0;
+  margin-bottom: 12px;
+  border-block: 1px solid var(--line);
+}
+.watch-alert span {
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+.watchlist li [data-available='true'] {
+  color: var(--green);
+}
+.watch-filters select {
+  min-width: 0;
+}
+@media (max-width: 1370px) {
+  .watchlist ul {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (max-width: 1160px) {
+  .watchlist ul {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .watchlist ul {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .watch-filters input {
+    flex: 1 1 100%;
+  }
+}
+@media (max-width: 550px) {
+  .watchlist ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .watch-filters select[aria-label='Request status'] {
+    order: 1;
+    flex: 1 1 100%;
+  }
+}
+.watch-art progress {
+  position: absolute;
+  inset: auto 0 0;
+  height: 6px;
+  width: 100%;
+  accent-color: var(--accent);
+  overflow: hidden;
+  border-radius: 0 0 10px 10px;
+}

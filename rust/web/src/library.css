@@ -681,3 +681,76 @@ dialog.trailer-player {
     width: min(88px, 96%);
   }
 }
+
+.credit-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  font-size: 14px;
+  color: var(--dim);
+}
+.credit-links a,
+.detail-cast a {
+  color: inherit;
+  text-decoration: none;
+}
+.credit-links a {
+  color: var(--accent);
+}
+.credit-links a:hover,
+.detail-cast a:hover {
+  text-decoration: underline;
+}
+.detail-cast li {
+  position: relative;
+}
+.detail-cast a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.credits-about,
+.credits-count {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin-block: 16px;
+}
+.credits-about .catalog-cover {
+  width: clamp(70px, 12vw, 108px);
+  flex: none;
+}
+.credits-about p,
+.credits-count {
+  color: var(--dim);
+  line-height: 1.55;
+  font-size: 14px;
+}
+.credits-about .section-tabs {
+  margin: 0 0 8px;
+  flex-wrap: wrap;
+}
+.credits-about p button {
+  color: var(--accent);
+  border: 0;
+  background: none;
+  padding: 0;
+  min-height: auto;
+}
+.credits-count {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.credits-count progress {
+  width: 90px;
+  accent-color: var(--accent);
+  height: 8px;
+}
+.credits-count button {
+  font-size: 13px;
+  margin-left: auto;
+}
+.credits-count button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+}

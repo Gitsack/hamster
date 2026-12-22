@@ -1,0 +1,167 @@
+.episode-list .season-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 4px 0;
+  align-items: stretch;
+  scroll-snap-type: x proximity;
+}
+.episode-list .season-tabs button {
+  max-width: 164px;
+  min-width: 98px;
+  min-height: 58px;
+  scroll-snap-align: start;
+  font-size: 13px;
+  align-items: center;
+  text-align: left;
+  padding: 8px;
+  gap: 7px;
+}
+.episode-list .season-tabs button:has(img:not([hidden])) {
+  grid-template-columns: 36px 1fr;
+  min-width: 136px;
+}
+.episode-list .season-tabs img {
+  width: 36px;
+  height: 54px;
+  border-radius: 4px;
+  object-fit: cover;
+  grid-row: span 2;
+}
+.episode-list .season-tabs small {
+  display: block;
+  margin-top: 3px;
+}
+.episode-list .episode-upcoming {
+  margin-top: 10px;
+  height: auto;
+  min-height: 36px;
+  width: 100%;
+  justify-content: start;
+  color: var(--accent);
+  border: none;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  font-size: 13px;
+}
+.episode-upcoming span {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.episode-upcoming svg {
+  flex: none;
+}
+.episode-map {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.episode-map button {
+  font-variant-numeric: tabular-nums;
+  background: var(--tray);
+  color: var(--dim);
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px dashed var(--line);
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+}
+.episode-map [data-state='Available'] {
+  --state: var(--green);
+}
+.episode-map [data-state='Requested'] {
+  --state: var(--amber);
+}
+.episode-map [data-state='Downloading'] {
+  --state: var(--accent);
+}
+.episode-map button:not([data-state='Missing']) {
+  color: var(--state, var(--dim));
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+}
+.episode-map button:hover,
+.episode-map button:focus-visible {
+  border-color: currentColor;
+}
+.guide-buttons,
+.guide-confirm label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.guide-actions {
+  margin-bottom: 10px;
+}
+.guide-buttons button,
+.guide-request {
+  font-size: 12px;
+  min-height: 34px;
+  padding: 5px 9px;
+}
+.guide-buttons button[aria-expanded='true'],
+.guide-buttons button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.guide-actions p,
+.guide-confirm label {
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 6px 0 10px;
+}
+.guide-actions p:not([role='alert']) {
+  color: var(--dim);
+}
+.guide-confirm {
+  margin-top: 8px;
+  padding: 6px 12px 12px;
+  background: var(--tray);
+  border-radius: 8px;
+}
+.guide-confirm input {
+  width: 78px;
+}
+@container (max-width:430px) {
+  .guide-request span {
+    display: none;
+  }
+  .guide-buttons button {
+    flex: 1 1 auto;
+  }
+  .episode-list .episode-map button {
+    min-width: 34px;
+    height: 34px;
+  }
+}
+.guide-buttons button {
+  min-width: min-content;
+}
+.season-tabs {
+  position: relative;
+}
+@container (max-width:430px) {
+  .guide-buttons button {
+    min-height: 38px;
+    min-width: max-content;
+  }
+  .episode-list .episode-map {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(32px, 1fr));
+  }
+  .episode-list .episode-map button {
+    min-width: 0;
+    max-width: 48px;
+  }
+}
+@container (min-width:330px) and (max-width:345px) {
+  .episode-list .entry .episode-label img {
+    display: block;
+    width: 52px;
+  }
+}

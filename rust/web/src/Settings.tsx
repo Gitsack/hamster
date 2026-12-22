@@ -50,6 +50,7 @@ export const settingsGroups: { name: string; items: Area[] }[] = [
         description: 'Search sources, priorities and Prowlarr',
         tabs: ['Indexers', 'Prowlarr'],
       },
+      { page: 'Automation', description: 'Missing requests, retries and upgrades' },
       { page: 'Download clients', description: 'Usenet and torrent clients' },
     ],
   },
@@ -63,6 +64,7 @@ export const settingsGroups: { name: string; items: Area[] }[] = [
     name: 'System',
     items: [
       { page: 'Users', description: 'Household members and administrator access' },
+      { page: 'Storage', description: 'Space, large files and extra copies' },
       { page: 'System', description: 'Server health, scheduled tasks and backups' },
     ],
   },
@@ -106,7 +108,7 @@ export function SettingsOverview({ context }: { context: Context }) {
   return (
     <section className="settings-overview" aria-label="Settings overview">
       <div className="settings-tools">
-        <SettingsFinder overview />
+        <SettingsFinder overview context={context} />
         <button
           className="icon"
           aria-label="Refresh settings status"
