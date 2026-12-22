@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.2.0](https://github.com/Gitsack/hamster/compare/hamster-v2.1.0...hamster-v2.2.0) (2026-12-22)
+
+
+### Features
+
+* restore live settings status and streamline activity, system and calendar workflows ([4de9ca1](https://github.com/Gitsack/hamster/commit/4de9ca17d71495e9f6ae2c9f9b4a51a05f2ba76e))
+* **server:** connect household approvals, opt-in downloads, imports and personal library data ([30e01ce](https://github.com/Gitsack/hamster/commit/30e01ce7b2ce0b5b304d2e0f9eec31154139057c))
+* streamline cover previews, library browsing and download controls ([a307806](https://github.com/Gitsack/hamster/commit/a30780690073f47c3db042161323bc9a91e54e7d))
+* **web:** bring previews, playback, discovery and transfer controls into everyday browsing ([4f769c2](https://github.com/Gitsack/hamster/commit/4f769c2028b83df21b5dab7ee838aeead93d0261))
+
 ## [2.1.0](https://github.com/Gitsack/hamster/compare/hamster-v2.0.0...hamster-v2.1.0) (2026-12-20)
 
 
