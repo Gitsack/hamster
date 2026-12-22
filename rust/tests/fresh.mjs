@@ -1,5 +1,6 @@
 // Exercise a clean installation with no Adonis process or external metadata.
 import assert from 'node:assert/strict'
+import { checkWorkflows } from './workflows.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises'
@@ -44,12 +45,12 @@ const env = {
 }
 const base = 'http://' + env.BIND_ADDR
 let token
-async function api(path, body, method = body ? 'POST' : 'GET', expected = 200) {
+async function api(path, body, method = body ? 'POST' : 'GET', expected = 200, session = token) {
   const res = await fetch(base + '/api/v1/' + path, {
     method,
     headers: {
       'Content-Type': 'application/json',
-      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(session ? { Authorization: 'Bearer ' + session } : {}),
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(30000),
@@ -58,7 +59,7 @@ async function api(path, body, method = body ? 'POST' : 'GET', expected = 200) {
     throw new Error(
       method + ' ' + path + ' returned ' + res.status + ' (expected ' + expected + ')'
     )
-  return res.status === 204 ? null : res.json()
+  return res.status === 204 || !res.ok ? null : res.json()
 }
 let server
 let created = false
@@ -264,6 +265,14 @@ try {
     'mediaservers',
   ])
     await api(path)
+  const fixtures = new pg.Client({ connectionString: url.href })
+  await fixtures.connect()
+  try {
+    const viewer = await api('login', { email: memberEmail, password })
+    await checkWorkflows(api, fixtures, env, viewer, root.id, original)
+  } finally {
+    await fixtures.end()
+  }
   const { backup } = await api('system/backup', {}, 'POST', 201)
   const archive = 'system/backup/' + backup.name
   const confirm = { confirm: backup.name }
