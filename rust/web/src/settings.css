@@ -1,0 +1,163 @@
+.settings-overview .settings-tools,
+.settings-tools .finder-trigger,
+.settings-finder > div:first-child,
+.settings-finder a,
+.settings-attention,
+.settings-fact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.settings-tools .finder-trigger {
+  height: 42px;
+  flex: 1;
+  justify-content: flex-start;
+  font-size: 14px;
+  color: var(--dim);
+  background: var(--panel);
+}
+.finder-trigger kbd {
+  margin-left: auto;
+  padding: 1px 5px;
+  font: 500 11px/1.6 var(--sans);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.settings-finder {
+  position: fixed;
+  margin: 0 auto;
+  inset: min(14dvh, 110px) 0 auto;
+  height: auto;
+  width: min(520px, calc(100vw - 24px));
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 12px 70px #0003;
+}
+.settings-finder > div:first-child {
+  padding: 8px 10px 8px 18px;
+  border-bottom: 1px solid var(--line);
+  color: var(--dim);
+}
+.settings-finder input[role='combobox'],
+.settings-finder input[role='combobox']:focus:enabled {
+  box-shadow: none;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  font-size: 16px;
+  outline: none;
+  padding: 0;
+}
+.settings-finder [role='listbox'] {
+  max-height: min(420px, 55dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  scroll-padding: 6px;
+}
+.settings-finder a {
+  padding: 10px 12px;
+  border-radius: 7px;
+  text-decoration: none;
+  color: var(--ink);
+  font-weight: 500;
+}
+.settings-finder a svg {
+  color: var(--dim);
+}
+.settings-finder a svg:last-child {
+  margin-left: auto;
+  visibility: hidden;
+}
+.settings-finder a:hover {
+  background: var(--tray);
+}
+.settings-finder [aria-selected='true'] {
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+.settings-finder [aria-selected='true'] svg {
+  color: var(--accent);
+  visibility: visible;
+}
+.settings-finder p {
+  color: var(--dim);
+  padding: 4px 16px 18px;
+}
+.settings-overview .settings-attention {
+  margin-block: -12px -4px;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 7%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--amber) 20%, var(--bg));
+  padding: 9px 12px;
+  text-align: left;
+  height: auto;
+}
+.settings-attention span {
+  margin-left: auto;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.settings-fact {
+  color: var(--dim);
+  font-size: 13px;
+  gap: 6px;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  max-width: 36%;
+}
+.settings-fact[data-issue='true'] {
+  color: var(--amber);
+  font-weight: 550;
+}
+.settings-overview a:has(.settings-fact) > svg:last-child {
+  margin-left: 0;
+}
+.settings-overview a:has(.settings-fact) > span:first-of-type {
+  flex: 1;
+}
+@media (max-width: 680px) {
+  .settings-overview section a {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) 16px;
+    column-gap: 12px;
+    row-gap: 2px;
+    padding: 11px 0;
+  }
+  .settings-overview a > svg:first-child {
+    grid-row: 1/3;
+  }
+  .settings-overview a > svg:last-child {
+    grid-column: 3;
+    grid-row: 1/3;
+  }
+  .settings-overview a .settings-fact {
+    grid-column: 2;
+    max-width: none;
+    margin: 0;
+    text-align: left;
+  }
+  .settings-overview a:has(.settings-fact) small {
+    display: none;
+  }
+  .settings-tools .finder-trigger {
+    font-size: 13px;
+  }
+  .finder-trigger kbd {
+    display: none;
+  }
+  .settings-attention {
+    font-size: 12px;
+    gap: 6px;
+  }
+}
+@media (max-width: 580px) {
+  .content-pane:has(.library-add, .scan-preview) .actions .finder-small {
+    display: none;
+  }
+}
+.settings-overview .settings-fact svg {
+  width: 14px;
+  height: 14px;
+}

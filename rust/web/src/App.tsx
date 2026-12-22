@@ -2,6 +2,8 @@ import { preference } from './preferences'
 import { sorted, views as viewNames } from './sort'
 import { skipToken, useQuery } from '@tanstack/react-query'
 import { StreamingBadges } from './StreamingBadges'
+import { DownloadIndicator } from './DownloadSummary'
+import { CoverAction } from './CoverAction'
 import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
 import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
@@ -16,6 +18,7 @@ import {
   CircleDot,
   FolderSearch,
   LayoutGrid,
+  SlidersHorizontal,
   List,
   LogOut,
   PanelLeft,
@@ -33,6 +36,7 @@ import Episodes from './Episodes'
 import { RefreshShow } from './TvRemoval'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
+import { SettingsFinder } from './SettingsFinder'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
 import { ToolPage, ItemFiles } from './Tools'
 import { pages, toolSlug, type Page } from './navigation'
@@ -40,7 +44,15 @@ import './sidebar.css'
 import './tabs.css'
 import { Playback, MediaActions } from './Player'
 
-import { sections, Heading, LibraryFilter, LibrarySort } from './LibraryControls'
+import {
+  sections,
+  Heading,
+  LibraryFilter,
+  LibrarySort,
+  LibraryRefinements,
+  PickForMe,
+} from './LibraryControls'
+import { filterFields, matchesFilters, type Filters } from './libraryFilters'
 import Tracks from './Tracks'
 
 type Navigation = Pick<Props, 'section' | 'navigate'>
@@ -697,9 +709,12 @@ const queueFields = {
   artists: 'artistId',
   books: 'bookId',
 } as const
-type Transfer = { progress: number; status: string } & Partial<
-  Record<(typeof queueFields)[keyof typeof queueFields], string>
->
+type Transfer = {
+  id: string
+  progress: number
+  status: string
+  media?: { tvShowId?: string }
+} & Partial<Record<(typeof queueFields)[keyof typeof queueFields], string>>
 
 function useTransfers(section: Section, context: Props['context']) {
   const { data } = useQuery({
@@ -712,7 +727,8 @@ function useTransfers(section: Section, context: Props['context']) {
     const map = new Map<string, Transfer>()
     if (section !== 'authors')
       for (const entry of data ?? []) {
-        const id = entry[queueFields[section]]
+        const id =
+          entry[queueFields[section]] ?? (section === 'tvshows' ? entry.media?.tvShowId : undefined)
         if (id && !map.has(id)) map.set(id, entry)
       }
     return map
@@ -742,14 +758,15 @@ function LibraryCard({
   files,
   navigate,
   transfer,
-  request,
+  context,
 }: Navigation & {
   movie: LibraryItem
   sort: string
   files: boolean
   transfer?: Transfer
-  request: Props['api']
+  context: Props['context']
 }) {
+  const request = context?.request
   const creator = isCreator(section)
   const subtitle = creator
     ? movie.progress
@@ -765,54 +782,67 @@ function LibraryCard({
         .join(' · ')
   const extra = sortDetail(movie, sort, files)
   return (
-    <button className="movie" onClick={() => navigate(section, movie.id)}>
-      <Poster movie={movie} section={section} />
-      <span className="library-caption">
-        <strong title={movie.title}>{movie.title}</strong>
-        <span className="library-subtitle">{subtitle || '—'}</span>
-        {extra && (
-          <span className="library-sort-value" title={files ? movie.file?.path : extra}>
-            {extra}
-          </span>
-        )}
-        {request && !!movie.tmdbId && (section === 'movies' || section === 'tvshows') && (
-          <span className="library-offers">
-            <StreamingBadges
-              request={request}
-              kind={section === 'movies' ? 'movie' : 'tv'}
-              id={String(movie.tmdbId)}
-              title={movie.title}
-            />
-          </span>
-        )}
-      </span>
-      <span className="genres">
-        {movie.genres.join(', ') || movie.seriesName || (creator ? movie.subtitle : movie.status)}
-      </span>
-      <span className="library-score">
-        {Number(movie.rating) > 0 && (
-          <span className="score">
-            <Star />
-            {Number(movie.rating).toFixed(1)}
-          </span>
-        )}
-        {movie.progress && !creator && <span>{movie.progress}</span>}
-      </span>
-      {transfer ? (
-        <span className="library-transfer">
-          <span>
-            {transfer.status === 'downloading'
-              ? Math.round(transfer.progress) + '%'
-              : transfer.status}
-          </span>
-          <progress aria-label="Download progress" max={100} value={transfer.progress} />
+    <div className="library-entry">
+      <button className="movie" aria-haspopup="dialog" onClick={() => navigate(section, movie.id)}>
+        <Poster movie={movie} section={section} />
+        <span className="library-caption">
+          <strong title={movie.title}>{movie.title}</strong>
+          <span className="library-subtitle">{subtitle || '—'}</span>
+          {extra && (
+            <span className="library-sort-value" title={files ? movie.file?.path : extra}>
+              {extra}
+            </span>
+          )}
+          {request && !!movie.tmdbId && (section === 'movies' || section === 'tvshows') && (
+            <span className="library-offers">
+              <StreamingBadges
+                request={request}
+                kind={section === 'movies' ? 'movie' : 'tv'}
+                id={String(movie.tmdbId)}
+                title={movie.title}
+              />
+            </span>
+          )}
         </span>
-      ) : creator ? (
-        <span className="library-follow">{movie.monitored ? 'Following' : ''}</span>
-      ) : (
-        <Availability movie={movie} />
+        <span className="genres">
+          {movie.genres.join(', ') || movie.seriesName || (creator ? movie.subtitle : movie.status)}
+        </span>
+        <span className="library-score">
+          {Number(movie.rating) > 0 && (
+            <span className="score">
+              <Star />
+              {Number(movie.rating).toFixed(1)}
+            </span>
+          )}
+          {movie.progress && !creator && <span>{movie.progress}</span>}
+        </span>
+        {transfer ? (
+          <span className="library-transfer">
+            <span>
+              {transfer.status === 'downloading'
+                ? Math.round(transfer.progress) + '%'
+                : transfer.status}
+            </span>
+            <progress aria-label="Download progress" max={100} value={transfer.progress} />
+          </span>
+        ) : creator ? (
+          <span className="library-follow">{movie.monitored ? 'Following' : ''}</span>
+        ) : (
+          <Availability movie={movie} />
+        )}
+      </button>
+      {context && (
+        <div className="cover-actions">
+          <CoverAction
+            item={movie}
+            section={section}
+            context={context}
+            transferId={transfer?.id}
+            open={() => navigate(section, movie.id)}
+          />
+        </div>
       )}
-    </button>
+    </div>
   )
 }
 
@@ -830,6 +860,7 @@ const groups = {
 type View = {
   query: string
   genre: string
+  filters: Filters
   group: keyof typeof groups
   limit: number
   scroll: number
@@ -842,11 +873,21 @@ function Collection({
   navigate,
   views,
   context,
-}: Navigation & { movies: LibraryItem[]; views: Views; context?: Props['context'] }) {
+  onItems,
+}: Navigation & {
+  movies: LibraryItem[]
+  views: Views
+  context?: Props['context']
+  onItems: (items: LibraryItem[]) => void
+}) {
   const transfers = useTransfers(section, context)
   const saved = views[section]
   const [query, setQuery] = useState(saved?.query ?? '')
   const [genre, setGenre] = useState(saved?.genre ?? '')
+  const [filters, setFilters] = useState<Filters>(saved?.filters ?? {})
+  const [expanded, setExpanded] = useState(false)
+  const fields = useMemo(() => filterFields(section, movies, filters), [section, movies, filters])
+  const active = Object.values(filters).filter(Boolean).length
   const [group, setGroup] = useState<keyof typeof groups>(saved?.group ?? 'All')
   const [files, setFiles] = useState(
     () => section === 'books' && preference('library.books') === 'files'
@@ -869,8 +910,8 @@ function Collection({
     }
   }, [section, views])
   useLayoutEffect(() => {
-    views[section] = { query, genre, group, limit, scroll: window.scrollY }
-  }, [section, views, query, genre, group, limit])
+    views[section] = { query, genre, filters, group, limit, scroll: window.scrollY }
+  }, [section, views, query, genre, filters, group, limit])
   const genres = useMemo(
     () => Array.from(new Set(movies.flatMap((m) => m.genres))).sort(),
     [movies]
@@ -878,7 +919,8 @@ function Collection({
   const matches = useMemo(() => {
     const words = searchWords(query.trim()).split(/\s+/)
     return movies.filter((m) => {
-      if ((files && !m.file) || (genre && !m.genres.includes(genre))) return false
+      if ((files && !m.file) || (genre && !m.genres.includes(genre)) || !matchesFilters(m, filters))
+        return false
       if (!query) return true
       const haystack = searchWords(
         [
@@ -894,7 +936,7 @@ function Collection({
       )
       return words.every((word) => haystack.includes(word))
     })
-  }, [movies, genre, query, files])
+  }, [movies, genre, filters, query, files])
   const visible = useMemo(
     () =>
       sorted(
@@ -904,6 +946,7 @@ function Collection({
       ),
     [matches, group, sort, files, transfers]
   )
+  useLayoutEffect(() => onItems(visible), [visible, onItems])
   const tabs = useMemo(() => {
     const keys: Array<keyof typeof groups> = creator
       ? ['All', 'Monitored', 'Unmonitored']
@@ -915,6 +958,17 @@ function Collection({
       count: matches.filter((movie) => groups[name](movie, transfers)).length,
     }))
   }, [matches, section, creator, transfers, group])
+  function clearFilters() {
+    setFilters({})
+    setGroup('All')
+    setGenre('')
+    setQuery('')
+    setLimit(60)
+    if (files && !movies.some((movie) => movie.file)) {
+      setFiles(false)
+      preference('library.books', 'titles')
+    }
+  }
   function chooseView(value: boolean) {
     setList(value)
     preference('view', value ? 'list' : 'grid')
@@ -922,7 +976,10 @@ function Collection({
   return (
     <div className="library-collection">
       <div className="toolbar">
-        <Heading section={section} />
+        <div className="library-title">
+          <Heading section={section} />
+          <PickForMe items={visible} open={(id) => navigate(section, id)} />
+        </div>
         <LibraryFilter
           noun={noun}
           query={query}
@@ -931,6 +988,17 @@ function Collection({
             setQuery(value)
           }}
         />
+        {!!movies.length && (
+          <button
+            className="library-refine"
+            aria-expanded={expanded}
+            aria-controls="library-refinements"
+            onClick={() => setExpanded(!expanded)}
+          >
+            <SlidersHorizontal />
+            Filters{active ? ' (' + active + ')' : ''}
+          </button>
+        )}
         <div className="controls">
           {section === 'books' && (
             <button
@@ -985,6 +1053,16 @@ function Collection({
           </div>
         </div>
       </div>
+      <LibraryRefinements
+        fields={fields}
+        filters={filters}
+        expanded={expanded}
+        change={(next) => {
+          setFilters(next)
+          setLimit(60)
+        }}
+        clear={visible.length ? clearFilters : undefined}
+      />
       {sortError && <p role="alert">{sortError}</p>}
       <div className="tabs subtabs" role="group" aria-label="Filter library">
         {tabs.map(({ name, count }) => (
@@ -1016,7 +1094,7 @@ function Collection({
                 files={files}
                 navigate={navigate}
                 transfer={transfers.get(movie.id)}
-                request={context?.request}
+                context={context}
               />
             ))}
           </div>
@@ -1031,19 +1109,7 @@ function Collection({
           <Icon />
           <h2>{movies.length ? 'No matching ' + noun : 'No ' + noun + ' yet'}</h2>
           {movies.length ? (
-            <button
-              onClick={() => {
-                setGroup('All')
-                setGenre('')
-                setQuery('')
-                if (files && !movies.some((movie) => movie.file)) {
-                  setFiles(false)
-                  preference('library.books', 'titles')
-                }
-              }}
-            >
-              Clear filters
-            </button>
+            <button onClick={clearFilters}>Clear filters</button>
           ) : (
             <p>Add {noun} in Hamster, then refresh this library.</p>
           )}
@@ -1090,6 +1156,8 @@ export default function App({
   }, [page, section])
   const [scanning, setScanning] = useState(false)
   const views = useRef<Views>({})
+  const [items, setItems] = useState<LibraryItem[]>([])
+  const index = selectedId ? items.findIndex((item) => item.id === selectedId) : -1
   const selected = selectedId ? movies?.find((m) => m.id === selectedId) : undefined
   const [failure, setFailure] = useState('')
   useEffect(() => {
@@ -1168,6 +1236,10 @@ export default function App({
                       ? 'Monitoring on'
                       : 'Manual mode'}
                 </small>
+                {user.isAdmin && page !== 'Settings' && <SettingsFinder overview={false} />}
+                {context && page !== 'Overview' && page !== 'Activity' && (
+                  <DownloadIndicator key={page ?? section} context={context} />
+                )}
                 {!page && section === 'movies' && user.isAdmin && (
                   <button
                     className="scan-preview"
@@ -1227,6 +1299,7 @@ export default function App({
                 section={section}
                 navigate={navigate}
                 views={views.current}
+                onItems={setItems}
                 context={context}
               />
             ) : (
@@ -1242,11 +1315,22 @@ export default function App({
       )}
       {selectedId && (
         <Sheet
-          key={section + selectedId}
+          key={section}
+          pager={
+            index < 0 || !movies
+              ? undefined
+              : {
+                  index,
+                  total: items.length,
+                  go: (next) =>
+                    location.replace('#/' + section + '/' + encodeURIComponent(items[next].id)),
+                }
+          }
           title={sections[section].singular + ' details'}
           close={() => navigate(section)}
         >
           <Details
+            key={selectedId}
             request={api}
             context={context}
             id={selectedId}

@@ -6,11 +6,13 @@ export function DetailStrip({
   children,
   variant,
   more,
+  actions,
 }: {
   title: string
   children: ReactNode
-  variant: 'cast' | 'similar' | 'genres' | 'explore'
+  variant: 'cast' | 'similar' | 'genres' | 'explore' | 'recent'
   more?: string
+  actions?: ReactNode
 }) {
   const list = useRef<HTMLUListElement>(null)
   const [back, setBack] = useState(false)
@@ -41,6 +43,7 @@ export function DetailStrip({
     <section className={'detail-strip detail-' + variant} aria-label={title}>
       <div>
         <h2>{title}</h2>
+        {actions}
         {more && (
           <a className="explore-all" aria-label={'See all ' + title.toLowerCase()} href={more}>
             See all
@@ -67,7 +70,7 @@ export function DetailStrip({
           </>
         )}
       </div>
-      <ul ref={list} tabIndex={0} aria-label={title}>
+      <ul ref={list} tabIndex={0} aria-label={variant === 'recent' ? 'Recent imports' : title}>
         {children}
       </ul>
     </section>

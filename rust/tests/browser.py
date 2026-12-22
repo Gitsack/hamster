@@ -22,10 +22,20 @@ def check_discovery(page):
         dict(mediaType='movie',externalId='414',title='Winter Song',year=2020)]}))
     page.route('**/api/v1/for-you/extras/movie/*',lambda r:r.fulfill(json={
         'key':'fixture1','runtime':109,'genres':['Drama'],'cast':[dict(name=f'Actor {i}') for i in range(8)]}))
+    page.route('**/api/v1/for-you/extras/movie/707',lambda r:r.fulfill(json={
+        'key':None,'cast':[],'overview':'A familiar face.'}))
     page.route('**/api/v1/watch-providers/links?*',lambda r:r.fulfill(json={'links':[]}))
     page.route('**/api/v1/watch-providers/batch',lambda r:r.fulfill(json={'providers':{}}))
     page.route('**/api/v1/discovery/search?*',lambda r:r.fulfill(json=[
         dict(title='Long Way Home',year=2024,providerId='154',overview='A trip across the ocean.')]))
+    writes=[]
+    def save(route):
+        writes.append((route.request.method, route.request.post_data_json['title']))
+        if route.request.url.endswith('/414'):
+            route.fulfill(status=409,json={'error':'Already requested.'})
+        else:
+            route.fulfill(status=204)
+    page.route('**/api/v1/watchlist/movie/*',save)
     titles={}
     def discover(route):
         url=urlsplit(route.request.url)
@@ -37,35 +47,71 @@ def check_discovery(page):
             category=f"{params['genreId'][0]} {params['sortBy'][0]}"
         title=f'{media} {category} {number}'
         tmdb_id=titles.setdefault(title,500+len(titles))
+        results=[dict(tmdbId=tmdb_id,title=title,year=2025)]
+        if category=='popular' and number==1:
+            results.append(dict(tmdbId=707,title='Already here',libraryId='local'))
         route.fulfill(json=dict(page=number,totalPages=2 if category=='popular' else 1,
-                                results=[dict(tmdbId=tmdb_id,title=title,year=2025)]))
+                                results=results))
     page.route('**/api/v1/movies/discover?*',discover)
     page.route('**/api/v1/tvshows/discover?*',discover)
     page.route('**/api/v1/recommendations/*',lambda r:r.fulfill(json={'lanes':[]}))
     page.goto('http://127.0.0.1:43337/search')
     for category in ('popular','now_playing','trending','top_rated','recommendations'):
-        page.get_by_role('button',name=f'Movie {category} 1').wait_for()
+        page.get_by_role('button',name=f'Movie {category} 1 · 2025',exact=True).wait_for()
     page.get_by_role('link',name='See all popular movies').click()
     grid=page.locator('.explore-grid')
-    grid.get_by_role('button',name='Movie popular 1').wait_for()
+    first=grid.get_by_role('button',name='Movie popular 1 · 2025',exact=True)
+    first.wait_for()
+    library=grid.get_by_role('button',name='Already here · In library',exact=True)
+    library.wait_for()
+    hide=page.get_by_role('button',name='Hide library titles')
+    hide.click()
+    assert not library.count()
+    hide.click()
+    first.click()
+    page.get_by_role('button',name='Next title').click()
+    page.locator('dialog h3').get_by_text('Already here').wait_for()
+    page.keyboard.press('ArrowLeft')
+    page.locator('dialog h3').get_by_text('Movie popular 1').wait_for()
+    page.keyboard.press('Escape')
+    assert first.evaluate('el => document.activeElement === el')
+    assert not writes
+    library.hover()
+    grid.get_by_role('button',name='Preview trailer',exact=True).nth(1).click()
+    page.get_by_text('No trailer available.',exact=True).wait_for()
+    page.get_by_role('button',name='View details',exact=True).click()
+    page.locator('dialog h3').get_by_text('Already here').wait_for()
+    page.keyboard.press('Escape')
     more=page.get_by_role('button',name='Show more',exact=True)
     more.click()
-    grid.get_by_role('button',name='Movie popular 2').wait_for()
-    assert grid.get_by_role('button',name='Movie popular 1').is_visible()
+    grid.get_by_role('button',name='Movie popular 2 · 2025',exact=True).wait_for()
+    assert first.is_visible()
     assert not more.count()
+    grid.get_by_role('button',name='Movie popular 2 · 2025',exact=True).click()
+    page.get_by_role('button',name='Save to watchlist',exact=True).click()
+    page.get_by_role('button',name='Saved to watchlist',exact=True).wait_for()
+    page.keyboard.press('Escape')
     page.get_by_role('link',name='Back to Explore').click()
     page.get_by_role('link',name='Comedy',exact=True).click()
-    grid.get_by_role('button',name='Movie 35 popularity.desc 1').wait_for()
+    grid.get_by_role('button',name='Movie 35 popularity.desc 1 · 2025',exact=True).wait_for()
     page.get_by_label('Sort suggestions').select_option(label='Top rated')
-    grid.get_by_role('button',name='Movie 35 vote_average.desc 1').wait_for()
+    grid.get_by_role('button',name='Movie 35 vote_average.desc 1 · 2025',exact=True).wait_for()
     sources=page.get_by_role('group',name='Search source')
     sources.get_by_role('button',name='TV shows').click()
-    page.get_by_role('button',name='Show on_the_air 1').wait_for()
+    page.get_by_role('button',name='Show on_the_air 1 · 2025',exact=True).wait_for()
     sources.get_by_role('button',name='Movies').click()
-    page.get_by_role('button',name='Movie popular 1').wait_for()
-    page.get_by_role('button',name='Winter Song',exact=False).click()
+    page.get_by_role('button',name='Movie popular 1 · 2025',exact=True).wait_for()
+    page.get_by_role('button',name='Winter Song · 2020',exact=True).click()
     page.locator('dialog h3').get_by_text('Winter Song').wait_for()
     page.keyboard.press('Escape')
+    page.get_by_role('button',name='Winter Song · 2020',exact=True).hover()
+    page.get_by_role('button',name='Save Winter Song',exact=True).click()
+    page.get_by_role('alert').filter(has_text='Already requested.').wait_for()
+    page.get_by_role('button',name='Dismiss notice').click()
+    page.get_by_role('button',name='Movie popular 1 · 2025',exact=True).hover()
+    page.get_by_role('button',name='Save Movie popular 1',exact=True).click()
+    page.get_by_role('button',name='Movie popular 1 · 2025 · Saved',exact=True).wait_for()
+    assert writes==[('PUT','Movie popular 2'),('PUT','Winter Song'),('PUT','Movie popular 1')],writes
     page.get_by_label('Search catalog').fill('Long way')
     page.get_by_label('Search catalog').press('Enter')
     page.locator('.discover-result').click()
@@ -100,9 +146,9 @@ def check_discovery(page):
     assert page.get_by_label('Search catalog').input_value()=='Long way'
     page.locator('.discover-result').wait_for()
     page.remove_listener('request',record)
-    for pat in ('capabilities','for-you','for-you/extras/movie/*','watch-providers/links?*',
+    for pat in ('capabilities','for-you','for-you/extras/movie/*','for-you/extras/movie/707','watch-providers/links?*',
                 'watch-providers/batch','discovery/search?*','movies/discover?*',
-                'tvshows/discover?*','recommendations/*'):
+                'tvshows/discover?*','recommendations/*','watchlist/movie/*'):
         page.unroute('**/api/v1/'+pat)
 
 def check_activity(page):
@@ -124,6 +170,9 @@ def check_activity(page):
             data = [dict(id='job', title=source, media=dict(movieId='movie', movieTitle=title),
                          status='downloading', progress=42, eta=120, clientType='transmission',
                          downloadClient='Primary client', size='1073741824', remaining='622770258')]
+        elif path == 'queue/history' and params.get('status') == ['failed']:
+            requests.append(params)
+            data = dict(data=[],meta=dict(lastPage=1,currentPage=1,total=0))
         elif path == 'history/summary':
             data = dict(summary=dict(grabbed=11, import_completed=7, download_failed=2, import_failed=1))
         elif path == 'history':
@@ -163,12 +212,22 @@ def check_activity(page):
     try:
         page.set_viewport_size(dict(width=320, height=800))
         # A separate document keeps these fixtures out of later React Query caches.
-        page.goto('http://127.0.0.1:43337/?qa=activity#/tools/activity')
+        page.goto('http://127.0.0.1:43337/?qa=activity#/movies')
+        page.locator('.download-trigger').click()
+        page.locator('.download-flyout').get_by_text(title,exact=True).click()
+        page.get_by_role('heading',name='Selected transfer').wait_for()
+        page.get_by_role('link',name='Show all transfers').click()
         nav = page.locator('.activity-nav')
         page.get_by_text('Backup client unreachable', exact=True).wait_for()
         assert page.get_by_label('Download progress for ' + title).evaluate('el=>el.value') == 42
         page.locator('.activity-transfer').get_by_text('Source', exact=True).click()
         page.get_by_text(source, exact=True).wait_for()
+        fits()
+        page.goto('http://127.0.0.1:43337/?qa=activity#/tools/activity/failed?severity=routine')
+        page.get_by_label('Search failures').fill('disk full')
+        page.get_by_label('Search failures').press('Enter')
+        page.get_by_text('No matching failures',exact=True).wait_for()
+        assert requests[-1]['severity']==['routine'] and requests[-1]['q']==['disk full'],requests
         fits()
         nav.get_by_role('link', name='History').click()
         page.locator('[data-event="failures"]').get_by_text('3', exact=True).wait_for()
@@ -540,6 +599,16 @@ with sync_playwright() as pw:
     assert sidebar.locator('nav a').all_text_contents() == [
         'Dashboard','Library','Watchlist','Calendar','Search','Activity','Settings']
     sidebar.get_by_role('link', name='Settings', exact=True).click()
+    p.locator('.settings-overview .settings-fact').first.wait_for()
+    p.get_by_role('button',name='Find settings and pages').click()
+    finder=p.get_by_role('combobox',name='Find settings and pages')
+    finder.fill('backups')
+    finder.press('Enter')
+    p.locator('a[href="#/tools/system/backups"][aria-current="page"]').wait_for()
+    p.keyboard.press('Control+k')
+    finder.fill('subtitles')
+    finder.press('Enter')
+    p.get_by_role('heading',name='Video playback').wait_for()
     sidebar.get_by_role('link', name='Quality', exact=True).click()
     p.get_by_text('Quality profiles',exact=True).wait_for()
     sidebar.get_by_text('Back to Hamster').click()
@@ -561,6 +630,8 @@ with sync_playwright() as pw:
         assert p.locator('.ws-body').evaluate('el=>el.scrollWidth <= el.clientWidth+1'),slug
     p.set_viewport_size({'width':390,'height':844})
     check_discovery(p)
+    # The stale-save scenario deliberately returns exactly one conflict.
+    errors.remove(('http://127.0.0.1:43337/api/v1/watchlist/movie/414', 409))
     check_deck(p)
     p.get_by_role('button', name='Open navigation').click()
     p.keyboard.press('Escape')

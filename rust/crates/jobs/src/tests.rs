@@ -157,6 +157,26 @@ async fn poll_and_change_tracked_downloads() {
         .fetch_one(&pool)
         .await
         .unwrap();
+    sqlx::query("UPDATE downloads SET error_message='Disk full' WHERE id=$1")
+        .bind(failure)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (term, expected) in [("mistaKE", 1), ("example", 1), (" disk FULL ", 1), ("%", 0)] {
+        let matches = queue_history(
+            state(),
+            Query(Filter {
+                status: Some("failed".into()),
+                q: Some(term.into()),
+                limit: Some(1),
+                ..Filter::default()
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(matches["meta"]["total"], expected);
+    }
     let archive = |restore| {
         maintenance::archive(
             state(),

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Search as Lens, ArrowDownToLine, Check } from 'lucide-react'
 import type { Api } from './api'
 import type { Target } from './types'
@@ -49,6 +49,7 @@ function size(bytes: number | null) {
 }
 
 export default function Search({ request, writable, target, initialQuery = '' }: Props) {
+  const cache = useQueryClient()
   const bindable = target && !['artists', 'authors'].includes(target.section)
   const [link, setLink] = useState(Boolean(bindable))
   const [query, setQuery] = useState(initialQuery.slice(0, 256))
@@ -142,6 +143,8 @@ export default function Search({ request, writable, target, initialQuery = '' }:
         downloadClientId: client,
         overrideProfile: path ? rejected : undefined,
       })
+      for (const key of ['activity', 'activityCounts', 'dashboard-queue'])
+        void cache.invalidateQueries({ queryKey: [key] })
       setQueued((items) => [...items, chosen])
       setChosen('')
     } catch (e) {

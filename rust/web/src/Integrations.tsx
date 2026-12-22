@@ -52,13 +52,20 @@ const fields: Record<string, string> = {
   password: 'Password',
 }
 export default function Integrations(props: Props) {
-  const [page, setPage] = useState<Resource>('webhooks')
+  const tab = location.hash.split('?')[0].split('/')[3]
+  const page: Resource = tab === 'notifications' || tab === 'mediaservers' ? tab : 'webhooks'
   return (
     <section className="integration-view">
       <h2>Integrations</h2>
       <nav aria-label="Integration type">
         {(Object.keys(tabs) as Resource[]).map((t) => (
-          <button key={t} aria-pressed={page === t} onClick={() => setPage(t)}>
+          <button
+            key={t}
+            aria-pressed={page === t}
+            onClick={() => {
+              location.hash = '/tools/integrations/' + t
+            }}
+          >
             {tabs[t]}
           </button>
         ))}

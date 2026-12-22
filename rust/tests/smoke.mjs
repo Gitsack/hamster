@@ -241,6 +241,7 @@ async function check() {
   await request('/dashboard', 401)
   await request('/login', 401, null, { email, password: 'wrong' })
   const member = await request('/login', 200, null, { email: reader, password })
+  await request('/settings/overview', 403, member.token)
   await request('/scan-roots', 403, member.token)
   await request('/scan-preview', 403, member.token, { rootFolderId: id })
   const summary = await request('/dashboard', 200, member.token)
@@ -275,6 +276,10 @@ async function check() {
     ).status,
     403
   )
+  const overview = await request('/settings/overview', 200, token)
+  assert.ok(overview.counts.users >= 2 && overview.counts.folders >= 1)
+  assert.ok(Object.values(overview.counts).every(value => ['number', 'boolean'].includes(typeof value)))
+  assert.deepEqual(Object.keys(overview).sort(), ['counts', 'enabledMediaTypes', 'hasTmdbApiKey', 'tmdbManaged'])
   await request('/settings/naming-patterns', 200, token)
   await request('/settings/playback', 200, token)
   await request('/imports/roots', 200, token)

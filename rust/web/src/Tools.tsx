@@ -1,3 +1,4 @@
+import { useActivityCounts } from './DownloadSummary'
 import { fileSize } from './FileRow'
 import { useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useId, useRef, useState, type ReactNode } from 'react'
@@ -61,6 +62,22 @@ export type Context = {
   refresh: () => void
 }
 
+function ClientSettings({ context }: { context: Context }) {
+  const { request, user, writable } = context
+  const counts = useActivityCounts(request, user)
+  const unreachable = counts.isError ? undefined : counts.data?.unreachable
+  return (
+    <>
+      {!!unreachable?.length && (
+        <p className="connection-warning" role="status">
+          Unreachable at last sync · {unreachable.map((client) => client.name).join(', ')}
+        </p>
+      )}
+      <Admin request={request} writable={writable} sections={['downloadclients']} />
+    </>
+  )
+}
+
 export function ToolPage({ context, page }: { context: Context; page: Page }) {
   const { request, writable, user } = context
   const open = (section: Section, id: string) => {
@@ -90,7 +107,9 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
           {page === 'Playback' && user.isAdmin && (
             <PlaybackSettings request={request} writable={writable} />
           )}
-          {page === 'System' && user.isAdmin && <System request={request} writable={writable} />}
+          {page === 'System' && user.isAdmin && (
+            <System user={user} request={request} writable={writable} />
+          )}
           {page === 'Prowlarr' && user.isAdmin && (
             <Prowlarr request={request} writable={writable} />
           )}
@@ -124,7 +143,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
           )}
           {user.isAdmin && (
             <>
-              {page === 'Settings' && <SettingsOverview />}
+              {page === 'Settings' && <SettingsOverview context={context} />}
               {page === 'Discovery' && <DiscoverySettings context={context} />}
               {page === 'Media' && (
                 <Admin
@@ -142,9 +161,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
               {page === 'Indexers' && (
                 <Admin request={request} writable={writable} sections={['indexers']} />
               )}
-              {page === 'Download clients' && (
-                <Admin request={request} writable={writable} sections={['downloadclients']} />
-              )}
+              {page === 'Download clients' && <ClientSettings context={context} />}
             </>
           )}
         </Suspense>

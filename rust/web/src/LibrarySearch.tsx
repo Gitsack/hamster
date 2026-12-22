@@ -5,7 +5,8 @@ import { asItem, type RecordData } from './catalog'
 import { StreamingBadges } from './StreamingBadges'
 import { CatalogCover } from './CatalogCover'
 import Explore from './Explore'
-import { CatalogPreview, type Match } from './Discover'
+import { useExploreSaves } from './useExploreSaves'
+import { CatalogPreview, usePreviewSelection } from './Discover'
 
 // Members have catalog access but cannot run external indexer or provider searches.
 export default function LibrarySearch({ context }: { context: Context }) {
@@ -14,7 +15,8 @@ export default function LibrarySearch({ context }: { context: Context }) {
   const { request, user, enabled } = context
   const videos = (['movies', 'tvshows'] as const).filter((kind) => enabled.includes(kind))
   const kind = videos.find((key) => location.hash.split('?')[0].endsWith('/' + key)) ?? videos[0]
-  const [selected, choose] = useState<Match>()
+  const { selected, choose, pager } = usePreviewSelection()
+  const saves = useExploreSaves(request, user.id, kind === 'movies' ? 'movie' : 'tv')
   const results = useQueries({
     queries: enabled.map((section) => ({
       queryKey: ['library', user.id, section],
@@ -83,6 +85,7 @@ export default function LibrarySearch({ context }: { context: Context }) {
       </section>
       {!term && kind && (
         <section className="discover">
+          <h2 className="member-explore">Explore</h2>
           {videos.length > 1 && (
             <nav aria-label="Explore" className="section-tabs">
               {videos.map((option) => (
@@ -96,9 +99,20 @@ export default function LibrarySearch({ context }: { context: Context }) {
               ))}
             </nav>
           )}
-          <Explore kind={kind} userId={user.id} request={request} choose={choose} added={{}} />
+          <Explore
+            saves={saves}
+            key={kind}
+            kind={kind}
+            userId={user.id}
+            request={request}
+            choose={choose}
+            added={{}}
+            writable={context.writable}
+          />
           {selected && (
             <CatalogPreview
+              saves={context.writable ? saves : undefined}
+              pager={pager}
               kind={kind}
               selected={selected}
               libraryId={selected.libraryId}

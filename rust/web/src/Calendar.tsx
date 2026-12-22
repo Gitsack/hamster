@@ -1,3 +1,5 @@
+import { CoverPreview } from './TrailerButton'
+import { key, monthGrid, calendarMatches, type Availability } from './calendarDates'
 import { StreamingBadges } from './StreamingBadges'
 import { useState, useRef, useEffect, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -5,6 +7,7 @@ import {
   BookOpen,
   CalendarDays,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Disc3,
@@ -37,14 +40,6 @@ type Release = {
 }
 type Props = { request: Api; open: (section: Section, id: string) => void }
 
-// Calendar dates are local days. Avoid UTC conversion near midnight and across DST.
-function key(date: Date) {
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0'),
-  ].join('-')
-}
 function fullDate(day: string) {
   return new Date(day + 'T12:00:00').toLocaleDateString(undefined, {
     weekday: 'long',
@@ -53,65 +48,91 @@ function fullDate(day: string) {
   })
 }
 
-function ReleaseRow({ item, open, request }: { item: Release } & Props) {
+function ReleaseArt({ item }: { item: Release }) {
   const [failed, setFailed] = useState(false)
-  const { icon: Icon, label } = kinds[item.mediaType]
+  const Icon = kinds[item.mediaType].icon
   return (
-    <button className="release-row" onClick={() => open(item.section, item.id)}>
-      <span className="release-art" data-kind={item.mediaType}>
-        {item.art && !failed ? (
-          <img
-            src={item.art}
-            loading="lazy"
-            referrerPolicy="no-referrer"
-            alt=""
-            onError={() => setFailed(true)}
-            onLoad={(e) => {
-              if (e.currentTarget.naturalWidth <= 2) setFailed(true)
-            }}
-          />
-        ) : (
-          <Icon />
-        )}
-      </span>
-      <span className="release-info">
-        <small>
-          <Icon />
-          {label}
-          {item.hasFile && (
-            <span>
-              <CheckCircle2 /> On disk
-            </span>
+    <span className="release-art" data-kind={item.mediaType}>
+      {item.art && !failed ? (
+        <img
+          src={item.art}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          alt=""
+          onError={() => setFailed(true)}
+          onLoad={(e) => {
+            if (e.currentTarget.naturalWidth <= 2) setFailed(true)
+          }}
+        />
+      ) : (
+        <Icon />
+      )}
+    </span>
+  )
+}
+
+function ReleaseRow({ item, open, request }: { item: Release } & Props) {
+  const { icon: Icon, label } = kinds[item.mediaType]
+  const show = () => open(item.section, item.id)
+  return (
+    <div className="calendar-item">
+      <button className="release-row" onClick={show}>
+        <ReleaseArt item={item} />
+        <span className="release-info">
+          <small>
+            <Icon />
+            {label}
+            {item.hasFile && (
+              <span>
+                <CheckCircle2 /> On disk
+              </span>
+            )}
+          </small>
+          <strong>{item.title}</strong>
+          {item.description && <span>{item.description}</span>}
+          {item.tmdbId && (
+            <StreamingBadges
+              request={request}
+              kind={item.section === 'movies' ? 'movie' : 'tv'}
+              title={item.title}
+              id={String(item.tmdbId)}
+            />
           )}
-        </small>
-        <strong>{item.title}</strong>
-        {item.description && <span>{item.description}</span>}
-      </span>
-      {item.tmdbId && (
-        <StreamingBadges
+        </span>
+        <ChevronRight />
+      </button>
+      {item.tmdbId && (item.section === 'movies' || item.section === 'tvshows') && (
+        <CoverPreview
           request={request}
-          kind={item.section === 'movies' ? 'movie' : 'tv'}
-          title={item.title}
+          section={item.section}
           id={String(item.tmdbId)}
+          title={item.title}
+          openDetails={show}
         />
       )}
-      <ChevronRight />
-    </button>
+    </div>
   )
 }
 
 export default function Calendar({ request, open }: Props) {
-  const [month, setMonth] = useState(() => new Date())
-  const [all, setAll] = useState(false)
-  const [list, setList] = useState(false)
-  const [selected, select] = useState('')
+  // Browser Back from a library detail should restore this calendar entry.
+  const saved = history.state?.calendar
+  const [month, setMonth] = useState<Date>(() => saved?.month ?? new Date())
+  const [all, setAll] = useState<boolean>(saved?.all ?? false)
+  const [list, setList] = useState<boolean>(saved?.list ?? false)
+  const [selected, select] = useState<string>(saved?.selected ?? '')
+  const [kind, setKind] = useState<string>(saved?.kind ?? '')
+  const [availability, setAvailability] = useState<Availability>(saved?.availability ?? 'all')
   const details = useRef<HTMLElement>(null)
   const today = key(new Date())
-  const date = (day: number) => new Date(month.getFullYear(), month.getMonth(), day)
-  const start = key(date(1))
-  const end = key(new Date(month.getFullYear(), month.getMonth() + 1, 0))
-  const offset = (date(1).getDay() + 6) % 7
-  const days = Array.from({ length: 42 }, (_, i) => date(i + 1 - offset))
+  const { days, start, end } = monthGrid(month)
+  const showDetails: Props['open'] = (section, id) => {
+    history.replaceState(
+      { ...history.state, calendar: { month, all, list, selected, kind, availability } },
+      ''
+    )
+    open(section, id)
+  }
   const range = (start: string, end: string) =>
     new URLSearchParams({ start, end, unmonitored: String(all) }).toString()
   const query = range(key(days[0]), key(days[days.length - 1]))
@@ -126,18 +147,16 @@ export default function Calendar({ request, open }: Props) {
       first?.scrollIntoView({ block: 'nearest' })
     }
   }, [selected, list, result.isPending])
-  const byDay = new Map<string, Release[]>()
-  for (const item of result.data ?? []) {
-    const day = item.startDate
-    if (!byDay.has(day)) byDay.set(day, [])
-    byDay.get(day)!.push(item)
+  const { byDay, dates, count } = calendarMatches(result.data ?? [], kind, availability, start, end)
+  const active = selected || dates.find((day) => day >= today) || dates.at(-1)
+  const visibleDays = list ? dates : active ? [active] : []
+  const previous = active && dates.filter((day) => day < active).at(-1)
+  const next = active && dates.find((day) => day > active)
+  function clear() {
+    setKind('')
+    setAvailability('all')
+    select('')
   }
-  const visibleDays = list
-    ? [...byDay.keys()].filter((day) => day >= start && day <= end)
-    : selected
-      ? [selected]
-      : []
-  const hasReleases = [...byDay.keys()].some((day) => day >= start && day <= end)
   function move(direction: number) {
     setMonth(new Date(month.getFullYear(), month.getMonth() + direction, 1))
     select('')
@@ -176,15 +195,43 @@ export default function Calendar({ request, open }: Props) {
             <ChevronRight />
           </button>
           <h2 aria-live="polite">
-            {month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+            <label className="calendar-jump">
+              {month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}{' '}
+              <ChevronDown />
+              <select
+                aria-label="Jump to month"
+                value="0"
+                onChange={(event) => move(Number(event.target.value))}
+              >
+                {Array.from({ length: 25 }, (_, index) => index - 12).map((delta) => (
+                  <option value={delta} key={delta}>
+                    {new Date(month.getFullYear(), month.getMonth() + delta, 1).toLocaleDateString(
+                      undefined,
+                      { month: 'long', year: 'numeric' }
+                    )}
+                  </option>
+                ))}
+              </select>
+            </label>
           </h2>
         </div>
         <div>
           <label>
-            <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={all}
+              onChange={(e) => {
+                setAll(e.target.checked)
+                select('')
+              }}
+            />
             Include unrequested
           </label>
-          <a href={'/api/v1/calendar.ics?' + range(start, end)} download title="Export this month">
+          <a
+            href={'/api/v1/calendar.ics?' + range(start, end)}
+            download
+            title="Export the whole month, ignoring media and file filters"
+          >
             <Download /> iCal
           </a>
           <div className="toggle" role="group" aria-label="Calendar view">
@@ -209,19 +256,51 @@ export default function Calendar({ request, open }: Props) {
           </div>
         </div>
       </div>
-      {!list && (
-        <>
-          <div className="release-key">
-            {Object.values(kinds).map(({ icon: Icon, label }) => (
-              <span key={label}>
-                <Icon />
-                {label}
-              </span>
-            ))}
-            <span>
-              <CheckCircle2 className="release-owned" /> On disk
-            </span>
-          </div>
+      <div className="calendar-controls">
+        <div className="subtabs" role="group" aria-label="Media type">
+          <button
+            aria-pressed={!kind}
+            onClick={() => {
+              setKind('')
+              select('')
+            }}
+          >
+            All
+          </button>
+          {Object.entries(kinds).map(([type, { icon: Icon, label }]) => (
+            <button
+              key={type}
+              aria-pressed={kind === type}
+              onClick={() => {
+                setKind(type)
+                select('')
+              }}
+            >
+              <Icon />
+              {label}
+            </button>
+          ))}
+        </div>
+        <select
+          aria-label="File status"
+          value={availability}
+          onChange={(event) => {
+            setAvailability(event.target.value as Availability)
+            select('')
+          }}
+        >
+          <option value="all">All statuses</option>
+          <option value="missing">Not on disk</option>
+          <option value="owned">On disk</option>
+        </select>
+        {result.data && (
+          <span role="status">
+            {count} {count === 1 ? 'release' : 'releases'} this month
+          </span>
+        )}
+      </div>
+      <div className={list ? 'calendar-agenda' : 'calendar-month'}>
+        {!list && (
           <div className="release-grid" aria-busy={result.isPending}>
             {days.slice(0, 7).map((day) => (
               <span key={key(day)}>{day.toLocaleDateString(undefined, { weekday: 'short' })}</span>
@@ -232,7 +311,7 @@ export default function Calendar({ request, open }: Props) {
               return (
                 <button
                   key={day}
-                  aria-pressed={selected === day}
+                  aria-pressed={active === day}
                   aria-current={day === today ? 'date' : undefined}
                   aria-label={
                     fullDate(day) +
@@ -242,16 +321,17 @@ export default function Calendar({ request, open }: Props) {
                   }
                   data-outside={day < start || day > end}
                   tabIndex={
-                    day === (selected || (today >= start && today <= end ? today : start)) ? 0 : -1
+                    day === (active || (today >= start && today <= end ? today : start)) ? 0 : -1
                   }
                   onKeyDown={(e) => focusDay(e, i)}
-                  onClick={() => select(day === selected ? '' : day)}
+                  onClick={() => select(day)}
                 >
                   <time dateTime={day}>{date.getDate()}</time>
-                  {items.slice(0, 3).map((item) => {
+                  {items.slice(0, 3).map((item, index) => {
                     const Icon = item.hasFile ? CheckCircle2 : kinds[item.mediaType].icon
                     return (
                       <span className="release-entry" key={item.uid} title={item.title}>
+                        {index === 0 && item.art && <ReleaseArt item={item} />}
                         <Icon className={item.hasFile ? 'release-owned' : ''} />
                         <span>{item.title}</span>
                       </span>
@@ -270,28 +350,73 @@ export default function Calendar({ request, open }: Props) {
               )
             })}
           </div>
-        </>
-      )}
-      {result.isLoading && <p role="status">Loading dates…</p>}
-      {result.error && (
-        <p role="alert">
-          {result.error.message} <button onClick={() => void result.refetch()}>Retry</button>
-        </p>
-      )}
-      {result.data && !hasReleases && !visibleDays.length && (
-        <p>No {all ? '' : 'requested '}releases this month.</p>
-      )}
-      {result.data &&
-        visibleDays.map((day) => (
-          <section key={day} className="release-day" ref={list ? undefined : details}>
-            <h3>{fullDate(day)}</h3>
-            {byDay
-              .get(day)
-              ?.map((item) => (
-                <ReleaseRow key={item.uid} request={request} item={item} open={open} />
-              )) ?? <p>No {all ? '' : 'requested '}releases this day.</p>}
-          </section>
-        ))}
+        )}
+        <div className="calendar-inspector">
+          {result.isLoading && <p role="status">Loading dates…</p>}
+          {result.error && (
+            <p role="alert">
+              {result.error.message} <button onClick={() => void result.refetch()}>Retry</button>
+            </p>
+          )}
+          {result.data && !dates.length && (
+            <p>
+              {kind || availability !== 'all' ? (
+                <>
+                  No matching releases this month. <button onClick={clear}>Clear filters</button>
+                </>
+              ) : (
+                'No ' + (all ? '' : 'requested ') + 'releases this month.'
+              )}
+            </p>
+          )}
+          {result.data &&
+            visibleDays.map((day) => (
+              <section
+                key={list ? day : 'selection'}
+                className="release-day"
+                ref={list ? undefined : details}
+              >
+                <div className="calendar-day-title">
+                  <h3 aria-live={list ? undefined : 'polite'}>{fullDate(day)}</h3>
+                  {!list && dates.length > 0 && (
+                    <>
+                      <button
+                        className="icon"
+                        aria-label="Previous release day"
+                        title="Previous release day"
+                        aria-disabled={!previous}
+                        onClick={() => previous && select(previous)}
+                      >
+                        <ChevronLeft />
+                      </button>
+                      <button
+                        className="icon"
+                        aria-label="Next release day"
+                        title="Next release day"
+                        aria-disabled={!next}
+                        onClick={() => next && select(next)}
+                      >
+                        <ChevronRight />
+                      </button>
+                    </>
+                  )}
+                </div>
+                {byDay
+                  .get(day)
+                  ?.map((item) => (
+                    <ReleaseRow key={item.uid} request={request} item={item} open={showDetails} />
+                  )) ??
+                  (dates.length > 0 && (
+                    <p>
+                      {kind || availability !== 'all'
+                        ? 'No matching releases on this day.'
+                        : 'No releases on this day.'}
+                    </p>
+                  ))}
+              </section>
+            ))}
+        </div>
+      </div>
     </section>
   )
 }

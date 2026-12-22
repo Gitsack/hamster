@@ -165,6 +165,22 @@ async fn account_isolation_and_undo() -> Result<(), sqlx::Error> {
     )
     .await;
     assert_eq!(get(b, "/for-you").await["cards"][0]["mediaType"], "tv");
+    let pick = json!({"mediaType":"movie","externalId":"9","action":"requested","title":"Nine"});
+    call(&pool, a, "POST", "/for-you/feedback", pick.clone()).await;
+    let conflict = record(
+        &pool,
+        a,
+        serde_json::from_value(pick.clone()).unwrap(),
+        "interested",
+        serde_json::from_value(pick).unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.0, StatusCode::CONFLICT);
+    assert_eq!(
+        get(a, "/for-you/lists/requested").await["items"][0]["title"],
+        "Nine"
+    );
     pool.close().await;
     Ok(())
 }

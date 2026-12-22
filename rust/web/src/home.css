@@ -9,7 +9,6 @@
 .home-art,
 .home-heading a,
 .home-shelf > div > div,
-.home-download > div,
 .home-services {
   display: flex;
   align-items: center;
@@ -68,23 +67,7 @@
   font-size: 13px;
   margin: 12px 0;
 }
-.home-recent {
-  display: flex;
-  gap: 12px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  scroll-snap-type: x proximity;
-  padding-bottom: 8px;
-}
-.home-recent a {
-  flex: none;
-  width: 85px;
-  scroll-snap-align: start;
-}
-.home-recent a.albums {
-  width: 128px;
-}
-.home-recent time {
+.detail-recent time {
   font-size: 12px;
   color: var(--dim);
 }
@@ -106,20 +89,20 @@
   height: 100%;
   object-fit: cover;
 }
-.home-recent .home-art {
+.detail-recent .home-art {
   width: 100%;
   margin-bottom: 8px;
   border-radius: 8px;
 }
-.home-recent .home-art svg {
+.detail-recent .home-art svg {
   width: 28px;
   height: 28px;
   opacity: 0.6;
 }
 .home-result strong,
 .home-result small,
-.home-recent strong,
-.home-recent time {
+.detail-recent strong,
+.detail-recent time {
   display: block;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -127,7 +110,7 @@
   white-space: nowrap;
 }
 .home-result strong,
-.home-recent strong {
+.detail-recent strong {
   font-weight: 600;
   color: var(--ink);
   font-size: 13px;
@@ -151,7 +134,7 @@
   background: var(--panel);
 }
 .home-result:hover strong,
-.home-recent a:hover strong {
+.detail-recent a:hover strong {
   color: var(--accent);
 }
 .home-result:focus-visible {
@@ -165,12 +148,6 @@
   gap: 3px;
 }
 
-.home-recent .home-art {
-  height: 128px;
-}
-.home-recent strong {
-  font-size: 12px;
-}
 .home-dashboard {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 19rem;
@@ -249,18 +226,6 @@
 .home-status progress::-moz-progress-bar {
   background: var(--green);
 }
-.home-download > div {
-  justify-content: space-between;
-  font-size: 12px;
-  margin-bottom: 4px;
-}
-.home-download span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--ink);
-  font-size: 14px;
-}
 .home-services {
   font-size: 13px;
 }
@@ -288,19 +253,57 @@
   flex: none;
   border-radius: 5px;
 }
-.home-recent a {
+.detail-recent a {
   position: relative;
 }
-.home-recent a > .stream-badges {
+.detail-recent a > .stream-badges {
   position: absolute;
-  top: 97px;
+  bottom: 56px;
   left: 4px;
 }
-.home-recent .stream-badges > img,
-.home-recent .stream-badges > b {
+.detail-recent .stream-badges > img,
+.detail-recent .stream-badges > b {
   height: 19px;
   width: 19px;
 }
-.home-recent .home-art.books img {
+.detail-recent .home-art.books img {
   object-fit: contain;
+}
+
+.home .detail-recent ul {
+  grid-auto-columns: max-content;
+  gap: 14px;
+  scroll-snap-type: x proximity;
+}
+.detail-recent li {
+  --height: clamp(150px, 25cqw, 192px);
+  width: calc(var(--height) * 2 / 3);
+}
+.detail-recent li:has(.albums) {
+  width: var(--height);
+}
+.detail-recent li a {
+  display: block;
+}
+.detail-recent .home-art {
+  height: var(--height);
+}
+.home .recent-history {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 13px;
+  margin-right: 6px;
+  color: var(--dim);
+}
+
+@media (min-width: 1111px), (min-width: 841px) and (max-width: 1000px) {
+  .home-dashboard {
+    grid-template-rows: auto 1fr;
+    row-gap: 22px;
+  }
+  .home-status {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
 }
