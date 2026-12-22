@@ -115,6 +115,12 @@ async fn list(pool: &PgPool, statuses: &[&str], filter: Option<&Filter>) -> Repl
         .bind(statuses == ACTIVE)
         .bind(filter.map(Filter::limit))
         .bind(filter.map(Filter::offset))
+        .bind(
+            filter
+                .and_then(|f| f.q.as_deref())
+                .map(str::trim)
+                .unwrap_or(""),
+        )
         .fetch_one(pool)
         .await
         .map_err(database)?;

@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { filterTransfers, transferCover, batchTargets, runBatch } from './src/queue.ts'
+import {
+  historyScope,
+  historyFilter,
+  filterTransfers,
+  transferCover,
+  batchTargets,
+  runBatch,
+} from './src/queue.ts'
 
 const episode = {
   id: 'a',
@@ -92,4 +99,32 @@ test('album downloads can use embedded artwork when no provider cover was record
     'https://example.org/a.jpg'
   )
   assert.equal(transferCover(episode), undefined)
+})
+
+test('history follows exact media and episode IDs across queue and history responses', () => {
+  const tvShowId = 'c2b9ae06-346e-451f-9763-56b5c99041a2'
+  const episodeId = '63d14ea6-3a7d-459d-bdbd-826de93fd548'
+  const queueFilter = historyFilter({ id: 'job', media: { tvShowId }, episodeId })
+  const historyEntryFilter = historyFilter({ id: 'event', media: { tvShowId, episodeId } })
+  assert.equal(queueFilter, historyEntryFilter)
+  assert.deepEqual(historyScope(new URLSearchParams(queueFilter)), {
+    key: 'episodeId',
+    label: 'Episode',
+    param: 'episodeId=' + episodeId,
+  })
+  for (const key of ['movieId', 'bookId', 'albumId', 'tvShowId']) {
+    const filter = historyFilter({ id: 'event', media: { [key]: tvShowId } })
+    assert.equal(historyScope(new URLSearchParams(filter)).param, key + '=' + tvShowId)
+  }
+  assert.equal(historyScope(new URLSearchParams('movieId=not-a-uuid')), undefined)
+  assert.equal(historyFilter({ id: 'job', title: 'One & Two' }), 'q=One+%26+Two')
+})
+
+test('transfer matching includes client and error text', () => {
+  const failures = [
+    { ...episode, status: 'failed', errorMessage: 'Unable to verify archive' },
+    { ...movie, status: 'failed', errorMessage: 'Unable to verify archive' },
+    { ...paused, status: 'failed', errorMessage: 'Connection timed out' },
+  ]
+  assert.deepEqual(ids(filterTransfers(failures, 'verify bedroom', '', '')), ['a'])
 })

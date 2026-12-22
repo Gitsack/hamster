@@ -170,6 +170,9 @@ def check_activity(page):
             data = [dict(id='job', title=source, media=dict(movieId='movie', movieTitle=title),
                          status='downloading', progress=42, eta=120, clientType='transmission',
                          downloadClient='Primary client', size='1073741824', remaining='622770258')]
+        elif path == 'queue/history' and params.get('status') == ['failed']:
+            requests.append(params)
+            data = dict(data=[],meta=dict(lastPage=1,currentPage=1,total=0))
         elif path == 'history/summary':
             data = dict(summary=dict(grabbed=11, import_completed=7, download_failed=2, import_failed=1))
         elif path == 'history':
@@ -219,6 +222,12 @@ def check_activity(page):
         assert page.get_by_label('Download progress for ' + title).evaluate('el=>el.value') == 42
         page.locator('.activity-transfer').get_by_text('Source', exact=True).click()
         page.get_by_text(source, exact=True).wait_for()
+        fits()
+        page.goto('http://127.0.0.1:43337/?qa=activity#/tools/activity/failed?severity=routine')
+        page.get_by_label('Search failures').fill('disk full')
+        page.get_by_label('Search failures').press('Enter')
+        page.get_by_text('No matching failures',exact=True).wait_for()
+        assert requests[-1]['severity']==['routine'] and requests[-1]['q']==['disk full'],requests
         fits()
         nav.get_by_role('link', name='History').click()
         page.locator('[data-event="failures"]').get_by_text('3', exact=True).wait_for()
@@ -590,6 +599,16 @@ with sync_playwright() as pw:
     assert sidebar.locator('nav a').all_text_contents() == [
         'Dashboard','Library','Watchlist','Calendar','Search','Activity','Settings']
     sidebar.get_by_role('link', name='Settings', exact=True).click()
+    p.locator('.settings-overview .settings-fact').first.wait_for()
+    p.get_by_role('button',name='Find settings and pages').click()
+    finder=p.get_by_role('combobox',name='Find settings and pages')
+    finder.fill('backups')
+    finder.press('Enter')
+    p.locator('a[href="#/tools/system/backups"][aria-current="page"]').wait_for()
+    p.keyboard.press('Control+k')
+    finder.fill('subtitles')
+    finder.press('Enter')
+    p.get_by_role('heading',name='Video playback').wait_for()
     sidebar.get_by_role('link', name='Quality', exact=True).click()
     p.get_by_text('Quality profiles',exact=True).wait_for()
     sidebar.get_by_text('Back to Hamster').click()

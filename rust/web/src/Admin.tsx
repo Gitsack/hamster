@@ -1,6 +1,17 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Plus, Trash2, X, FolderOpen, Folder, ArrowUp } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  Cable,
+  CircleCheck,
+  CircleAlert,
+  ChevronRight,
+  Plus,
+  Trash2,
+  X,
+  FolderOpen,
+  Folder,
+  ArrowUp,
+} from 'lucide-react'
 import type { Api } from './api'
 import './admin.css'
 
@@ -119,7 +130,37 @@ export default function Admin({ request, writable, sections }: Props & { section
   )
 }
 
+function ConnectionTest({ page, row, request }: { page: Page; row: Data; request: Api }) {
+  const test = useMutation({
+    mutationFn: () => request(page + '/test', { id: row.id }),
+  })
+  return (
+    <>
+      <button
+        className="connection-check"
+        aria-label={'Test connection to ' + row.name}
+        title="Test saved connection"
+        disabled={test.isPending}
+        onClick={() => test.mutate()}
+      >
+        {test.isSuccess ? <CircleCheck /> : test.isError ? <CircleAlert /> : <Cable />}
+        {test.isPending ? 'Testing…' : test.isSuccess ? 'Passed' : test.isError ? 'Retry' : 'Test'}
+      </button>
+      {test.isError && <p role="alert">{test.error.message}</p>}
+      {test.isSuccess && (
+        <span className="sr" role="status">
+          Connected to {row.name}
+        </span>
+      )}
+    </>
+  )
+}
+
 function Panel({ page, request, writable }: Props & { page: Page }) {
+  const cache = useQueryClient()
+  const [search, setSearch] = useState('')
+  const [state, setState] = useState('')
+  const [revision, setRevision] = useState(0)
   const [editing, setEditing] = useState<Data | null>(null)
   const [notice, setNotice] = useState('')
   const query = useQuery({
@@ -131,6 +172,18 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
     staleTime: 0,
   })
   const rows = query.data ?? []
+  const connections = page === 'downloadclients' || page === 'indexers'
+  const filtered = rows.filter((row) => {
+    if (state && (state === 'enabled') !== row.enabled) return false
+    const text = [row.name, row.fullName, row.type, row.category, row.mediaType, summary(row)]
+      .join(' ')
+      .toLowerCase()
+    return search
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .every((word) => text.includes(word))
+  })
   const editable = writable
   function edit(row: Data) {
     setNotice('')
@@ -147,6 +200,30 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
           </button>
         )}
       </div>
+      {(rows.length > 5 || search || state || (connections && rows.length > 1)) && (
+        <div className="setting-filter">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label={'Filter ' + tabs[page].toLowerCase()}
+            placeholder={connections ? 'Filter by name' : 'Filter ' + tabs[page].toLowerCase()}
+          />
+          {connections && (
+            <select
+              aria-label="Connection status"
+              value={state}
+              onChange={(e) => setState(e.target.value)}
+            >
+              <option value="">All ({rows.length})</option>
+              <option value="enabled">Enabled ({rows.filter((row) => row.enabled).length})</option>
+              <option value="disabled">
+                Disabled ({rows.filter((row) => !row.enabled).length})
+              </option>
+            </select>
+          )}
+        </div>
+      )}
       {notice && <p role="status">{notice}</p>}
       {query.isPending ? (
         <p>Loading…</p>
@@ -156,10 +233,32 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
         </p>
       ) : !rows.length ? (
         <p>No {tabs[page].toLowerCase()} configured.</p>
+      ) : !filtered.length ? (
+        <p>
+          No matches.{' '}
+          <button
+            onClick={() => {
+              setSearch('')
+              setState('')
+            }}
+          >
+            Clear filters
+          </button>
+        </p>
       ) : (
-        rows.map((row) => {
+        filtered.map((row) => {
           const title = row.fullName || row.name || row.email || 'Enabled libraries'
           const note = row.enabledMediaTypes?.map((k) => media[k]).join(' · ') || summary(row)
+          const client = clients[row.type as keyof typeof clients]
+          const detail = connections
+            ? [
+                client || (row.type === 'prowlarr' ? 'Prowlarr' : 'Newznab'),
+                note === row.type ? null : note,
+                row.priority != null ? 'Priority\u00a0' + row.priority : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')
+            : note
           const badge =
             page === 'users'
               ? row.isAdmin
@@ -176,19 +275,37 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
             <>
               <span>
                 <strong>{title}</strong>
-                {title !== note && <small>{note}</small>}
+                {title !== detail && <small>{detail}</small>}
               </span>
-              <span>{badge}</span>
+              <span data-enabled={row.enabled}>{badge}</span>
               {editable && <ChevronRight />}
             </>
           )
-          return editable ? (
-            <button key={row.id ?? page} className="setting-row" onClick={() => edit(row)}>
-              {line}
-            </button>
-          ) : (
-            <div key={row.id ?? page} className="setting-row">
-              {line}
+          const canTest =
+            row.id &&
+            ((page === 'indexers' && row.type === 'newznab') ||
+              (page === 'downloadclients' && row.type !== 'rtorrent'))
+          const link = page === 'indexers' && row.type === 'prowlarr'
+          const control =
+            editable && !link ? (
+              <button key={row.id ?? page} className="setting-row" onClick={() => edit(row)}>
+                {line}
+              </button>
+            ) : link ? (
+              <a href="#/tools/prowlarr" className="setting-row">
+                {line}
+              </a>
+            ) : (
+              <div key={row.id ?? page} className="setting-row">
+                {line}
+              </div>
+            )
+          return (
+            <div key={row.id ?? page} className="setting-record">
+              {control}
+              {editable && canTest && (
+                <ConnectionTest key={revision} page={page} row={row} request={request} />
+              )}
             </div>
           )
         })
@@ -202,6 +319,10 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
           saved={(msg) => {
             setEditing(null)
             setNotice(msg)
+            setRevision((value) => value + 1)
+            if (page === 'settings') void cache.invalidateQueries({ queryKey: ['capabilities'] })
+            if (page === 'rootfolders')
+              void cache.invalidateQueries({ queryKey: ['system', 'health-summary'] })
             void query.refetch()
           }}
         />

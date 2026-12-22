@@ -82,6 +82,7 @@ pub fn router() -> Router<PgPool> {
         .merge(accounts::router())
         .merge(filesystem::router())
         .route("/settings", get(settings).put(update_settings))
+        .route("/settings/overview", get(overview))
         .route("/settings/media-type", axum::routing::post(toggle));
     for (path, resource) in [
         ("/rootfolders", Folder),
@@ -314,6 +315,15 @@ pub async fn enabled_media(pool: &PgPool) -> Result<Value, StatusCode> {
         value = serde_json::from_str(s).unwrap_or(json!(["movies"]))
     }
     Ok(value)
+}
+async fn overview(State(pool): State<PgPool>) -> Reply {
+    let Json(mut summary) = settings(State(pool.clone())).await?;
+    let counts = sqlx::query_scalar::<_, Value>(include_str!("overview.sql"))
+        .fetch_one(&pool)
+        .await
+        .map_err(db)?;
+    summary["counts"] = counts;
+    Ok(Json(summary))
 }
 async fn settings(State(pool): State<PgPool>) -> Reply {
     let value = enabled_media(&pool)

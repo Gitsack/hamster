@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowDownToLine, Download, Search } from 'lucide-react'
+import { Activity, Download, Search } from 'lucide-react'
 import { ReleaseDialog } from './ReleaseDialog'
 import { CoverPreview } from './TrailerButton'
 import type { Context } from './Tools'
@@ -29,7 +29,7 @@ export function CoverAction({
         title="View transfer"
         aria-label={'View transfer for ' + item.title}
       >
-        <ArrowDownToLine />
+        <Activity />
       </a>
     )
 

@@ -37,6 +37,8 @@ import {
   canControl,
   mediaTarget,
   filterTransfers,
+  historyFilter,
+  historyScope,
   transferCover,
   runBatch,
 } from './queue'
@@ -55,6 +57,8 @@ const eventFilters = [
   { id: 'downloaded', label: 'Downloaded', events: 'download_completed' },
   { id: 'imported', label: 'Imported', events: 'import_completed' },
   { id: 'failures', label: 'Failures', events: 'download_failed,import_failed' },
+  { id: 'download-failed', label: 'Download failures', events: 'download_failed' },
+  { id: 'import-failed', label: 'Import failures', events: 'import_failed' },
   { id: 'deleted', label: 'Deleted', events: 'deleted' },
   { id: 'renamed', label: 'Renamed', events: 'renamed' },
 ]
@@ -189,6 +193,8 @@ function dayLabel(value?: string) {
 }
 function EntryRow({
   row,
+  admin,
+  scoped,
   manage,
   busy,
   archived,
@@ -197,6 +203,8 @@ function EntryRow({
   search,
 }: {
   row: Entry
+  admin: boolean
+  scoped: boolean
   manage: boolean
   busy: boolean
   archived: boolean
@@ -233,6 +241,9 @@ function EntryRow({
   const left = !paused && eta(row.eta)
   const detail = historyDetail(row)
   const inspect = source && source !== title
+  const related = !scoped && historyFilter(row)
+  const importIssue = row.stuck || status === 'import_failed'
+  const output = admin && (failed || status === 'importing') && row.outputPath
   const stamp = date && (
     <time dateTime={date} title={new Date(date).toLocaleString()}>
       {row.eventType
@@ -264,13 +275,23 @@ function EntryRow({
           {row.quality && <b>{row.quality}</b>}
           {detail && <span>{detail}</span>}
           {row.size != null && <span>{size(row.size)}</span>}
-          {inspect && (
+          {related && (
+            <a
+              className="activity-related"
+              href={historyPath + '?' + related}
+              aria-label={'View history for ' + title}
+            >
+              <History /> {related.startsWith('q=') ? 'Find in history' : 'History'}
+            </a>
+          )}
+          {(inspect || output) && (
             <details>
               <summary title={source}>
                 <ChevronRight />
-                Source
+                {inspect ? 'Source' : 'Output path'}
               </summary>
-              <p>{source}</p>
+              {inspect && <p>{source}</p>}
+              {output && <p>{output}</p>}
             </details>
           )}
         </div>
@@ -283,6 +304,11 @@ function EntryRow({
           ) : (
             <p className="activity-error">{error}</p>
           ))}
+        {admin && importIssue && (
+          <a className="activity-recovery" href="#/tools/imports">
+            <FolderInput /> Inspect downloaded files <ArrowRight />
+          </a>
+        )}
       </div>
       {active && (
         <div className="activity-meter">
@@ -331,12 +357,13 @@ function EntryRow({
         )}
         {manage && failed && !archived && (media?.title || source) && (
           <button
-            className="icon"
-            title="Search again"
+            className="icon activity-replace"
+            title="Find another release"
             aria-label={'Search again for ' + title}
             onClick={() => search({ title: media?.query || title, target: media?.target })}
           >
             <Search />
+            <span>Find releases</span>
           </button>
         )}
         {manage && status === 'failed' && (
@@ -349,11 +376,6 @@ function EntryRow({
           >
             {archived ? <ArchiveRestore /> : <Archive />}
           </button>
-        )}
-        {manage && row.stuck && (
-          <a href="#/tools/imports" title="Open import tools" aria-label="Open import tools">
-            <FolderInput />
-          </a>
         )}
       </div>
     </article>
@@ -484,13 +506,14 @@ export default function Activity({ request, writable, user }: Props) {
   const history = tab === 'History',
     overview = tab === 'Queue'
   const query = new URLSearchParams(params)
+  const scope = history ? historyScope(query) : undefined
   const selected = overview ? query.get('download') : null
   const fullQueue = overview && !selected
   const filter = eventFilters.find((f) => f.id === query.get('event')) ?? eventFilters[0]
   const severity =
     ['all', 'attention', 'routine', 'archived'].find((s) => s === query.get('severity')) ?? 'all'
   const archived = severity === 'archived' && tab === 'Failed'
-  const term = history ? query.get('q')?.trim() || '' : ''
+  const term = history || tab === 'Failed' ? query.get('q')?.trim().slice(0, 120) || '' : ''
   const page = Math.max(1, Math.min(100000, Number.parseInt(query.get('page') ?? '', 10) || 1))
   function update(key: string, value: string) {
     const next = new URLSearchParams(query)
@@ -501,12 +524,16 @@ export default function Activity({ request, writable, user }: Props) {
   }
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  const [pendingSearch, setPendingSearch] = useState(false)
+  useEffect(() => setPendingSearch(false), [term, tab])
+  const [undo, setUndo] = useState<{ ids: string[]; restore: boolean }>()
   const [result, setResult] = useState('')
   const [progress, setProgress] = useState('')
   const stop = useRef(false)
   const [search, setSearch] = useState<{ target?: Target; title: string }>()
   useEffect(() => {
     setNotice('')
+    setUndo(undefined)
     setResult('')
     setSearch(undefined)
     return () => {
@@ -518,7 +545,7 @@ export default function Activity({ request, writable, user }: Props) {
   const counts = useActivityCounts(request, user)
   const stats = counts.data
   const summary = useQuery({
-    enabled: history,
+    enabled: history && !scope,
     queryKey: ['activity-summary', user.id],
     queryFn: ({ signal }) =>
       request<{ summary: Record<string, number> }>('history/summary?days=7', undefined, signal),
@@ -528,6 +555,7 @@ export default function Activity({ request, writable, user }: Props) {
   const url =
     path(tab, page, severity) +
     (history && filter.events ? '&eventType=' + filter.events : '') +
+    (scope ? '&' + scope.param : '') +
     (term ? '&q=' + encodeURIComponent(term) : '')
   const rows = useQuery({
     queryKey: ['activity', user.id, url],
@@ -567,6 +595,7 @@ export default function Activity({ request, writable, user }: Props) {
     if (busy) return
     setBusy(true)
     setNotice('')
+    setUndo(undefined)
     setResult('')
     try {
       await work()
@@ -604,30 +633,79 @@ export default function Activity({ request, writable, user }: Props) {
       setResult(message)
     })
   }
-  function archive(ids: string[]) {
+  function archive(ids: string[], restore = archived, undoing = false) {
+    if (!manage || !ids.length) return
     if (
+      !undoing &&
       ids.length > 1 &&
       !confirm(
-        (archived ? 'Restore ' : 'Archive ') +
+        (restore ? 'Restore ' : 'Archive ') +
           ids.length +
-          ' failures on this page? No files will change.'
+          ' matching failures on this page? No files will change.'
       )
     )
       return
-    void change(
-      'queue/clear-failed?severity=' + (archived ? 'all' : overview ? 'attention' : severity),
-      'POST',
-      { ids, restore: archived }
-    )
+    const group = undoing || restore ? 'all' : overview ? 'attention' : severity
+    void run(async () => {
+      const { count } = await request<{ count: number }>('queue/clear-failed?severity=' + group, {
+        ids,
+        restore,
+      })
+      if (count === ids.length && !undoing) setUndo({ ids, restore: !restore })
+      const verb = restore ? 'Restored ' : 'Archived '
+      setResult(
+        verb +
+          count +
+          (ids.length === 1 ? ' failure.' : ' of ' + ids.length + ' failures.') +
+          (count < ids.length ? ' The queue changed. Check the refreshed list.' : '')
+      )
+    })
   }
   const render = (row: Entry) => (
     <EntryRow
       key={row.id}
       {...{ row, manage, busy, archived, change, archive }}
+      admin={user.isAdmin}
+      scoped={!!scope || (history && !!term && !mediaTarget(row.media))}
       search={setSearch}
     />
   )
   const entries = rows.data?.data ?? []
+  const searchForm = (
+    <form
+      className="activity-query"
+      role="search"
+      key={term}
+      onSubmit={(e) => {
+        e.preventDefault()
+        update('q', String(new FormData(e.currentTarget).get('query') ?? '').trim())
+      }}
+    >
+      <Search />
+      <input
+        name="query"
+        placeholder={history ? 'Search history' : 'Search failures'}
+        title={history ? 'Search history' : 'Search all pages by title, release, client or error'}
+        aria-label={history ? 'Search history' : 'Search failures'}
+        defaultValue={term}
+        onChange={(e) => setPendingSearch(e.target.value.trim() !== term)}
+        maxLength={120}
+      />
+      {term && (
+        <button
+          type="button"
+          className="icon"
+          aria-label="Clear search"
+          onClick={() => update('q', '')}
+        >
+          <X />
+        </button>
+      )}
+      <button type="submit">Search</button>
+    </form>
+  )
+  const focus = scope && mediaTarget(entries[0]?.media)
+  const focusTitle = scope?.key === 'tvShowId' ? entries[0]?.media?.tvShowTitle : focus?.title
   const imports = fullQueue && stats?.importing ? (importing.data?.data ?? []) : []
   const stalled = imports.filter((i) => i.stuck)
   const moving = imports.filter((i) => !i.stuck)
@@ -658,6 +736,18 @@ export default function Activity({ request, writable, user }: Props) {
     (fullQueue &&
       ((!!stats?.failed && attention.error?.message) ||
         (!!stats?.importing && importing.error?.message)))
+  function emptyLabel() {
+    if (history)
+      return filter.id === 'all' && !term && !scope ? 'No events yet' : 'No matching events'
+    if (overview) return 'No active downloads'
+    if (tab === 'Importing') return 'No imports running'
+    if (tab === 'Completed') return 'No completed downloads'
+    if (term) return 'No matching failures'
+    if (archived) return 'No archived failures'
+    if (severity === 'attention') return 'No failures need attention'
+    if (severity === 'routine') return 'No routine failures'
+    return 'No failed downloads'
+  }
   const refreshLabel = manage && !history ? 'Sync clients' : 'Refresh'
   const summaryItems = [
     ['grabbed', 'Grabbed', totals?.grabbed ?? 0, ArrowDownToLine],
@@ -693,57 +783,47 @@ export default function Activity({ request, writable, user }: Props) {
       </div>
       {history ? (
         <>
-          <section className="activity-rollup">
-            <h2>Last 7 days</h2>
-            {summary.error ? (
-              <p role="alert">Couldn’t load the seven-day summary.</p>
-            ) : (
-              <div>
-                {summaryItems.map(([id, label, count, Icon]) => (
-                  <a
-                    key={id}
-                    href={historyPath + '?event=' + id}
-                    data-event={id}
-                    title={'View all ' + label.toLowerCase() + ' events'}
-                  >
-                    <Icon />
-                    <strong>{totals ? count.toLocaleString() : '—'}</strong>
-                    <span>{label}</span>
-                  </a>
-                ))}
-              </div>
-            )}
-          </section>
-          <div className="activity-controls">
-            <form
-              className="activity-query"
-              role="search"
-              key={term}
-              onSubmit={(e) => {
-                e.preventDefault()
-                update('q', String(new FormData(e.currentTarget).get('query') ?? '').trim())
-              }}
-            >
-              <Search />
-              <input
-                name="query"
-                placeholder="Search history"
-                aria-label="Search history"
-                defaultValue={term}
-                maxLength={120}
-              />
-              {term && (
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label="Clear search"
-                  onClick={() => update('q', '')}
-                >
-                  <X />
-                </button>
+          {scope ? (
+            <div className="activity-heading activity-scope">
+              <h2>
+                {scope.label} history
+                {focus && focusTitle && <a href={focus.href}>{focusTitle}</a>}
+              </h2>
+              <a href={historyPath}>
+                <X /> Show all history
+              </a>
+            </div>
+          ) : (
+            <section className="activity-rollup">
+              <h2>Last 7 days</h2>
+              {summary.error ? (
+                <p role="alert">Couldn’t load the seven-day summary.</p>
+              ) : (
+                <div>
+                  {summaryItems.map(([id, label, count, Icon]) => (
+                    <a
+                      key={id}
+                      href={
+                        historyPath +
+                        '?event=' +
+                        id +
+                        (term ? '&q=' + encodeURIComponent(term) : '')
+                      }
+                      aria-current={filter.id === id ? 'true' : undefined}
+                      data-event={id}
+                      title={'View all ' + label.toLowerCase() + ' events'}
+                    >
+                      <Icon />
+                      <strong>{totals ? count.toLocaleString() : '—'}</strong>
+                      <span>{label}</span>
+                    </a>
+                  ))}
+                </div>
               )}
-              <button type="submit">Search</button>
-            </form>
+            </section>
+          )}
+          <div className="activity-controls">
+            {searchForm}
             <select
               aria-label="Filter events"
               value={filter.id}
@@ -793,16 +873,23 @@ export default function Activity({ request, writable, user }: Props) {
               Stop after this one
             </button>
           ) : (
-            <button
-              className="icon"
-              aria-label="Dismiss"
-              onClick={() => {
-                setNotice('')
-                setResult('')
-              }}
-            >
-              <X />
-            </button>
+            <div className="transfer-actions">
+              {undo && manage && (
+                <button disabled={busy} onClick={() => archive(undo.ids, undo.restore, true)}>
+                  Undo
+                </button>
+              )}
+              <button
+                className="icon"
+                aria-label="Dismiss"
+                onClick={() => {
+                  setNotice('')
+                  setResult('')
+                }}
+              >
+                <X />
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -867,21 +954,27 @@ export default function Activity({ request, writable, user }: Props) {
         </section>
       )}
       {tab === 'Failed' && (
-        <div className="activity-controls">
+        <div className="activity-controls failure-controls">
           <select
             aria-label="Failure type"
             value={severity}
             onChange={(e) => update('severity', e.target.value)}
           >
-            <option value="all">All failures</option>
-            <option value="attention">Needs attention ({stats?.failed ?? 0})</option>
-            <option value="routine">Routine ({stats?.failedRoutine ?? 0})</option>
-            <option value="archived">Archived ({stats?.archived ?? 0})</option>
+            <option value="all">
+              All failures ({stats ? stats.failed + stats.failedRoutine : '…'})
+            </option>
+            <option value="attention">Needs attention ({stats?.failed ?? '…'})</option>
+            <option value="routine">Routine ({stats?.failedRoutine ?? '…'})</option>
+            <option value="archived">Archived ({stats?.archived ?? '…'})</option>
           </select>
+          {searchForm}
           {manage && entries.length > 0 && (
-            <button disabled={busy} onClick={() => archive(entries.map((r) => r.id))}>
+            <button
+              disabled={busy || pendingSearch}
+              onClick={() => archive(entries.map((r) => r.id))}
+            >
               {archived ? <ArchiveRestore /> : <Archive />}
-              {archived ? 'Restore page' : 'Archive page'}
+              {archived ? 'Restore' : 'Archive'} {entries.length}
             </button>
           )}
         </div>
@@ -899,19 +992,11 @@ export default function Activity({ request, writable, user }: Props) {
         (!overview || (!moving.length && !importing.isLoading)) && (
           <div className="activity-clear">
             <Inbox />
-            <strong>
-              {overview
-                ? 'No active downloads'
-                : history
-                  ? filter.id === 'all' && !term
-                    ? 'No events yet'
-                    : 'No matching events'
-                  : tab === 'Importing'
-                    ? 'No imports running'
-                    : 'No ' + tab.toLowerCase() + ' downloads'}
-            </strong>
-            {history && (filter.id !== 'all' || term) ? (
-              <a href={historyPath}>Clear filters</a>
+            <strong>{emptyLabel()}</strong>
+            {tab === 'Failed' && term ? (
+              <button onClick={() => update('q', '')}>Clear filter</button>
+            ) : history && (filter.id !== 'all' || term) ? (
+              <a href={historyPath + (scope ? '?' + scope.param : '')}>Clear filters</a>
             ) : overview ? (
               <p>New downloads appear here as soon as they reach a client.</p>
             ) : null}

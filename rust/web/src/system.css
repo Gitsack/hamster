@@ -1,51 +1,135 @@
-.sys {
+.sys,
+.sys > section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  font-size: 13px;
+  gap: 12px;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-.sys h2 {
-  font-size: 15px;
-  letter-spacing: -0.01em;
-}
-.sys > h2,
-.sys-title:not(:first-child) {
-  margin-top: 16px;
-}
-.sys p:not([role='alert']),
-.sys small {
-  color: var(--dim);
+.sys {
+  container-type: inline-size;
+  gap: 24px;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.sys small,
+.sys code {
+  font-size: 13px;
+  color: var(--dim);
+}
+.sys code {
+  font: 12px/1.5 var(--mono);
+}
+.sys-row code,
+.sys-location code {
+  display: block;
+  margin-top: 3px;
 }
 .sys-title,
 .sys-row,
 .sys-actions,
-.sys a {
+.sys-filters,
+.sys-status,
+.sys section a {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 .sys-title {
   justify-content: space-between;
 }
+.sys-title:not(:first-child) {
+  margin-top: 16px;
+}
 .sys-row {
   border-bottom: 1px solid var(--line);
-  padding: 4px 0 10px;
+  padding: 5px 0 12px;
 }
-.sys-row small {
-  margin-inline-start: auto;
+.sys-row > div:first-of-type {
+  flex: 1 1 130px;
+  min-width: 0;
 }
-.sys a {
+.sys-row > svg:first-child {
+  color: var(--dim);
+}
+.sys-row strong,
+.sys-location strong {
+  font-size: 14px;
+  font-weight: 580;
+}
+.sys-row p {
+  margin-top: 2px;
+}
+.sys-status {
+  gap: 5px;
+  font-weight: 560;
+}
+.sys-status[data-ok='true'] {
+  color: var(--green);
+}
+.sys-status[data-ok='false'],
+.sys .sys-delete,
+.sys section a.sys-failure {
+  color: var(--red);
+}
+.sys section a {
   color: var(--accent);
   text-decoration: none;
-  font-weight: 600;
+  gap: 6px;
+  font-weight: 550;
+  min-height: 36px;
+  width: fit-content;
 }
-.sys summary {
-  cursor: pointer;
-  font-weight: 600;
+.sys section a.sys-row {
+  width: 100%;
+  color: var(--ink);
+  font-weight: 400;
+  gap: 10px;
 }
-.sys details[open] summary {
-  margin-bottom: 8px;
+.sys section a.sys-row > svg {
+  color: var(--accent);
+}
+.sys section a:hover {
+  text-decoration: underline;
+}
+.sys section a.sys-row:hover {
+  text-decoration: none;
+  background: var(--panel);
+}
+.sys-filters input {
+  flex: 1;
+}
+.sys-filters button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.sys-archive > div:first-of-type {
+  flex-basis: 320px;
+}
+@container (max-width: 480px) {
+  .sys-archive .sys-actions {
+    flex: 1 1 100%;
+    gap: 8px;
+  }
+  .sys-delete {
+    margin-left: auto;
+  }
+  .sys .sys-actions button {
+    padding-inline: 8px;
+  }
+  .sys-row > svg:first-child {
+    display: none;
+  }
+}
+@container (max-width: 335px) {
+  .sys .section-tabs svg {
+    display: none;
+  }
+  .sys .sys-archive button:not(.icon) svg {
+    display: none;
+  }
+  .sys .sys-title h2 {
+    font-size: 15px;
+  }
 }

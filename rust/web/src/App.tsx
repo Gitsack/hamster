@@ -36,6 +36,7 @@ import Episodes from './Episodes'
 import { RefreshShow } from './TvRemoval'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
+import { SettingsFinder } from './SettingsFinder'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
 import { ToolPage, ItemFiles } from './Tools'
 import { pages, toolSlug, type Page } from './navigation'
@@ -1235,6 +1236,7 @@ export default function App({
                       ? 'Monitoring on'
                       : 'Manual mode'}
                 </small>
+                {user.isAdmin && page !== 'Settings' && <SettingsFinder overview={false} />}
                 {context && page !== 'Overview' && page !== 'Activity' && (
                   <DownloadIndicator key={page ?? section} context={context} />
                 )}

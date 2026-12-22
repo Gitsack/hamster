@@ -14,6 +14,8 @@ export type Entry = {
   severity?: string
   errorMessage?: string
   sourceTitle?: string
+  outputPath?: string
+  episodeId?: string
   eventType?: string
   coverUrl?: string
   quality?: string
@@ -30,6 +32,7 @@ export type Entry = {
     seasonNumber?: number
     episodeNumber?: number
     episodeTitle?: string
+    episodeId?: string
   }
   startedAt?: string
   createdAt?: string
@@ -82,6 +85,33 @@ export function transferCover(row: Entry) {
   )
 }
 
+const mediaId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+const scopes = {
+  episodeId: 'Episode',
+  tvShowId: 'TV show',
+  movieId: 'Movie',
+  albumId: 'Album',
+  bookId: 'Book',
+}
+
+// Queue rows carry the episode ID at the top level, history nests it in media.
+// Prefer it to the show so two episodes never share a recovery timeline.
+export function historyScope(query: URLSearchParams) {
+  for (const [key, label] of Object.entries(scopes)) {
+    const id = query.get(key)
+    if (id && mediaId.test(id)) return { key, label, param: key + '=' + id }
+  }
+}
+
+export function historyFilter(row: Entry) {
+  for (const key of Object.keys(scopes) as (keyof typeof scopes)[]) {
+    const id = key === 'episodeId' ? row.episodeId || row.media?.episodeId : row.media?.[key]
+    if (id && mediaId.test(id)) return key + '=' + id
+  }
+  const source = row.title || row.sourceTitle
+  return source ? new URLSearchParams({ q: source.slice(0, 120) }).toString() : undefined
+}
+
 const commands = ['sabnzbd', 'nzbget', 'transmission', 'qbittorrent', 'deluge']
 
 export function canControl(row: Entry) {
@@ -106,7 +136,9 @@ export function filterTransfers(entries: Entry[], term: string, status: string, 
   const rows = entries.filter((row) => {
     if (status && row.status !== status) return false
     if (!term) return true
-    const text = [title(row), row.title, row.downloadClient].join(' ').toLowerCase()
+    const text = [title(row), row.title, row.downloadClient, row.errorMessage]
+      .join(' ')
+      .toLowerCase()
     return tokens.every((token) => text.includes(token))
   })
   if (order === 'progress') rows.sort((a, b) => (b.progress ?? 0) - (a.progress ?? 0))

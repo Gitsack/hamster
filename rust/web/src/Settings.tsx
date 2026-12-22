@@ -1,4 +1,10 @@
-import { ChevronRight } from 'lucide-react'
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useActivityCounts } from './DownloadSummary'
+import { SettingsFinder } from './SettingsFinder'
+import { settingsStatus, type Health, type Overview } from './settingsStatus'
+import './settings.css'
+import { CircleAlert, RefreshCw, ChevronRight } from 'lucide-react'
 import { pages, toolSlug, type Page } from './navigation'
 import type { Context } from './Tools'
 import { Services } from './Related'
@@ -73,27 +79,86 @@ export function settingsArea(page?: Page) {
       .find((item) => item.page === page || item.tabs?.includes(page))
   )
 }
-export function SettingsOverview() {
+export function SettingsOverview({ context }: { context: Context }) {
+  const { request, user } = context
+  const [issuesOnly, setIssuesOnly] = useState(false)
+  const summary = useQuery({
+    queryKey: ['settings-overview', user.id],
+    queryFn: ({ signal }) => request<Overview>('settings/overview', undefined, signal),
+    staleTime: 0,
+  })
+  const health = useQuery({
+    queryKey: ['system', 'health-summary'],
+    queryFn: ({ signal }) => request<Health>('system/health-summary', undefined, signal),
+  })
+  const counts = useActivityCounts(request, user)
+  const status = settingsStatus(
+    summary.isError ? undefined : summary.data,
+    health.isError ? undefined : health.data,
+    counts.isError ? 0 : (counts.data?.unreachable?.length ?? 0),
+    user.fullName || user.email
+  )
+  const queries = [summary, health, counts]
+  const busy = queries.some((q) => q.isFetching)
+  const unavailable = queries.some((q) => q.isError)
+  const issues = Object.values(status).filter((row) => row.issue).length
+  const filtered = issuesOnly && issues > 0 && !unavailable
   return (
     <section className="settings-overview" aria-label="Settings overview">
-      {settingsGroups.map((group) => (
-        <section key={group.name}>
-          <h2>{group.name}</h2>
-          {group.items.map(({ page, description }) => {
-            const Icon = pages[page]
-            return (
-              <a key={page} href={'#/tools/' + toolSlug(page)}>
-                <Icon />
-                <span>
-                  <strong>{titleFor(page)}</strong>
-                  <small>{description}</small>
-                </span>
-                <ChevronRight />
-              </a>
-            )
-          })}
-        </section>
-      ))}
+      <div className="settings-tools">
+        <SettingsFinder overview />
+        <button
+          className="icon"
+          aria-label="Refresh settings status"
+          title="Refresh status"
+          disabled={busy}
+          onClick={() => queries.forEach((q) => void q.refetch())}
+        >
+          <RefreshCw />
+        </button>
+      </div>
+      {unavailable && (
+        <p role="alert">Some status checks are unavailable. You can still open each page.</p>
+      )}
+      {issues > 0 && !unavailable && (
+        <button
+          className="settings-attention"
+          aria-pressed={filtered}
+          onClick={() => setIssuesOnly(!filtered)}
+        >
+          <CircleAlert /> {issues} {issues === 1 ? 'area needs' : 'areas need'} attention{' '}
+          <span>{filtered ? 'Show all' : 'Show issues'}</span>
+        </button>
+      )}
+      {settingsGroups.map((group) => {
+        const items = group.items.filter((item) => !filtered || status[item.page]?.issue)
+        if (!items.length) return null
+        return (
+          <section key={group.name}>
+            <h2>{group.name}</h2>
+            {items.map(({ page, description }) => {
+              const Icon = pages[page]
+              const fact = status[page]
+              return (
+                <a key={page} href={'#/tools/' + toolSlug(page) + (fact?.suffix ?? '')}>
+                  <Icon />
+                  <span>
+                    <strong>{titleFor(page)}</strong>
+                    <small>{description}</small>
+                  </span>
+                  {fact && (
+                    <span className="settings-fact" data-issue={!!fact.issue}>
+                      {fact.issue && <CircleAlert />}
+                      {fact.text}
+                    </span>
+                  )}
+                  <ChevronRight />
+                </a>
+              )
+            })}
+          </section>
+        )
+      })}
     </section>
   )
 }
