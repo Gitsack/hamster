@@ -1,7 +1,9 @@
 mod bootstrap;
 mod calendar;
 mod library;
+mod personal;
 mod review;
+mod storage;
 mod upgrade;
 use axum::{
     Extension, Router,
@@ -68,6 +70,7 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
         .merge(hamster_tags::router())
         .merge(hamster_watchlist::router())
         .merge(calendar::router())
+        .merge(personal::router())
         .route(
             "/dashboard",
             get(|State(pool): State<PgPool>| async move {
@@ -92,6 +95,7 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
                 .merge(hamster_search::router())
                 .merge(library::router())
                 .merge(review::router())
+                .merge(storage::router())
                 .merge(hamster_versions::router())
                 .merge(hamster_tv::admin_router())
                 .merge(hamster_lists::router())
@@ -233,6 +237,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
     if jobs {
+        tokio::spawn(hamster_search::run_automation(pool.clone()));
+        tokio::spawn(hamster_tv::follow(pool.clone()));
         tokio::spawn(hamster_jobs::run(pool.clone()));
         if enabled("HAMSTER_AUTO_IMPORT") {
             tokio::spawn(hamster_imports::run(pool.clone()));

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 pub(super) fn router() -> Router<PgPool> {
     let mut routes = Router::new()
+        .route("/explore/{lane}/{kind}/{id}", get(credits))
         .route("/for-you/extras/{kind}/{id}", get(extras))
         .route("/for-you/lists/saved", get(watchlist).delete(clear_saved))
         .route("/for-you/lists/requested", get(requested));
@@ -58,7 +59,17 @@ fn details(data: Value) -> Value {
         })
         .map(|(_, key)| key);
     let cast:Vec<_>=data["credits"]["cast"].as_array().into_iter().flatten().take(8)
-        .map(|c|json!({"name":c["name"],"character":c["character"],"photo":image(&c["profile_path"],"w185")})).collect();
+        .map(|c|json!({"id":c["id"].as_u64(),"name":c["name"],"character":c["character"],"photo":image(&c["profile_path"],"w185")})).collect();
+    let directors: Vec<_> = data["credits"]["crew"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["job"] == "Director")
+        .chain(data["created_by"].as_array().into_iter().flatten())
+        .filter_map(|c| Some(json!({"id":c["id"].as_u64()?,"name":c["name"].as_str()?})))
+        .take(4)
+        .collect();
+    let collection = &data["belongs_to_collection"];
     let genres: Vec<_> = data["genres"]
         .as_array()
         .into_iter()
@@ -69,6 +80,8 @@ fn details(data: Value) -> Value {
     json!({
         "key": key,
         "cast": cast,
+        "directors":directors,
+        "collection":collection["id"].as_u64().map(|id|json!({"id":id,"name":collection["name"].as_str()})),
         "genres": genres,
         "backdropUrl": image(&data["backdrop_path"], "w780"),
         "overview": data["overview"].as_str(),
@@ -85,6 +98,78 @@ async fn extras(State(pool): State<PgPool>, Path((kind, id)): Path<(String, u32)
     Ok(Json(details(
         video_lookup(&pool, &kind, id, "extras").await?,
     )))
+}
+
+fn titles(data: &Value, kind: &str, collection: bool) -> Vec<Value> {
+    let credits = &data[format!("{kind}_credits")];
+    let mut titles = if collection {
+        data["parts"].as_array().cloned().unwrap_or_default()
+    } else {
+        credits["cast"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(
+                credits["crew"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|entry| entry["job"] == "Director" || entry["job"] == "Creator"),
+            )
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut seen = std::collections::HashSet::new();
+    titles.retain(|v| {
+        v["adult"] != true && v["id"].as_u64().is_some_and(|id| id > 0 && seen.insert(id))
+    });
+    if collection {
+        titles.sort_by(|a, b| {
+            a["release_date"]
+                .as_str()
+                .unwrap_or("9999")
+                .cmp(b["release_date"].as_str().unwrap_or("9999"))
+        });
+    } else {
+        let popularity = |v: &Value| v["popularity"].as_f64().unwrap_or_default();
+        titles.sort_by(|a, b| popularity(b).total_cmp(&popularity(a)));
+    }
+    titles
+}
+async fn credits(
+    Extension(user): Extension<User>,
+    State(pool): State<PgPool>,
+    Path((lane, kind, id)): Path<(String, String, u32)>,
+) -> Reply {
+    let collection = lane == "collection";
+    if !(lane == "person" || collection && kind == "movie")
+        || !matches!(kind.as_str(), "movie" | "tv")
+        || id == 0
+    {
+        return Err(bad());
+    }
+    let data = video_lookup(&pool, &kind, id, &lane).await?;
+    let list = titles(&data, &kind, collection);
+    let mut items = Vec::new();
+    // Bound the client payload and number of library queries even for prolific actors.
+    for batch in list.chunks(20).take(6) {
+        items.extend(
+            project(
+                &pool,
+                user.id,
+                &kind,
+                json!({"results":batch}),
+                "Credits",
+                false,
+                true,
+            )
+            .await?,
+        );
+    }
+    Ok(Json(
+        json!({"name":data["name"],"description":if collection {&data["overview"]}else{&data["biography"]},
+        "art":image(if collection{&data["poster_path"]}else{&data["profile_path"]},"w185"),"results":items,"truncated":list.len()>120}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -221,6 +306,20 @@ pub(super) async fn enrich(
     reason: &str,
     string_ids: bool,
 ) -> Result<Vec<Value>, Error> {
+    project(pool, user, kind, data, reason, string_ids, false).await
+}
+
+// An explicit collection or filmography includes skipped titles so that its
+// on-disk count remains accurate. Recommendations still respect skips.
+async fn project(
+    pool: &PgPool,
+    user: Uuid,
+    kind: &str,
+    data: Value,
+    reason: &str,
+    string_ids: bool,
+    complete: bool,
+) -> Result<Vec<Value>, Error> {
     let source = data["results"].as_array().ok_or_else(bad)?;
     let ids: Vec<String> = source
         .iter()
@@ -254,7 +353,7 @@ pub(super) async fn enrich(
         else {
             continue;
         };
-        if action.as_deref() == Some("skipped") || row["adult"] == true {
+        if (!complete && action.as_deref() == Some("skipped")) || row["adult"] == true {
             continue;
         }
         let Some(title) = row["title"].as_str().or_else(|| row["name"].as_str()) else {
@@ -321,6 +420,20 @@ mod tests {
             show["backdropUrl"],
             "https://image.tmdb.org/t/p/w780/show.jpg"
         );
+    }
+    #[test]
+    fn credits_are_distinct_and_ordered() {
+        let data = json!({"movie_credits":{"cast":[{"id":2},{"id":3,"adult":true}],
+           "crew":[{"id":2,"job":"Director"},{"id":7,"job":"Director","popularity":2},{"id":9,"job":"Sound"}]},
+           "parts":[{"id":7,"release_date":"2022-01-01"},{"id":2,"release_date":"2007-08-01"}]});
+        let ids = |c| {
+            titles(&data, "movie", c)
+                .iter()
+                .map(|v| v["id"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(false), [7, 2]);
+        assert_eq!(ids(true), [2, 7]);
     }
     #[test]
     fn bounded_trailers() {

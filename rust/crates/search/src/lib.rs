@@ -4,6 +4,7 @@ mod handoff;
 mod management;
 mod provider;
 mod targeted;
+pub use targeted::selection::automation::run_automation;
 use targeted::{Context, Scope};
 
 use axum::{
@@ -42,6 +43,7 @@ fn decode(value: Value) -> Value {
 pub fn router() -> Router<PgPool> {
     Router::new()
         .merge(management::router())
+        .merge(targeted::selection::automation::router())
         .merge(targeted::router())
         .route("/indexers/search", get(search))
         .route("/queue/grab", post(grab))

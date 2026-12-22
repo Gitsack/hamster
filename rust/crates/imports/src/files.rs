@@ -38,6 +38,7 @@ pub struct Stamp {
     pub bytes: i64,
     pub(super) links: u64,
     src: (u64, u64, i64, i64),
+    modified: (i64, i64),
     dest: (u64, u64),
 }
 
@@ -51,6 +52,7 @@ pub(super) fn inspect(source: &File, dir: &File) -> io::Result<Stamp> {
         bytes: s.len().try_into().map_err(|_| invalid())?,
         links: s.nlink(),
         src: (s.dev(), s.ino(), s.ctime(), s.ctime_nsec()),
+        modified: (s.mtime(), s.mtime_nsec()),
         dest: (d.dev(), d.ino()),
     })
 }
@@ -63,6 +65,16 @@ pub struct Pair {
 }
 
 pub fn open(downloads: &Path, media: &Path, path: &Path, dest: &Path) -> io::Result<Pair> {
+    open_named(downloads, media, path, dest, None)
+}
+
+pub(super) fn open_named(
+    downloads: &Path,
+    media: &Path,
+    path: &Path,
+    dest: &Path,
+    filename: Option<&str>,
+) -> io::Result<Pair> {
     if downloads.starts_with(media)
         || local(downloads).starts_with(local(dest))
         || local(dest).starts_with(local(downloads))
@@ -81,6 +93,15 @@ pub fn open(downloads: &Path, media: &Path, path: &Path, dest: &Path) -> io::Res
     }
     let parent = directory(path.parent().ok_or_else(invalid)?)?;
     let source: File = openat(&parent, name, FLAGS, Mode::empty())?.into();
+    let name = filename.unwrap_or(name);
+    if name.is_empty()
+        || name.starts_with('.')
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'))
+    {
+        return Err(invalid());
+    }
     let dir = directory(dest)?;
     match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Err(rustix::io::Errno::NOENT) => (),
@@ -125,6 +146,7 @@ pub fn existing(media: &Path, root: &Path, relative: &Path) -> io::Result<Stamp>
 }
 
 pub struct Staged {
+    linked: Option<Stamp>,
     dir: File,
     out: File,
     tmp: String,
@@ -160,6 +182,11 @@ impl Staged {
         {
             return Err(invalid());
         }
+        if let Some(expected) = &self.linked
+            && &inspect(&self.out, &self.dir)? != expected
+        {
+            return Err(invalid());
+        }
         self.owns_temporary_name()?;
         linkat(
             &self.dir,
@@ -192,6 +219,7 @@ impl Pair {
         )?
         .into();
         let mut staged = Staged {
+            linked: None,
             out,
             dir: self.dir,
             tmp,
@@ -206,6 +234,79 @@ impl Pair {
         staged.out.sync_all()?;
         Ok(staged)
     }
+}
+
+impl Pair {
+    pub(super) fn can_link(&self) -> bool {
+        self.stamp.src.0 == self.stamp.dest.0 && self.settled()
+    }
+
+    // Only link a single settled file. Bind both names to the descriptor
+    // inspected at preview, then publish through the ordinary no-clobber path.
+    pub(super) fn stage_link(self, path: &Path) -> io::Result<Staged> {
+        if !self.can_link() {
+            return Err(invalid());
+        }
+        let parent = directory(path.parent().ok_or_else(invalid)?)?;
+        let source = path.file_name().ok_or_else(invalid)?;
+        let current: File = openat(&parent, source, FLAGS, Mode::empty())?.into();
+        if inspect(&current, &self.dir)? != self.stamp {
+            return Err(invalid());
+        }
+        let tmp = format!(".hamster-{}.part", Uuid::new_v4());
+        linkat(&parent, source, &self.dir, tmp.as_str(), AtFlags::empty())?;
+        let mut staged = Staged {
+            linked: None,
+            dir: self.dir,
+            out: self.source,
+            tmp,
+            name: self.name,
+        };
+        staged.owns_temporary_name()?;
+        let linked = inspect(&staged.out, &staged.dir)?;
+        if linked.links != 2 || linked.modified != self.stamp.modified {
+            return Err(invalid());
+        }
+        staged.linked = Some(linked);
+        Ok(staged)
+    }
+}
+
+// Move retires the download name only AFTER its verified second name and
+// database record are durable. No copying over or replacing an existing path.
+pub(super) fn finish_move(path: &Path, library: &Path, stamp: &Stamp) -> io::Result<()> {
+    use rustix::fs::{RenameFlags, renameat_with};
+    let parent = directory(path.parent().ok_or_else(invalid)?)?;
+    let dest = directory(library.parent().ok_or_else(invalid)?)?;
+    let src = path.file_name().ok_or_else(invalid)?;
+    let name = library.file_name().ok_or_else(invalid)?;
+    let check = |entry: &std::ffi::OsStr| -> io::Result<()> {
+        for (dir, leaf) in [(&parent, entry), (&dest, name)] {
+            let file: File = openat(dir, leaf, FLAGS, Mode::empty())?.into();
+            let now = inspect(&file, &dest)?;
+            if now.links != 2
+                || now.modified != stamp.modified
+                || (now.src.0, now.src.1, now.bytes, now.dest)
+                    != (stamp.src.0, stamp.src.1, stamp.bytes, stamp.dest)
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    };
+    check(src)?;
+    let temp = format!(".hamster-{}.moving", Uuid::new_v4());
+    let hidden = std::ffi::OsStr::new(&temp);
+    renameat_with(&parent, src, &parent, hidden, RenameFlags::NOREPLACE)?;
+    if let Err(e) =
+        check(hidden).and_then(|_| unlinkat(&parent, hidden, AtFlags::empty()).map_err(Into::into))
+    {
+        if renameat_with(&parent, hidden, &parent, src, RenameFlags::NOREPLACE).is_err() {
+            tracing::error!(temporary=%temp,"Check staged move in download folder");
+        }
+        return Err(e);
+    }
+    parent.sync_all()
 }
 
 #[cfg(test)]

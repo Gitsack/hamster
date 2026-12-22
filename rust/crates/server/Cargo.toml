@@ -37,3 +37,4 @@ hamster-versions = { path = "../versions" }
 hamster-lists = { path = "../lists" }
 hamster-naming = { path = "../naming" }
 hamster-connections = { path = "../connections" }
+rustix = { version = "1", features = ["fs"] }

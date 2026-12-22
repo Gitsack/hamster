@@ -1,4 +1,6 @@
 //! TV library. Mount admin_router behind the admin and write gates.
+mod follow;
+pub use follow::follow;
 mod actions;
 pub use actions::admin_router;
 use axum::{

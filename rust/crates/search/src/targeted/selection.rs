@@ -1,6 +1,7 @@
 //! Two-step best match. Preview and confirmation use the same endpoint.
 //! Selection never follows a redirect, edits files, or enqueues a whole batch.
 use super::*;
+pub(crate) mod automation;
 use sqlx::PgConnection;
 use std::collections::HashSet;
 type Reply = Result<(StatusCode, Json<Value>), Error>;
@@ -16,11 +17,14 @@ pub(crate) struct Route {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
+    #[serde(skip)]
+    automation: Option<automation::Check>,
     download_client_id: Option<Uuid>,
     quality_profile_id: Option<Uuid>,
     confirm_token: Option<Uuid>,
 }
 pub(crate) struct Plan {
+    automation: Option<automation::Check>,
     route: Route,
     pub(crate) redownload: bool,
     client: Uuid,
@@ -81,7 +85,8 @@ async fn run(
             .ok_or_else(|| error(StatusCode::GONE, "Preview expired or already used"))?;
         let plan = ticket.plan.as_ref().ok_or_else(stale)?;
         let scope = ticket.scope.ok_or_else(stale)?;
-        if plan.route != route
+        if plan.automation != req.automation
+            || plan.route != route
             || plan.redownload != redownload
             || scope.item.section != section
             || ticket.rejected
@@ -133,6 +138,11 @@ async fn run(
     scope.lock_target(&mut tx).await?;
     check_file(&mut tx, scope, redownload).await?;
     tx.commit().await.map_err(db)?;
+    let guard = if let Some(check) = &req.automation {
+        Some(automation::Guard::load(&pool, &ctx, check).await?)
+    } else {
+        None
+    };
     let query = ctx.query.clone();
     let Json(mut data) = run_search(user.clone(), pool.clone(), query.clone(), Some(ctx)).await?;
     let results = data["results"]
@@ -145,22 +155,34 @@ async fn run(
         .collect();
     let blocked = unavailable(&mut *pool.acquire().await.map_err(db)?, scope, &names).await?;
     let clients = data["clients"].as_array().ok_or_else(stale)?;
+    let mut skipped = std::collections::BTreeMap::new();
     for mut row in results {
+        if let Some(ref guard) = guard
+            && let Some(reason) = guard.rejection(&query, &row)
+        {
+            *skipped.entry(reason).or_insert(0) += 1;
+            continue;
+        }
         if row["accepted"] != true
             || row["token"].is_null()
             || blocked.contains(row["title"].as_str().unwrap_or_default())
         {
+            *skipped
+                .entry("Blocked, unavailable or already downloaded")
+                .or_insert(0) += 1;
             continue;
         }
         let Some(client) = clients.iter().find(|c| {
             c["protocol"] == row["protocol"]
                 && req.download_client_id.is_none_or(|id| c["id"] == json!(id))
         }) else {
+            *skipped.entry("No compatible client").or_insert(0) += 1;
             continue;
         };
         let client_id = serde_json::from_value(client["id"].clone()).map_err(|_| stale())?;
         let token: Uuid = serde_json::from_value(row["token"].take()).map_err(|_| stale())?;
         let plan = Plan {
+            automation: req.automation,
             route,
             redownload,
             client: client_id,
@@ -179,14 +201,14 @@ async fn run(
         return Ok((
             StatusCode::OK,
             Json(
-                json!({"found":true,"grabbed":false,"confirmToken":token,"release":row,"client":client,"profile":data["profile"],"episodeId":episode,"skippedIndexers":data["skippedIndexers"]}),
+                json!({"skipped":skipped,"found":true,"grabbed":false,"confirmToken":token,"release":row,"client":client,"profile":data["profile"],"episodeId":episode,"skippedIndexers":data["skippedIndexers"]}),
             ),
         ));
     }
     Ok((
         StatusCode::OK,
         Json(
-            json!({"found":false,"grabbed":false,"skippedIndexers":data["skippedIndexers"],"message":"No eligible match. Check profile rules, available clients and download history."}),
+            json!({"skipped":skipped,"found":false,"grabbed":false,"skippedIndexers":data["skippedIndexers"],"message":"No eligible match. Check profile rules, available clients and download history."}),
         ),
     ))
 }
@@ -270,7 +292,9 @@ impl Plan {
         title: &str,
     ) -> Result<(), Error> {
         check_file(conn, scope, self.redownload).await?;
-        if self.route.requested {
+        if let Some(check) = &self.automation {
+            check.recheck(conn, scope, title).await?;
+        } else if self.route.requested {
             let item_id = scope.episode.unwrap_or(scope.item.id);
             let existing = sqlx::query_scalar::<_, bool>(&format!(
                 "{REQUESTED} SELECT EXISTS(SELECT FROM eligible WHERE item_id=$1 AND parent_id=$2)"
@@ -291,7 +315,7 @@ impl Plan {
     }
 }
 
-// No scheduled grabs. The status route lists missing library requests, never
+// The manual status route lists missing library requests, never
 // private watchlist entries. Exclude an active transfer before searching.
 const REQUESTED: &str = include_str!("requested.sql");
 static REQUEST_LOCK: Semaphore = Semaphore::const_new(1);
@@ -389,6 +413,7 @@ pub(crate) async fn search_requested(
         section,
         route,
         Request {
+            automation: None,
             quality_profile_id: req.quality_profile_id,
             download_client_id: req.download_client_id,
             confirm_token: req.confirm_token,

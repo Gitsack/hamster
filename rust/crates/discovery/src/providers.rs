@@ -539,6 +539,12 @@ pub struct Explore {
     page: Option<u16>,
     genre_id: Option<u32>,
     sort_by: Option<String>,
+    year: Option<u16>,
+    min_rating: Option<f32>,
+    language: Option<String>,
+    max_runtime: Option<u16>,
+    region: Option<String>,
+    provider_id: Option<u32>,
 }
 
 impl Explore {
@@ -552,7 +558,15 @@ impl Explore {
         let invalid = || bad("Invalid discovery category, page or filter.");
         if !matches!(kind, "movie" | "tv")
             || !(1..=500).contains(&page)
-            || (category != "genre" && (self.genre_id.is_some() || self.sort_by.is_some()))
+            || (!matches!(category, "genre" | "filtered")
+                && (self.genre_id.is_some()
+                    || self.sort_by.is_some()
+                    || self.year.is_some()
+                    || self.min_rating.is_some()
+                    || self.language.is_some()
+                    || self.max_runtime.is_some()
+                    || self.region.is_some()
+                    || self.provider_id.is_some()))
         {
             return Err(invalid());
         }
@@ -567,17 +581,18 @@ impl Explore {
                 };
                 format!("{kind}/{id}/recommendations?page={page}")
             }
-            (_, "genre") => {
-                let id = self.genre_id.ok_or_else(invalid)?;
+            (_, "genre" | "filtered") => {
                 let sort = self.sort_by.as_deref().unwrap_or("popularity.desc");
-                let known = matches!(id, 16 | 35 | 80 | 99 | 18 | 10751 | 9648 | 37)
-                    || match kind {
-                        "movie" => matches!(
-                            id,
-                            28 | 12 | 14 | 36 | 27 | 10402 | 10749 | 878 | 10770 | 53 | 10752
-                        ),
-                        _ => matches!(id, 10759 | 10762..=10768),
-                    };
+                let known = self.genre_id.map_or(category == "filtered", |id| {
+                    matches!(id, 16 | 35 | 80 | 99 | 18 | 10751 | 9648 | 37)
+                        || match kind {
+                            "movie" => matches!(
+                                id,
+                                28 | 12 | 14 | 36 | 27 | 10402 | 10749 | 878 | 10770 | 53 | 10752
+                            ),
+                            _ => matches!(id, 10759 | 10762..=10768),
+                        }
+                });
                 if !known
                     || !matches!(
                         (kind, sort),
@@ -588,7 +603,58 @@ impl Explore {
                 {
                     return Err(invalid());
                 }
-                format!("discover/{kind}?with_genres={id}&sort_by={sort}&page={page}")
+                let mut args = Vec::new();
+                if let Some(id) = self.genre_id {
+                    args.push(format!("with_genres={id}"));
+                }
+                args.push(format!("sort_by={sort}&page={page}"));
+                if let Some(year) = self.year {
+                    if !(1870..=2100).contains(&year) {
+                        return Err(invalid());
+                    }
+                    let field = if kind == "movie" {
+                        "primary_release_year"
+                    } else {
+                        "first_air_date_year"
+                    };
+                    args.push(format!("{field}={year}"));
+                }
+                if let Some(rating) = self.min_rating {
+                    if !(0.0..=10.0).contains(&rating) {
+                        return Err(invalid());
+                    }
+                    args.push(format!("vote_average.gte={rating}"));
+                }
+                if let Some(code) = &self.language {
+                    if code.len() != 2 || !code.bytes().all(|c| c.is_ascii_lowercase()) {
+                        return Err(invalid());
+                    }
+                    args.push(format!("with_original_language={code}"));
+                }
+                if let Some(runtime) = self.max_runtime {
+                    if !(1..=1440).contains(&runtime) {
+                        return Err(invalid());
+                    }
+                    args.push(format!("with_runtime.gte=1&with_runtime.lte={runtime}"));
+                }
+                if let Some(region) = &self.region {
+                    if region.len() != 2 || !region.bytes().all(|c| c.is_ascii_uppercase()) {
+                        return Err(invalid());
+                    }
+                    args.push(format!("watch_region={region}"));
+                    match self.provider_id {
+                        Some(0 | 1_000_000..) => return Err(invalid()),
+                        Some(id) => args.push(format!("with_watch_providers={id}")),
+                        // TMDB only applies watch_region alongside an offer type or service.
+                        None => args.push(
+                            "with_watch_monetization_types=flatrate%7Cfree%7Cads%7Crent%7Cbuy"
+                                .into(),
+                        ),
+                    }
+                } else if self.provider_id.is_some() {
+                    return Err(invalid());
+                }
+                format!("discover/{kind}?{}", args.join("&"))
             }
             _ => return Err(invalid()),
         };
@@ -632,8 +698,19 @@ pub async fn video_lookup(
     let path = match operation {
         "popular" | "top_rated" => format!("{kind}/{operation}"),
         "similar" | "recommendations" if id > 0 => format!("{kind}/{id}/{operation}"),
+        "collection" if kind == "movie" && id > 0 => format!("collection/{id}"),
+        "person" if id > 0 => format!("person/{id}?append_to_response={kind}_credits"),
         "extras" if id > 0 => format!("{kind}/{id}?append_to_response=credits,videos"),
         "watch" if id > 0 => format!("{kind}/{id}/watch/providers"),
+        op if id > 0
+            && kind == "tv"
+            && op
+                .strip_prefix("season/")
+                .and_then(|n| n.parse::<u16>().ok())
+                .is_some_and(|n| n <= 999) =>
+        {
+            format!("tv/{id}/{op}")
+        }
         region if region.len() == 2 && region.bytes().all(|c| c.is_ascii_uppercase()) => {
             format!("watch/providers/{kind}?watch_region={region}")
         }
@@ -705,6 +782,36 @@ mod tests {
             assert!(path("tv", params, None).is_err());
         }
         assert!(serde_json::from_value::<Explore>(json!({"extra":"foo"})).is_err());
+
+        let combined = json!({"category":"filtered","genreId":18,"year":2024,
+            "region":"AT","providerId":8,"minRating":7.5,"maxRuntime":95,"language":"de","page":2});
+        for (kind, field) in [
+            ("movie", "primary_release_year"),
+            ("tv", "first_air_date_year"),
+        ] {
+            assert_eq!(
+                path(kind, combined.clone(), None).unwrap().unwrap(),
+                format!(
+                    "discover/{kind}?with_genres=18&sort_by=popularity.desc&page=2&{field}=2024&vote_average.gte=7.5&with_original_language=de&with_runtime.gte=1&with_runtime.lte=95&watch_region=AT&with_watch_providers=8"
+                )
+            );
+            let regional = path(kind, json!({"category":"filtered","region":"US"}), None)
+                .unwrap()
+                .unwrap();
+            assert!(regional.contains("watch_region=US&with_watch_monetization_types="));
+            for params in [
+                json!({"category":"trending","year":2000}),
+                json!({"category":"filtered","year":9999}),
+                json!({"category":"filtered","maxRuntime":0}),
+                json!({"category":"filtered","minRating":11}),
+                json!({"category":"filtered","region":"de"}),
+                json!({"category":"filtered","providerId":1}),
+                json!({"category":"filtered","region":"AT","providerId":0}),
+                json!({"category":"filtered","language":"en&x=1"}),
+            ] {
+                assert!(path(kind, params, None).is_err());
+            }
+        }
     }
     #[test]
     fn prefer_complete_official_track_lists() {

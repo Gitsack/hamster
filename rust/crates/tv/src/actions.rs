@@ -5,6 +5,18 @@ use serde::Deserialize;
 pub fn admin_router() -> Router<PgPool> {
     Router::new()
         .route(
+            "/tvshows/{id}/future",
+            get(super::follow::status).put(super::follow::change),
+        )
+        .route(
+            "/tvshows/{id}/season/{number}/guide",
+            post(super::follow::guide),
+        )
+        .route(
+            "/tvshows/{id}/request-missing",
+            post(super::follow::request_missing),
+        )
+        .route(
             "/tvshows/{id}/season/{number}/request",
             post(season_request),
         )
@@ -31,13 +43,13 @@ struct Add {
     requested: bool,
 }
 
-fn error(code: StatusCode, message: &str) -> ApiError {
+pub(super) fn error(code: StatusCode, message: &str) -> ApiError {
     (code, Json(json!({"error":message})))
 }
 
 // Serialize changes within one series, so a bulk request cannot race a manual
 // addition or leave the season totals inconsistent with its episodes.
-async fn editing(
+pub(super) async fn editing(
     pool: &PgPool,
     user: &User,
     id: Uuid,
@@ -183,7 +195,7 @@ async fn add(
     ))
 }
 
-async fn recount(
+pub(super) async fn recount(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
     season: Uuid,
