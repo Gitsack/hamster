@@ -70,7 +70,11 @@ export function DetailStrip({
           </>
         )}
       </div>
-      <ul ref={list} tabIndex={0} aria-label={variant === 'recent' ? 'Recent imports' : title}>
+      <ul
+        ref={list}
+        tabIndex={0}
+        aria-label={title === 'Recently imported' ? 'Recent imports' : title}
+      >
         {children}
       </ul>
     </section>

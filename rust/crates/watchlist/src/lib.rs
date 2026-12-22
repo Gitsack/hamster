@@ -1,5 +1,6 @@
 //! User-scoped projections over recommendation_feedback. Shared library flags
 //! remain under admin control. A personal request never triggers a download.
+mod approval;
 mod missing;
 use axum::{
     Extension, Json, Router,
@@ -28,6 +29,7 @@ pub fn router() -> Router<PgPool> {
             put(request).delete(cancel),
         )
         .route("/requests/pending", get(pending))
+        .route("/requests/approve", axum::routing::post(approval::approve))
 }
 
 async fn state(
@@ -75,42 +77,83 @@ async fn pending(Extension(user): Extension<User>, State(pool): State<PgPool>) -
     list(pool, user.id, "requested", true).await
 }
 
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Options {
+    season: Option<i32>,
+    #[serde(default)]
+    share: bool,
+}
+
 async fn move_item(
     pool: PgPool,
     user: Uuid,
     kind: String,
     id: String,
-    from: &str,
-    to: &str,
+    request: Option<Options>,
 ) -> Result<StatusCode, StatusCode> {
-    // Compare-and-swap prevents a stale page from overwriting newer feedback.
-    let moved=sqlx::query_scalar::<_,bool>("WITH changed AS (
-        UPDATE recommendation_feedback SET action=$5,created_at=now()
-        WHERE user_id=$1 AND media_type=$2 AND external_id=$3 AND action=$4 RETURNING 1
-    ), marked AS (
-        UPDATE for_you_pools SET stale=true WHERE user_id=$1 AND media_type=$2 AND EXISTS(SELECT FROM changed)
-    ) SELECT EXISTS(SELECT FROM changed)")
-        .bind(user).bind(kind).bind(id).bind(from).bind(to).fetch_one(&pool).await.map_err(db)?;
-    if moved {
-        Ok(StatusCode::NO_CONTENT)
+    let (from, to) = if request.is_some() {
+        ("interested", "requested")
     } else {
-        Err(StatusCode::NOT_FOUND)
+        ("requested", "interested")
+    };
+    let options = request.unwrap_or_default();
+    if options
+        .season
+        .is_some_and(|s| kind != "tv" || !(-1..=999).contains(&s))
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
+    let mut tx = pool.begin().await.map_err(db)?;
+    let (key,stamp):(String,String)=sqlx::query_as("UPDATE recommendation_feedback SET action=$5,created_at=now()
+        WHERE user_id=$1 AND media_type=$2 AND external_id=$3 AND action=$4 RETURNING id::text,extract(epoch from created_at)::text")
+        .bind(user).bind(&kind).bind(id).bind(from).bind(to).fetch_optional(&mut *tx).await.map_err(db)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let note = json!({"stamp":stamp,"season":options.season,"share":options.share});
+    sqlx::query(
+        "UPDATE users SET preferences=jsonb_set(coalesce(preferences,'{}'),'{requestNotes}',
+        (coalesce(preferences->'requestNotes','{}') - $2::text) ||
+        CASE WHEN $3 THEN jsonb_build_object($2::text,$4::jsonb) ELSE '{}'::jsonb END)
+        WHERE id=$1",
+    )
+    .bind(user)
+    .bind(key)
+    .bind(options.share || options.season.is_some())
+    .bind(note)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    sqlx::query("UPDATE for_you_pools SET stale=true WHERE user_id=$1 AND media_type=$2")
+        .bind(user)
+        .bind(kind)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn request(
     Extension(user): Extension<User>,
     State(pool): State<PgPool>,
     Path((kind, id)): Path<(String, String)>,
+    options: Option<Json<Options>>,
 ) -> Result<StatusCode, StatusCode> {
-    move_item(pool, user.id, kind, id, "interested", "requested").await
+    move_item(
+        pool,
+        user.id,
+        kind,
+        id,
+        Some(options.map(|Json(o)| o).unwrap_or_default()),
+    )
+    .await
 }
 async fn cancel(
     Extension(user): Extension<User>,
     State(pool): State<PgPool>,
     Path((kind, id)): Path<(String, String)>,
 ) -> Result<StatusCode, StatusCode> {
-    move_item(pool, user.id, kind, id, "requested", "interested").await
+    move_item(pool, user.id, kind, id, None).await
 }
 
 #[cfg(test)]

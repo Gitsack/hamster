@@ -5,6 +5,12 @@ import type { Api } from './api'
 import type { ItemDetail, Section, User } from './types'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
+import { CoverPreview } from './TrailerButton'
+import { Sheet } from './Sheet'
+import { countdown } from './releaseDay'
+import { DetailHero } from './DetailHero'
+import { isNewRequest, markRequestsSeen } from './requestAlerts'
+import { Bell, Check, Users, Clock3 } from 'lucide-react'
 import './watchlist.css'
 
 type Props = {
@@ -26,6 +32,13 @@ type Item = Target & {
   inQueue: boolean
   votes: number | null
   createdAt: string
+  season?: number | null
+  releaseDate?: string | null
+  requesters?: string[] | null
+  episodes?: number | null
+  onDisk?: number | null
+  progress?: number | null
+  status?: string
 }
 const media = { movie: 'Movie', tv: 'TV show', album: 'Album', book: 'Book' }
 const sections = { movie: 'movies', tv: 'tvshows', album: 'albums', book: 'books' } as const
@@ -36,11 +49,11 @@ const pages = {
 }
 type Page = keyof typeof pages
 const descriptions = {
-  'me/watchlist': 'Your saves are private. Request a title to share it with admins.',
+  'me/watchlist': 'Saved titles are private. Request one to share it with administrators.',
   'me/requests':
     'Admins can see these requests. Moving a title to Saved keeps any shared downloads.',
   'requests/pending':
-    'Open a title to request it for the shared library. Use Search to add new titles.',
+    'Approve a request for the shared library. New videos use the default compatible folder and quality profile.',
 }
 function target(item: Target) {
   return item.mediaType + '/' + encodeURIComponent(item.externalId)
@@ -56,11 +69,17 @@ function useChange(request: Api, user?: User) {
     setError('')
     try {
       await request(path, body, undefined, method)
+      if (path === 'requests/approve') {
+        for (const key of ['library', 'detail', 'missing', 'explore', 'queue', 'activity'])
+          void cache.invalidateQueries({ queryKey: [key] })
+      }
       await cache.invalidateQueries({
         queryKey: user ? ['recommendations', user.id] : ['recommendations'],
       })
+      return true
     } catch (e) {
       setError((e as Error).message)
+      return false
     } finally {
       setBusy(false)
     }
@@ -127,8 +146,126 @@ export function SaveItem({
   )
 }
 
+const labels: Record<string, string> = {
+  pending: 'Awaiting approval',
+  requested: 'Requested',
+  queued: 'Queued',
+  importing: 'Importing',
+  failed: 'Needs attention',
+  paused: 'Paused',
+  downloading: 'Downloading',
+  available: 'Available',
+}
+function seasonLabel(season: number) {
+  return season === -1 ? 'All regular seasons' : season === 0 ? 'Specials' : 'Season ' + season
+}
+function RequestCard({
+  item,
+  request,
+  options,
+  open,
+  video,
+  submit,
+  cancel,
+  notice,
+  busy,
+}: {
+  item: Item
+  request: Api
+  options: boolean
+  open: () => void
+  video: boolean
+  submit: (body: object) => void
+  cancel: () => void
+  notice: string
+  busy: boolean
+}) {
+  const [season, setSeason] = useState(1)
+  const [share, setShare] = useState(false)
+  const tv = item.mediaType === 'tv'
+  const title = item.title || 'Untitled'
+  return (
+    <Sheet
+      title={options ? 'Request a title' : 'Title details'}
+      close={() => {
+        if (!busy) cancel()
+      }}
+    >
+      <DetailHero
+        section={sections[item.mediaType]}
+        title={title}
+        image={item.posterUrl}
+        request={request}
+        year={item.year}
+        genres={item.genres ?? undefined}
+        tmdbId={video ? item.externalId : undefined}
+        notice={notice && <p role="alert">{notice}</p>}
+        contents={
+          options && (
+            <div className="watch-options">
+              {tv && (
+                <div>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={season === -1}
+                      onChange={(e) => setSeason(e.target.checked ? -1 : 1)}
+                    />
+                    All regular seasons
+                  </label>
+                  {season !== -1 && (
+                    <label>
+                      Season{' '}
+                      <input
+                        type="number"
+                        min={0}
+                        max={999}
+                        required
+                        value={Number.isNaN(season) ? '' : season}
+                        onChange={(e) => setSeason(e.target.valueAsNumber)}
+                      />{' '}
+                      <small>0 for specials</small>
+                    </label>
+                  )}
+                </div>
+              )}
+              <label>
+                <input
+                  type="checkbox"
+                  checked={share}
+                  onChange={(e) => setShare(e.target.checked)}
+                />
+                Show my display name to administrators for this request
+              </label>
+              <button
+                className="primary"
+                disabled={busy || !Number.isInteger(season) || season < -1 || season > 999}
+                onClick={() => submit({ season: tv ? season : undefined, share })}
+              >
+                <Send /> Send request
+              </button>
+            </div>
+          )
+        }
+      >
+        {item.id && <button onClick={open}>Open in library</button>}
+      </DetailHero>
+    </Sheet>
+  )
+}
+
 export default function Watchlist({ request, writable, user, open }: Props) {
-  const [page, setPage] = useState<Page>('me/watchlist')
+  const view = location.hash.split('?')[0].split('/')[3]
+  const page: Page =
+    user.isAdmin && view === 'pending'
+      ? 'requests/pending'
+      : view === 'requests'
+        ? 'me/requests'
+        : 'me/watchlist'
+  const [dialog, setDialog] = useState<{ item: Item; options: boolean; video: boolean }>()
+  const [, refresh] = useState(0)
+  const [feedback, message] = useState('')
+  const [state, chooseState] = useState('')
   const [filter, setFilter] = useState('')
   const [offers, setOffers] = useState('')
   const [kind, setKind] = useState('')
@@ -136,13 +273,18 @@ export default function Watchlist({ request, writable, user, open }: Props) {
   const [limit, setLimit] = useState(48)
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['recommendations', user.id, 'watchlist', page],
+    refetchOnMount: 'always',
+    refetchInterval: page === 'me/watchlist' ? false : 30000,
     queryFn: ({ signal }) => request<{ items: Item[] }>(page, undefined, signal),
   })
   const { change, busy, error: notice, setError } = useChange(request, user)
+  const arrivals =
+    page === 'me/requests' ? (data?.items ?? []).filter((i) => isNewRequest(user.id, i)) : []
   const term = filter.trim().toLocaleLowerCase()
   const list = (data?.items ?? []).filter(
     (i) =>
       (!kind || i.mediaType === kind) &&
+      (page !== 'me/requests' || !state || i.status === state) &&
       [i.title, i.year, ...(i.genres ?? [])].join(' ').toLocaleLowerCase().includes(term)
   )
   if (sort === 'name')
@@ -154,6 +296,7 @@ export default function Watchlist({ request, writable, user, open }: Props) {
     setOffers('')
     setFilter('')
     setKind('')
+    chooseState('')
     setLimit(48)
   }
   const saved = page === 'me/watchlist'
@@ -170,7 +313,14 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                 disabled={busy}
                 aria-pressed={key === page}
                 onClick={() => {
-                  setPage(key)
+                  location.hash =
+                    '#/tools/watchlist' +
+                    (key === 'requests/pending'
+                      ? '/pending'
+                      : key === 'me/requests'
+                        ? '/requests'
+                        : '')
+                  message('')
                   clear()
                   setSort('recent')
                   setError('')
@@ -181,14 +331,36 @@ export default function Watchlist({ request, writable, user, open }: Props) {
             ))}
         </div>
 
-        {!!data?.items.length && (
+        {!!data?.items?.length && (
           <span role="status">
             {list.length} {list.length === 1 ? 'title' : 'titles'}
           </span>
         )}
       </div>
       <p>{descriptions[page]}</p>
-      {!!data?.items.length && (
+      {feedback && <p role="status">{feedback}</p>}
+      {!!arrivals.length && data && (
+        <div className="watch-alert" role="status">
+          <Bell />{' '}
+          <span>
+            Now available ·{' '}
+            {arrivals
+              .slice(0, 2)
+              .map((i) => i.title)
+              .join(', ')}
+            {arrivals.length > 2 ? ' +' + (arrivals.length - 2) : ''}
+          </span>
+          <button
+            onClick={() => {
+              markRequestsSeen(user.id, data.items)
+              refresh((n) => n + 1)
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {!!data?.items?.length && (
         <div className="watch-filters">
           <input
             type="search"
@@ -215,6 +387,20 @@ export default function Watchlist({ request, writable, user, open }: Props) {
               </option>
             ))}
           </select>
+          {page === 'me/requests' && (
+            <select
+              value={state}
+              aria-label="Request status"
+              onChange={(e) => chooseState(e.target.value)}
+            >
+              <option value="">All statuses</option>
+              {Object.entries(labels).map(([v, n]) => (
+                <option key={v} value={v}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          )}
           <select value={sort} aria-label="Sort titles" onChange={(e) => setSort(e.target.value)}>
             <option value="recent">Newest first</option>
             <option value="oldest">Oldest first</option>
@@ -233,14 +419,14 @@ export default function Watchlist({ request, writable, user, open }: Props) {
           <button onClick={() => void refetch()}>Retry</button>
         </p>
       )}
-      {notice && <p role="alert">{notice}</p>}
+      {notice && !dialog && <p role="alert">{notice}</p>}
       {isLoading ? (
         <p role="status">Loading…</p>
       ) : data && !list.length ? (
         <div className="watch-blank">
           <Bookmark />
           <h2>
-            {term || kind
+            {term || kind || state
               ? 'No matches'
               : saved
                 ? 'Nothing saved yet'
@@ -248,7 +434,7 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                   ? 'No pending requests'
                   : 'No requests yet'}
           </h2>
-          {term || kind ? (
+          {term || kind || state ? (
             <button onClick={clear}>Clear filters</button>
           ) : saved ? (
             <p>
@@ -267,21 +453,27 @@ export default function Watchlist({ request, writable, user, open }: Props) {
             const section = sections[item.mediaType]
             const video =
               (item.mediaType === 'movie' || item.mediaType === 'tv') &&
-              !review &&
               /^[1-9]\d{0,8}$/.test(item.externalId)
             const showing = offers === target(item)
-            const label = item.available
-              ? item.mediaType === 'tv'
-                ? 'Episodes available'
-                : 'Available'
-              : item.inQueue
-                ? 'Requested'
-                : item.id
-                  ? 'Missing'
-                  : null
+            const label = review
+              ? null
+              : item.status
+                ? labels[item.status]
+                : item.available
+                  ? 'Available'
+                  : item.inQueue
+                    ? 'Requested'
+                    : null
+            const date = countdown(item.releaseDate)
+            const approve = item.id || video
+            const canRequest = (!item.available && !item.inQueue) || item.mediaType === 'tv'
+            const requestOptions = () => {
+              setError('')
+              setDialog({ item, video, options: true })
+            }
             const artwork = <CatalogCover section={section} src={item.posterUrl} />
             return (
-              <li key={target(item)}>
+              <li key={target(item) + '/' + item.season}>
                 <div className="watch-art">
                   {item.section && item.id ? (
                     <button
@@ -292,7 +484,22 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                       {artwork}
                     </button>
                   ) : (
-                    artwork
+                    <button
+                      className="watch-open"
+                      aria-label={'Preview ' + name}
+                      onClick={() => setDialog({ item, video, options: false })}
+                    >
+                      {artwork}
+                    </button>
+                  )}
+                  {video && (
+                    <CoverPreview
+                      request={request}
+                      section={item.mediaType === 'movie' ? 'movies' : 'tvshows'}
+                      id={item.externalId}
+                      title={name}
+                      openDetails={() => setDialog({ item, video, options: false })}
+                    />
                   )}
                   {video && (
                     <button
@@ -308,6 +515,13 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                         title={name}
                       />
                     </button>
+                  )}
+                  {item.status === 'downloading' && item.progress != null && (
+                    <progress
+                      value={item.progress}
+                      max={100}
+                      aria-label={'Download progress for ' + name}
+                    />
                   )}
                   {writable && saved && (
                     <button
@@ -327,14 +541,35 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                     {[
                       media[item.mediaType],
                       item.year,
+                      item.season != null && seasonLabel(item.season),
                       item.votes && item.votes + (item.votes === 1 ? ' request' : ' requests'),
                     ]
                       .filter(Boolean)
                       .join(' · ')}
                   </small>
+                  {!!item.episodes && (
+                    <small>
+                      {item.onDisk} of {item.episodes} episodes on disk
+                    </small>
+                  )}
+                  {!!item.requesters?.length && (
+                    <small className="watch-status-line">
+                      <Users />
+                      {item.requesters.join(', ')}
+                    </small>
+                  )}
+                  {date && !item.available && (
+                    <small className="watch-status-line">
+                      <Clock3 />
+                      {date}
+                    </small>
+                  )}
                   {label && (
                     <small className="watch-status" data-available={item.available}>
                       {label}
+                      {item.status === 'downloading' && item.progress != null
+                        ? ' · ' + Math.round(item.progress) + '%'
+                        : ''}
                     </small>
                   )}
                 </div>
@@ -347,11 +582,8 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                     detailed
                   />
                 )}
-                {writable && saved && !item.available && !item.inQueue && (
-                  <button
-                    disabled={busy}
-                    onClick={() => change('me/requests/' + target(item), 'PUT')}
-                  >
+                {writable && saved && canRequest && (
+                  <button disabled={busy} onClick={requestOptions}>
                     <Send />
                     Request
                   </button>
@@ -363,6 +595,29 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                   >
                     <Undo2 />
                     Move to saved
+                  </button>
+                )}
+                {review && writable && approve && (
+                  <button
+                    className="primary"
+                    disabled={busy}
+                    onClick={async () => {
+                      message('')
+                      if (
+                        await change('requests/approve', 'POST', {
+                          mediaType: item.mediaType,
+                          externalId: item.externalId,
+                          id: item.id,
+                          season: item.season,
+                          title: name,
+                          year: item.year,
+                        })
+                      )
+                        message(name + ' approved.')
+                    }}
+                  >
+                    <Check />
+                    Approve
                   </button>
                 )}
                 {review && !item.id && (
@@ -378,6 +633,25 @@ export default function Watchlist({ request, writable, user, open }: Props) {
             )
           })}
         </ul>
+      )}
+      {dialog && (
+        <RequestCard
+          {...dialog}
+          request={request}
+          notice={notice}
+          busy={busy}
+          cancel={() => setDialog(undefined)}
+          open={() => {
+            if (dialog.item.id) open(sections[dialog.item.mediaType], dialog.item.id)
+          }}
+          submit={async (body) => {
+            message('')
+            if (await change('me/requests/' + target(dialog.item), 'PUT', body)) {
+              message((dialog.item.title || 'Title') + ' requested.')
+              setDialog(undefined)
+            }
+          }}
+        />
       )}
       {limit < list.length && (
         <button className="watch-more" onClick={() => setLimit(limit + 48)}>

@@ -164,12 +164,20 @@ async fn start(
 }
 
 async fn pending(pool: &PgPool, base: &Path) -> Result<Vec<Value>, Error> {
-    let mut rows=sqlx::query_scalar::<_,Value>("SELECT json_build_object('id',d.id,'title',d.title,'status',d.status,'progress',d.progress,'outputPath',d.output_path,'mediaType',d.media_type,'movieId',d.movie_id,'episodeId',d.episode_id,'bookId',d.book_id,'albumId',d.album_id,'completedAt',d.completed_at,'startedAt',d.started_at,'downloadClient',c.name) FROM downloads d LEFT JOIN download_clients c ON c.id=d.download_client_id WHERE d.status='importing' AND d.progress=100 AND d.output_path IS NOT NULL ORDER BY d.completed_at DESC LIMIT 200").fetch_all(pool).await.map_err(db)?;
+    let mut rows=sqlx::query_scalar::<_,Value>("SELECT json_build_object('id',d.id,'title',d.title,'status',d.status,'progress',d.progress,'outputPath',d.output_path,'mediaType',d.media_type,'movieId',d.movie_id,'episodeId',d.episode_id,'bookId',d.book_id,'albumId',d.album_id,'tvShowId',d.tv_show_id,'completedAt',d.completed_at,'startedAt',d.started_at,'downloadClient',c.name) FROM downloads d LEFT JOIN download_clients c ON c.id=d.download_client_id WHERE d.status='importing' AND d.progress=100 AND d.output_path IS NOT NULL ORDER BY d.completed_at DESC LIMIT 200").fetch_all(pool).await.map_err(db)?;
     rows.retain(|r| {
         r["outputPath"].as_str().is_some_and(|s| {
             Path::new(s).starts_with(base) && !s.split('/').any(|p| p.starts_with('.'))
         })
     });
+    for row in &mut rows {
+        if let Some(path) = row["outputPath"]
+            .as_str()
+            .and_then(|path| Path::new(path).strip_prefix(base).ok())
+        {
+            row["relativePath"] = json!(path);
+        }
+    }
     Ok(rows)
 }
 

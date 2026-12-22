@@ -48,6 +48,8 @@ export function DetailHero({
   const kind = section === 'movies' ? 'movie' : section === 'tvshows' ? 'tv' : ''
   const id = kind && /^[1-9]\d{0,8}$/.test(String(tmdbId)) ? String(tmdbId) : ''
   const { data } = useExtras(request, kind, id)
+  const explore = (lane: string, ref: string | number) =>
+    '#/tools/discover/' + section + '?lane=' + lane + '&id=' + ref
   const duration = info.runtime || data?.runtime
   const runtime = duration
     ? [duration >= 60 && Math.floor(duration / 60) + 'h', duration % 60 && (duration % 60) + 'm']
@@ -111,6 +113,27 @@ export function DetailHero({
         <StreamingBadges request={request} kind={kind} id={id} title={title} detailed />
       )}
       {overview && <p className="synopsis">{overview}</p>}
+      {data && id && (
+        <div className="credit-links">
+          {!!data.directors?.length && (
+            <span>
+              {kind === 'movie' ? 'Directed by' : 'Created by'}{' '}
+              {data.directors.map((d, i) => (
+                <a key={d.id} href={explore('person', d.id)}>
+                  {i ? ', ' : ''}
+                  {d.name}
+                </a>
+              ))}
+            </span>
+          )}
+          {data.collection?.id && (
+            <a href={explore('collection', data.collection.id)}>
+              {data.collection.name || 'View collection'}
+            </a>
+          )}
+          <a href={explore('similar', id)}>More like this</a>
+        </div>
+      )}
       {info.contents}
       {!!data?.cast?.length && (
         <DetailStrip title="Cast" variant="cast">
@@ -128,7 +151,9 @@ export function DetailHero({
                   />
                 )}
               </span>
-              <strong>{person.name}</strong>
+              <strong>
+                {person.id ? <a href={explore('person', person.id)}>{person.name}</a> : person.name}
+              </strong>
               <small>{person.character}</small>
             </li>
           ))}

@@ -21,7 +21,8 @@ def check_discovery(page):
     page.route('**/api/v1/for-you',lambda r:r.fulfill(json={'cards':[
         dict(mediaType='movie',externalId='414',title='Winter Song',year=2020)]}))
     page.route('**/api/v1/for-you/extras/movie/*',lambda r:r.fulfill(json={
-        'key':'fixture1','runtime':109,'genres':['Drama'],'cast':[dict(name=f'Actor {i}') for i in range(8)]}))
+        'key':'fixture1','runtime':109,'genres':['Drama'],'cast':[dict(id=100+i,name=f'Actor {i}') for i in range(8)],
+        'collection':dict(id=12,name='Test collection')}))
     page.route('**/api/v1/for-you/extras/movie/707',lambda r:r.fulfill(json={
         'key':None,'cast':[],'overview':'A familiar face.'}))
     page.route('**/api/v1/watch-providers/links?*',lambda r:r.fulfill(json={'links':[]}))
@@ -58,6 +59,30 @@ def check_discovery(page):
     page.goto('http://127.0.0.1:43337/search')
     for category in ('popular','now_playing','trending','top_rated','recommendations'):
         page.get_by_role('button',name=f'Movie {category} 1 · 2025',exact=True).wait_for()
+    page.route('**/api/v1/explore/collection/movie/12',lambda r:r.fulfill(json={
+        'name':'Test collection','results':[dict(tmdbId=120,title='On disk',hasFile=True),
+                                            dict(tmdbId=121,title='Missing sequel',hasFile=False)]}))
+    page.route('**/api/v1/explore/person/movie/100',lambda r:r.fulfill(json={
+        'name':'Actor 0','results':[dict(tmdbId=122,title='Another film')]}))
+    page.get_by_role('button',name='Filters',exact=True).click()
+    page.get_by_label('Release year').fill('2025')
+    page.get_by_label('Max. runtime').fill('120')
+    page.get_by_role('button',name='Show results').click()
+    page.get_by_role('button',name='Movie filtered 1 · 2025',exact=True).wait_for()
+    assert 'year=2025' in page.url and 'maxRuntime=120' in page.url
+    page.get_by_role('button',name='Save search',exact=True).click()
+    page.get_by_label('Search name').fill('Under two hours')
+    page.get_by_role('button',name='Save on this device').click()
+    page.get_by_role('link',name='Back to Explore').click()
+    page.get_by_role('link',name='Under two hours').click()
+    page.get_by_role('button',name='Surprise me').click()
+    page.get_by_role('link',name='Test collection').click()
+    page.get_by_role('button',name='Missing only').click()
+    assert page.locator('.explore-grid .poster-open').count()==1
+    page.get_by_role('button',name='Missing sequel',exact=True).click()
+    page.get_by_role('link',name='Actor 0',exact=True).click()
+    page.get_by_role('button',name='Another film',exact=True).wait_for()
+    page.get_by_role('link',name='Back to Explore').click()
     page.get_by_role('link',name='See all popular movies').click()
     grid=page.locator('.explore-grid')
     first=grid.get_by_role('button',name='Movie popular 1 · 2025',exact=True)
@@ -461,7 +486,7 @@ def check_deck(page):
     page.route('https://www.youtube-nocookie.com/**', player)
     page.goto('http://127.0.0.1:43337/dashboard')
     page.get_by_text('Start matching').wait_for()
-    assert not page.locator('.home input[type=search], .home select, iframe').count()
+    assert not page.locator('.home input[type=search], .home select:not(.home-tonight select), iframe').count()
     page.get_by_text('Start matching').click()
     page.locator('iframe[style*="opacity: 1"]').wait_for()
     page.get_by_text('Example actor').wait_for()
@@ -503,7 +528,18 @@ with sync_playwright() as pw:
     p.locator('form .primary').click()
     p.get_by_label('Library overview').wait_for()
     p.get_by_label('Recently imported').wait_for()
-    assert not p.locator('.home input[type=search], .home select').count()
+    assert not p.locator('.home input[type=search], .home select:not(.home-tonight select)').count()
+    p.get_by_role('heading', name='Tonight').wait_for()
+    p.get_by_label('Time available').select_option('90')
+    p.get_by_role('button', name='Reset filters').click()
+    p.get_by_role('button', name='Customize', exact=True).click()
+    p.get_by_role('button', name='Move Tonight up').click()
+    p.get_by_role('button', name='Done', exact=True).click()
+    assert p.locator('.home-rows').evaluate("e => e.innerText.indexOf('Tonight') < e.innerText.indexOf('Recently imported')")
+    p.keyboard.press('Control+k')
+    p.get_by_role('combobox', name='Find settings and pages').fill('Silver')
+    p.get_by_role('option', name='Silver River Movie').wait_for()
+    p.keyboard.press('Escape')
     assert not p.evaluate(r'''performance.getEntriesByType("resource").some(r=>
         /\/api\/v1\/(movies|tvshows|albums|artists|books|authors)(\?|$)/.test(r.name))''')
     p.get_by_role('button',name='Open navigation').click()
@@ -622,7 +658,7 @@ with sync_playwright() as pw:
                  'activity/history','imports','review','tags','lists','settings','media',
                  'download-clients','users','quality','indexers','discovery','formats','naming',
                  'playback','versions','connections','prowlarr','integrations','system','account',
-                 'missing'):
+                 'missing','automation','storage'):
         p.goto('http://127.0.0.1:43337/#/tools/'+slug)
         p.wait_for_function("document.querySelector('.ws-body') && !document.querySelector('.ws-body').innerText.includes('Loading…')")
         p.wait_for_load_state('networkidle')

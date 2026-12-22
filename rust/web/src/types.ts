@@ -5,6 +5,9 @@ export const sections = ['movies', 'tvshows', 'albums', 'artists', 'books', 'aut
 export type Section = (typeof sections)[number]
 export type Target = { section: Section; id: string }
 export type DetailRow = Playable & {
+  episodeId?: string
+  seasonPoster?: string | null
+  airDate?: string | null
   title: string
   meta?: string
   artwork?: string | null

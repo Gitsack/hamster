@@ -611,3 +611,10 @@
     gap: 5px;
   }
 }
+.match-cast a {
+  color: inherit;
+  text-decoration: none;
+}
+.match-cast a:hover {
+  text-decoration: underline;
+}

@@ -1,0 +1,229 @@
+use axum::{
+    Extension, Json, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    routing::get,
+};
+use hamster_auth::User;
+use serde::Deserialize;
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+pub fn router() -> Router<PgPool> {
+    Router::new()
+        .route("/finder", get(find))
+        .route("/tonight", get(tonight))
+        .route("/user/resume", get(resume).put(bookmark))
+}
+
+type Reply = Result<Json<Vec<Value>>, StatusCode>;
+fn problem(error: sqlx::Error) -> StatusCode {
+    tracing::error!(code=?error.as_database_error().and_then(|e|e.code()),"library view unavailable");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+#[derive(Deserialize)]
+struct Search {
+    q: String,
+}
+
+async fn find(State(pool): State<PgPool>, Query(query): Query<Search>) -> Reply {
+    let q = query.q.trim();
+    if !(2..=120).contains(&q.chars().count()) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    sqlx::query_scalar(include_str!("finder.sql"))
+        .bind(q)
+        .fetch_all(&pool)
+        .await
+        .map(Json)
+        .map_err(problem)
+}
+
+#[derive(Deserialize)]
+struct Tonight {
+    minutes: Option<i32>,
+    genre: Option<String>,
+}
+
+async fn tonight(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Query(query): Query<Tonight>,
+) -> Reply {
+    if query.genre.as_ref().is_some_and(|s| s.len() > 40) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    sqlx::query_scalar(include_str!("tonight.sql"))
+        .bind(user.id)
+        .bind(query.minutes.map(|n| n.clamp(1, 600)))
+        .bind(query.genre.unwrap_or_default())
+        .fetch_all(&pool)
+        .await
+        .map(Json)
+        .map_err(problem)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mark {
+    #[serde(rename = "userId")]
+    user_id: Uuid,
+    kind: String,
+    id: Uuid,
+    start: f64,
+    transcode: bool,
+}
+
+// Serialize a user's changes in one UPDATE, retaining at most 50 recent
+// positions. A zero position removes the entry. Never accept a URL or title.
+async fn bookmark(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Json(mark): Json<Mark>,
+) -> Result<StatusCode, StatusCode> {
+    if mark.user_id != user.id {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !matches!(mark.kind.as_str(), "movie" | "episode" | "stream")
+        || !(0.0..=604800.).contains(&mark.start)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if mark.start > 0. {
+        let exists = match mark.kind.as_str() {
+            "movie" => "SELECT EXISTS(SELECT FROM movie_files WHERE id=$1)",
+            "episode" => "SELECT EXISTS(SELECT FROM episode_files WHERE id=$1)",
+            _ => "SELECT EXISTS(SELECT FROM track_files WHERE id=$1)",
+        };
+        if !sqlx::query_scalar::<_, bool>(exists)
+            .bind(mark.id)
+            .fetch_one(&pool)
+            .await
+            .map_err(problem)?
+        {
+            return Err(StatusCode::NOT_FOUND);
+        }
+    }
+    sqlx::query("UPDATE users u SET preferences=jsonb_set(coalesce(preferences,'{}'),'{resume}',coalesce((
+        SELECT jsonb_agg(entry ORDER BY stamp DESC) FROM (
+            SELECT x AS entry,(x->>'at')::timestamptz AS stamp FROM jsonb_array_elements(coalesce(u.preferences->'resume','[]')) x
+              WHERE x->>'id'<>$2::uuid::text AND (x->>'at')::timestamptz>now()-interval '30 days'
+            UNION ALL
+            SELECT jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'at',now()),now()
+              WHERE $4>0
+            ORDER BY stamp DESC LIMIT 50
+        ) r
+    ),'[]')) WHERE u.id=$1")
+    .bind(user.id).bind(mark.id).bind(mark.kind).bind(mark.start).bind(mark.transcode)
+    .execute(&pool).await.map_err(problem)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn resume(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
+    sqlx::query_scalar(include_str!("resume.sql"))
+        .bind(user.id)
+        .fetch_all(&pool)
+        .await
+        .map(Json)
+        .map_err(problem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn private_resume_and_filtered_library() -> Result<(), sqlx::Error> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await?;
+        sqlx::raw_sql("CREATE TEMP TABLE users (LIKE public.users INCLUDING DEFAULTS);
+        CREATE TEMP TABLE movies (LIKE public.movies INCLUDING DEFAULTS);
+        CREATE TEMP TABLE movie_files (LIKE public.movie_files INCLUDING DEFAULTS);
+        CREATE TEMP TABLE recommendation_feedback (LIKE public.recommendation_feedback INCLUDING DEFAULTS);
+        INSERT INTO movies(title,has_file,runtime,genres,created_at) VALUES('Silver River',true,105,'[\"Drama\"]',now());
+        INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) SELECT id,'secret.mkv',14,now() FROM movies;
+        INSERT INTO users(email,password,preferences,created_at) VALUES ('viewer@test','test','{\"theme\":\"dark\"}',now()),('reader@test','test','{}',now());").execute(&pool).await?;
+        let users = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users ORDER BY email DESC")
+            .fetch_all(&pool)
+            .await?;
+        let file = sqlx::query_scalar::<_, Uuid>("SELECT id FROM movie_files")
+            .fetch_one(&pool)
+            .await?;
+        let as_user = |id| {
+            Extension(User {
+                id,
+                email: String::new(),
+                is_admin: false,
+                full_name: None,
+            })
+        };
+        let mark = |start| {
+            Json(Mark {
+                user_id: users[0],
+                id: file,
+                kind: "movie".to_owned(),
+                start,
+                transcode: false,
+            })
+        };
+        let state = || State(pool.clone());
+        assert_eq!(
+            bookmark(state(), as_user(users[1]), mark(18.)).await,
+            Err(StatusCode::FORBIDDEN)
+        );
+        for n in [12., 18.] {
+            assert_eq!(
+                bookmark(state(), as_user(users[0]), mark(n)).await,
+                Ok(StatusCode::NO_CONTENT)
+            );
+        }
+        let list = resume(state(), as_user(users[0])).await.unwrap().0;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["start"], 18.);
+        assert_eq!(list[0]["duration"], 6300);
+        assert!(!list[0].to_string().contains("secret"));
+        assert!(
+            resume(state(), as_user(users[1]))
+                .await
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            bookmark(state(), as_user(users[0]), mark(0.)).await,
+            Ok(StatusCode::NO_CONTENT)
+        );
+        assert!(
+            resume(state(), as_user(users[0]))
+                .await
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        let theme =
+            sqlx::query_scalar::<_, String>("SELECT preferences->>'theme' FROM users WHERE id=$1")
+                .bind(users[0])
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(theme, "dark");
+        for (limit, size) in [(90, 0), (120, 1)] {
+            let query = Query(Tonight {
+                minutes: Some(limit),
+                genre: Some("Drama".to_owned()),
+            });
+            assert_eq!(
+                tonight(state(), as_user(users[0]), query)
+                    .await
+                    .unwrap()
+                    .0
+                    .len(),
+                size
+            );
+        }
+        Ok(())
+    }
+}

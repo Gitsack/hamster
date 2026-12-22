@@ -367,7 +367,22 @@ export function Deck({ card, next, busy, decide, request, admin, remaining }: Pr
                     <UserRound />
                   )}
                   <span>
-                    <strong>{person.name}</strong>
+                    <strong>
+                      {person.id ? (
+                        <a
+                          href={
+                            '#/tools/discover/' +
+                            (card.mediaType === 'movie' ? 'movies' : 'tvshows') +
+                            '?lane=person&id=' +
+                            person.id
+                          }
+                        >
+                          {person.name}
+                        </a>
+                      ) : (
+                        person.name
+                      )}
+                    </strong>
                     <small>{person.character}</small>
                   </span>
                 </li>

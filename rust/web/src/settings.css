@@ -161,3 +161,29 @@
   width: 14px;
   height: 14px;
 }
+.finder-group {
+  display: block;
+  color: var(--dim);
+  padding: 10px 12px 4px;
+  font-weight: 600;
+}
+.settings-finder a span:not(.catalog-cover) {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.settings-finder a small {
+  display: block;
+  color: var(--dim);
+  font-size: 12px;
+}
+.settings-finder .catalog-cover {
+  width: 26px;
+  flex-shrink: 0;
+  border-radius: 4px;
+}
+.settings-finder a .catalog-cover svg:last-child {
+  visibility: visible;
+  margin: auto;
+}

@@ -1,3 +1,8 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import type { Api } from './api'
+import type { Context } from './Tools'
+import { CatalogCover } from './CatalogCover'
+import { DetailStrip } from './DetailStrip'
 import Subtitles from './Subtitles'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
@@ -28,7 +33,10 @@ const validPath = (src: string) =>
 
 // Only local file identifiers and playback metadata are saved. Never persist a
 // credential, query string or arbitrary URL received from another page.
-function historyFor(userId: string) {
+function historyFor(
+  userId: string,
+  publish: (src: string, start: number, transcode: boolean) => void
+) {
   const key = 'hamster.playback.v1.' + userId
   let recent: Bookmark[] = []
   let saved: Queue | undefined
@@ -104,11 +112,16 @@ function historyFor(userId: string) {
       recent = []
       remember()
     },
+    remove(src: string) {
+      recent = recent.filter((b) => b.src !== src)
+      save()
+    },
     mark(src: string, start: number, transcode: boolean, finished = false) {
       if (!validPath(src) || !Number.isFinite(start) || (!finished && start < 1)) return
       recent = recent.filter((b) => b.src !== src)
       if (!finished) recent.unshift({ src, start, transcode, updated: Date.now() })
       recent = recent.slice(0, 50)
+      publish(src, finished ? 0 : start, transcode)
       if (finished && saved && saved.index === saved.tracks.length - 1) saved = undefined
       save()
     },
@@ -118,6 +131,7 @@ type Journal = ReturnType<typeof historyFor>
 
 const Commands = createContext<{
   journal: Journal
+  findPosition: (src: string) => Bookmark | undefined
   play: (queue: Queue) => void
   append?: (track: Track) => void
 } | null>(null)
@@ -126,16 +140,57 @@ const Commands = createContext<{
 export function Playback({
   children,
   userId,
+  sync,
   checkSession,
   closeDetails,
 }: {
   children: ReactNode
   userId: string
+  sync?: Api
   checkSession?: () => Promise<void>
   closeDetails?: () => void
 }) {
-  const [journal] = useState(() => historyFor(userId))
+  const cache = useQueryClient()
+  const send = useRef(sync)
+  send.current = sync
+  const [journal] = useState(() => {
+    // Coalesce slow writes, retaining the final position after pause or completion.
+    const pending = new Map<string, { start: number; transcode: boolean }>()
+    let writing = false
+    async function flush() {
+      writing = true
+      while (pending.size) {
+        const [src, mark] = pending.entries().next().value!
+        pending.delete(src)
+        const [, , , , kind, id] = src.split('/')
+        try {
+          if (send.current) {
+            await send.current('user/resume', { userId, kind, id, ...mark }, undefined, 'PUT')
+            void cache.invalidateQueries({ queryKey: ['resume', userId] })
+          }
+        } catch {
+          /* Local history works when the server is unreachable. */
+        }
+      }
+      writing = false
+    }
+    return historyFor(userId, (src, start, transcode) => {
+      if (!send.current || !/\/[0-9a-f-]{36}$/i.test(src)) return
+      pending.set(src, { start, transcode })
+      if (!writing) void flush()
+    })
+  })
   const [restore, setRestore] = useState(journal.saved)
+  const { data: positions } = useQuery({
+    queryKey: ['resume', userId],
+    enabled: !!sync && !!(closeDetails || restore),
+    queryFn: ({ signal }) => sync!<Position[]>('user/resume', undefined, signal),
+  })
+  function findPosition(src: string) {
+    const local = journal.find(src)
+    const position = positions?.find((p) => src === playbackPath(p))
+    return position ? newer(src, position, local) : local
+  }
   const [queue, setQueue] = useState<Queue>()
   const [minimized, setMinimized] = useState(false)
   const [revision, setRevision] = useState(0)
@@ -158,7 +213,7 @@ export function Playback({
     setQueue((q) => q && { ...q, tracks: [...q.tracks, track] })
   }
   return (
-    <Commands.Provider value={{ play, journal, append: queue ? append : undefined }}>
+    <Commands.Provider value={{ play, journal, findPosition, append: queue ? append : undefined }}>
       <div inert={!minimized && queue?.tracks[queue.index]?.kind === 'video'}>{children}</div>
       {restore && (
         <Restore
@@ -199,7 +254,7 @@ function Restore({
   resume: (mark?: Bookmark) => void
 }) {
   const current = queue.tracks[queue.index]
-  const mark = journal.find(current.src)
+  const mark = useContext(Commands)!.findPosition(current.src)
   return (
     <aside className="player resume" aria-label="Saved play queue">
       <strong>{current.title}</strong>
@@ -214,7 +269,7 @@ function Restore({
           dismiss()
         }}
       >
-        Clear history
+        Clear local history
       </button>
       <button className="icon" aria-label="Dismiss queue" title="Dismiss queue" onClick={dismiss}>
         <X />
@@ -239,7 +294,7 @@ export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow 
   const download = row ? row.downloadUrl : !track && item.downloadUrl
   const playAll = !row && !track && item.rows?.some((r) => r.media)
   if (!track && !download && !playAll) return null
-  const bookmark = track && commands.journal.find(track.src)
+  const bookmark = track && commands.findPosition(track.src)
   function play(resume?: Bookmark) {
     if (!row && track) return commands.play({ tracks: [track], index: 0, resume })
     const playable = item.rows?.filter((r) => r.media) ?? []
@@ -702,6 +757,106 @@ function Transport({
         </div>
         {children}
       </div>
+    </>
+  )
+}
+
+type Position = {
+  id: string
+  kind: 'stream' | 'movie' | 'episode'
+  title: string
+  subtitle?: string
+  art?: string
+  section: 'albums' | 'movies' | 'tvshows'
+  at: string
+  start: number
+  transcode: boolean
+  duration?: number
+}
+function playbackPath(i: Position) {
+  return '/api/v1/playback/' + i.kind + '/' + i.id
+}
+function newer(src: string, i: Position, local?: Bookmark) {
+  return local && local.updated > Date.parse(i.at)
+    ? local
+    : { src, start: i.start, updated: Date.parse(i.at), transcode: i.transcode }
+}
+export function ContinuePlaying({ context }: { context: Context }) {
+  const { request, user, writable, enabled } = context
+  const commands = useContext(Commands)!
+  const [error, setError] = useState(false)
+  const { data, refetch } = useQuery({
+    queryKey: ['resume', user.id],
+    enabled: writable,
+    refetchInterval: 30000,
+    queryFn: ({ signal }) => request<Position[]>('user/resume', undefined, signal),
+  })
+  const items = data?.filter((i) => enabled.includes(i.section))
+  if (!items?.length) return null
+  return (
+    <>
+      <DetailStrip variant="recent" title="Continue playing">
+        {items.map((i) => {
+          const src = playbackPath(i)
+          const local = commands.journal.find(src)
+          const resume = newer(src, i, local)
+          return (
+            <li key={src} className="home-continue">
+              <button
+                className="resume-title"
+                aria-label={'Resume ' + i.title + ' at ' + clock(resume.start)}
+                onClick={() =>
+                  commands.play({
+                    index: 0,
+                    tracks: [
+                      {
+                        src,
+                        title: i.title,
+                        subtitle: i.subtitle || '',
+                        kind: i.kind === 'stream' ? 'audio' : 'video',
+                        duration: i.duration ?? undefined,
+                      },
+                    ],
+                    resume,
+                  })
+                }
+              >
+                <CatalogCover section={i.section} src={i.art} />
+                <Play />
+                {i.duration && i.duration > 0 ? (
+                  <progress max={i.duration} value={resume.start} />
+                ) : null}
+                <strong>{i.title}</strong>
+                <small>
+                  {clock(resume.start)} · {i.subtitle || 'Resume'}
+                </small>
+              </button>
+              <button
+                className="icon"
+                aria-label={'Remove ' + i.title + ' from Continue playing'}
+                onClick={async () => {
+                  setError(false)
+                  try {
+                    await request(
+                      'user/resume',
+                      { userId: user.id, id: i.id, kind: i.kind, start: 0, transcode: false },
+                      undefined,
+                      'PUT'
+                    )
+                    commands.journal.remove(src)
+                    await refetch()
+                  } catch {
+                    setError(true)
+                  }
+                }}
+              >
+                <X />
+              </button>
+            </li>
+          )
+        })}
+      </DetailStrip>
+      {error && <p role="alert">Couldn’t remove that title. Try again.</p>}
     </>
   )
 }

@@ -2,15 +2,29 @@
 
 Set `HAMSTER_WRITABLE=true`, `HAMSTER_DOWNLOAD_ROOT=/downloads` and `HAMSTER_MEDIA_ROOT=/media` on the Rust server. Both directories must be absolute, disjoint and free of symlinks. Use a dedicated, preferably read-only download mount. The library mount must be writable and support hard links within each destination folder. Restrict changes to those folders to trusted processes.
 
-As an administrator, open **Library tools → Imports**. Select a finished download or type its relative path. If a client reported a directory, append the file name. Choose a movie, episode, book or track with no existing file and a configured library folder. Review the file size and destination, then confirm within five minutes. Each manual preview is single-use, bound to the administrator and held in the server process.
+As an administrator, open **Activity → Imports**. Select a finished download or type its relative path. If a client reported a directory, append the file name. Choose a movie, episode, book or track with no existing file and a configured library folder. Review the file size and destination, then confirm within five minutes. Each manual preview is single-use, bound to the administrator and held in the server process.
 
-The importer copies one file at a time to the entry’s existing root folder using its original basename. It leaves the source in place and refuses existing destinations, symlinks, traversal and changes to source metadata between preview and copy. Extension checks do not validate file contents. Confirm that the download is complete and the selected entry matches the file. Manual imports do not rename, replace or recursively import files.
+The importer copies one file at a time to the entry’s existing root folder using its original basename. It leaves the source in place and refuses existing destinations, symlinks, traversal and changes to source metadata between preview and copy. Extension checks do not validate file contents. Confirm that the download is complete and the selected entry matches the file. The single-file form keeps the original name. For season packs and albums, use **Match folder**.
 
-For movies, episodes and books, a pending import in the download queue is marked complete only when both the exact output path and the target ID match. Directory downloads and albums may contain multiple files and remain pending for review.
+For movies, episodes and books, a pending import in the download queue is marked complete only when both the exact output path and the target ID match. The single-file form leaves directory downloads and albums pending for review.
 
 Database updates use one PostgreSQL transaction. The filesystem cannot participate in that transaction. The importer stages a hidden copy in the destination and atomically links it to the final name before committing. After a crash or storage error, check for orphaned `.hamster-*.part` files or an unregistered copy before retrying. An existing file is never automatically replaced or removed.
 
 To run the database test, point `TEST_DATABASE_URL` at a dedicated, migrated `hamster_smoke` database and run `cargo test -p hamster-imports -- --include-ignored`.
+
+## Match season packs and albums
+
+Open **Activity → Imports → Downloads → Match folder**. Choose a finished folder relative to the download root, such as `Ordinary Days/Season 1`, then pick one series or album from the library. Pending transfers can prefill both fields. Choose the import method and select **Preview matches**.
+
+Check each title, source and destination. The importer looks for one episode code like `S01E02` or a track title at the end of the file name. It preselects strong matches with corroborating collection names. Check uncertain matches individually and choose just one source for any duplicate target or destination. Existing library files, ambiguous matches and unsafe paths are skipped. These are filename suggestions and do not verify content. Scans use the folder limits below and show up to 100 supported files, with up to 10,000 catalog entries per collection.
+
+- **Copy** is the default and keeps the original. It works across filesystems.
+- **Hardlink** keeps both names on one filesystem. Both names point to the same data. Editing one changes both.
+- **Move** uses a hard link, then removes the original name after each library file is registered. It requires the same filesystem and write access in the download folder. For tracked downloads, this is limited to finished SABnzbd and NZBGet transfers. Check that the selected files are idle and no longer seeding before confirming. Avoid concurrent changes to either folder. If interrupted, inspect the library and any `.hamster-*.moving` sibling before restoring a missing original name.
+
+Use regular files with one link, unchanged for at least one minute. Only the reviewed selection is imported, with a separate transaction for each file. A failure stops the batch and leaves earlier imports in place. The matching collection download can close when all supported files are imported together and the scan is complete. Partial selections remain pending. Automatic copying never processes folders.
+
+The administrator endpoints are `GET /imports/collections` with `kind=episode` or `kind=track` and optional `q` or `id`, `POST /imports/pack/preview` with `kind`, `collection`, `folder` and `method`, and `POST /imports/pack/confirm` with the single-use preview `token` and zero-based `selected` indices. Moves require `move_sources=true` as well. Previews expire in five minutes on the same server.
 
 ## Link in place
 

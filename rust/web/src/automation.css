@@ -1,0 +1,136 @@
+.automation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  max-width: 860px;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+.automation h2 {
+  font-size: 17px;
+}
+.automation p,
+.automation small {
+  color: var(--dim);
+  font-size: 13px;
+}
+.automation p[role='alert'],
+.automation-decision[data-state='hold'] strong {
+  color: var(--red);
+}
+.automation-decision[data-state='queued'] strong,
+.automation-heading a[data-live='true'] {
+  color: var(--green);
+}
+.automation-decision[data-state='suggested'] strong {
+  color: var(--accent);
+}
+.automation-heading,
+.automation-heading a,
+.automation-save,
+.automation-rule > div,
+.automation-rule label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.automation-heading {
+  flex-wrap: wrap;
+}
+.automation-heading h2 {
+  margin-right: auto;
+}
+.automation-heading a,
+.automation a {
+  color: var(--accent);
+  font-size: 13px;
+  text-decoration: none;
+}
+.automation a:hover {
+  text-decoration: underline;
+}
+.automation-rule,
+.automation-decision {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.automation-rule label,
+.automation summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--dim);
+}
+.automation-rule input {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+}
+.automation-rule select {
+  grid-column: 3;
+  min-width: 145px;
+}
+.automation-save {
+  justify-content: flex-end;
+}
+.automation details {
+  margin-bottom: 20px;
+}
+.automation details p {
+  margin-top: 8px;
+}
+.automation-decision {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-bottom: 0;
+}
+.automation-decision > div > a {
+  font-weight: 600;
+  color: var(--ink);
+  font-size: 14px;
+}
+.automation-decision p {
+  margin-top: 3px;
+}
+.automation-preview {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  padding: 16px;
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+}
+.automation > select {
+  justify-self: start;
+}
+@media (max-width: 600px) {
+  .automation-rule {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .automation-rule > div {
+    flex-wrap: wrap;
+  }
+  .automation-rule select {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 130px;
+  }
+  .automation-rule label {
+    grid-column: 1/-1;
+    justify-self: end;
+  }
+  .automation-heading h2 {
+    font-size: 16px;
+  }
+  .automation button {
+    padding-inline: 8px;
+  }
+  .automation-preview {
+    padding: 10px;
+  }
+  .automation-save {
+    flex-wrap: wrap;
+  }
+}

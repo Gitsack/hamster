@@ -1,3 +1,4 @@
+import PackImport, { type FolderSelection } from './PackImport'
 import DownloadCleanup from './DownloadCleanup'
 import { SyncAvailability } from './MediaFiles'
 import { useState } from 'react'
@@ -27,6 +28,9 @@ type Pending = {
   id: string
   title: string
   outputPath: string
+  relativePath?: string
+  albumId?: string
+  tvShowId?: string
   downloadClient?: string
   mediaType?: string
   completedAt?: string
@@ -214,6 +218,7 @@ function BrowseClient({ request, writable, choose }: BrowseProps) {
 
 function Downloads({ request, writable, choose }: BrowseProps) {
   const cache = useQueryClient()
+  const [pack, setPack] = useState<FolderSelection>()
   const [selected, setSelected] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -249,6 +254,22 @@ function Downloads({ request, writable, choose }: BrowseProps) {
     files.data?.entries.filter((file) =>
       file.relativePath.toLowerCase().includes(filter.trim().toLowerCase())
     ) ?? []
+  if (pack && writable)
+    return (
+      <PackImport
+        request={request}
+        initial={pack}
+        folders={[
+          ...new Set(
+            files.data?.entries.flatMap((file) => {
+              const i = file.relativePath.lastIndexOf('/')
+              return i > 0 ? [file.relativePath.slice(0, i)] : []
+            }) ?? []
+          ),
+        ]}
+        close={() => setPack(undefined)}
+      />
+    )
   return (
     <section className="import-file">
       <fieldset disabled={busy || files.isFetching}>
@@ -263,6 +284,12 @@ function Downloads({ request, writable, choose }: BrowseProps) {
             >
               <RefreshCw />
             </button>
+            {writable && (
+              <button type="button" onClick={() => setPack({})}>
+                <FolderSearch />
+                Match folder
+              </button>
+            )}
             {writable && (
               <button type="button" onClick={() => void run()}>
                 <Search />
@@ -296,9 +323,34 @@ function Downloads({ request, writable, choose }: BrowseProps) {
                     actions={
                       writable &&
                       selected !== row.id && (
-                        <button onClick={() => setSelected(row.id)}>
-                          Review <ArrowRight />
-                        </button>
+                        <>
+                          {row.relativePath &&
+                            !/\.(mp4|m4v|mkv|webm|avi|mov|wmv|ts|m2ts|mpg|mpeg|mp3|flac|m4a|aac|ogg|opus|wav)$/i.test(
+                              row.relativePath
+                            ) &&
+                            (row.mediaType === 'tv' ||
+                              row.mediaType === 'music' ||
+                              row.albumId ||
+                              row.tvShowId) && (
+                              <button
+                                onClick={() =>
+                                  setPack({
+                                    folder: row.relativePath?.replace(/\/+$/, ''),
+                                    kind:
+                                      row.albumId || row.mediaType === 'music'
+                                        ? 'track'
+                                        : 'episode',
+                                    collection: row.albumId || row.tvShowId,
+                                  })
+                                }
+                              >
+                                Match folder
+                              </button>
+                            )}
+                          <button onClick={() => setSelected(row.id)}>
+                            Review <ArrowRight />
+                          </button>
+                        </>
                       )
                     }
                   >

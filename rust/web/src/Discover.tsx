@@ -56,6 +56,11 @@ export type Match = VideoInfo & {
 // Keep the opened row stable if another feed finishes loading or a save reshuffles it.
 export function usePreviewSelection<T = Match>() {
   const [selection, setSelection] = useState<{ items: T[]; index: number }>()
+  useEffect(() => {
+    const reset = () => setSelection(undefined)
+    window.addEventListener('hashchange', reset)
+    return () => window.removeEventListener('hashchange', reset)
+  }, [])
   function choose(items?: T[], index = 0) {
     setSelection(items ? { items, index } : undefined)
   }
@@ -389,8 +394,8 @@ function Catalog({
     setError('')
     setSuccess(undefined)
   }
-  async function search(e: FormEvent) {
-    e.preventDefault()
+  async function search(e?: FormEvent) {
+    e?.preventDefault()
     if (!term.trim() || busy) return
     const abort = new AbortController()
     searchRef.current = abort
@@ -411,6 +416,10 @@ function Catalog({
       setBusy(false)
     }
   }
+  useEffect(() => {
+    if (new URLSearchParams(location.hash.split('?')[1]).get('lookup') === '1' && term)
+      void search()
+  }, [])
   const libraryId =
     selected && (selected.libraryId || (selected.providerId && added[selected.providerId]))
   function onAdded(title: string, id: string) {

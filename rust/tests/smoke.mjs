@@ -244,6 +244,12 @@ async function check() {
   await request('/settings/overview', 403, member.token)
   await request('/scan-roots', 403, member.token)
   await request('/scan-preview', 403, member.token, { rootFolderId: id })
+  await request('/storage', 403, member.token)
+  await request('/finder?q=x', 400, member.token)
+  const found = await request('/finder?q=Silver', 200, member.token)
+  assert.ok(found.some(row => row.id === id && row.section === 'movies'))
+  assert.ok((await request('/tonight?genre=Drama', 200, member.token)).some(row => row.id === id))
+  assert.deepEqual(await request('/user/resume', 200, member.token), [])
   const summary = await request('/dashboard', 200, member.token)
   assert.ok(summary.shelves.movies.owned >= 1)
   assert.ok(summary.recent.some(row => row.id === id && row.title === 'Silver River'))
@@ -276,6 +282,9 @@ async function check() {
     ).status,
     403
   )
+  const storage = await request('/storage', 200, token)
+  assert.ok(storage.sections.some(row => row.section === 'movies' && row.bytes > 0))
+  assert.ok(storage.folders.every(folder => !('path' in folder)))
   const overview = await request('/settings/overview', 200, token)
   assert.ok(overview.counts.users >= 2 && overview.counts.folders >= 1)
   assert.ok(Object.values(overview.counts).every(value => ['number', 'boolean'].includes(typeof value)))

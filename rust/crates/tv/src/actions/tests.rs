@@ -66,6 +66,7 @@ async fn manual_episodes_and_scoped_requests() -> Result<(), sqlx::Error> {
         .await?;
     for name in [
         "tv_shows",
+        "app_settings",
         "seasons",
         "episodes",
         "episode_files",
@@ -252,6 +253,63 @@ async fn manual_episodes_and_scoped_requests() -> Result<(), sqlx::Error> {
     );
     let counts:(i32,i32,bool)=sqlx::query_as("SELECT t.episode_count,s.episode_count,s.requested FROM tv_shows t JOIN seasons s ON s.tv_show_id=t.id WHERE t.id=$1 AND s.season_number=1").bind(id).fetch_one(&pool).await?;
     assert_eq!(counts, (5, 3, false));
+    use crate::follow::*;
+    sqlx::query("UPDATE tv_shows SET tmdb_id='32' WHERE id=$1")
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    let future = |enabled| {
+        change(
+            admin(),
+            State(pool.clone()),
+            Path(other),
+            Json(Choice { enabled }),
+        )
+    };
+    assert_eq!(future(true).await.unwrap().0["enabled"], true);
+    let (token, show, tmdb) = claim(&pool).await.unwrap().unwrap();
+    assert_eq!((show, tmdb), (other, "32".into()));
+    assert!(claim(&pool).await.unwrap().is_none());
+    let today: String = sqlx::query_scalar("SELECT current_date::text")
+        .fetch_one(&pool)
+        .await?;
+    let guide = json!({"name":"The Road","season_number":2,"poster_path":"/sky.jpg","episodes":[
+        {"season_number":2,"episode_number":1,"name":"Past","air_date":"2019-01-01"},
+        {"season_number":2,"episode_number":2,"name":"Today","air_date":today,"still_path":"/still.jpg"},
+        {"season_number":2,"episode_number":3,"name":"Tomorrow","air_date":"2999-01-01"}
+    ]});
+    let mut tx = pool.begin().await?;
+    sync(&mut tx, other, 2, &guide).await.unwrap();
+    advance(&mut tx, token, other).await.unwrap();
+    sync(&mut tx, other, 2, &guide).await.unwrap();
+    let flags: Vec<bool> = sqlx::query_scalar(
+        "SELECT requested FROM episodes WHERE tv_show_id=$1 ORDER BY episode_number",
+    )
+    .bind(other)
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(flags, [false, true, false]);
+    sqlx::query("UPDATE episodes SET requested=false WHERE tv_show_id=$1")
+        .bind(other)
+        .execute(&mut *tx)
+        .await?;
+    advance(&mut tx, token, other).await.unwrap();
+    tx.commit().await?;
+    assert_eq!(
+        request_missing(admin(), State(pool.clone()), Path(other))
+            .await
+            .unwrap()
+            .0["count"],
+        2
+    );
+    assert_eq!(future(false).await.unwrap().0["enabled"], false);
+    assert_eq!(
+        status(admin(), State(pool.clone()), Path(other))
+            .await
+            .unwrap()
+            .0["enabled"],
+        false
+    );
     pool.close().await;
     Ok(())
 }

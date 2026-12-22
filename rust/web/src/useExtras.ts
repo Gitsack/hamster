@@ -10,7 +10,9 @@ type Extra = {
   seasons?: number
   episodes?: number
   key: string | null
-  cast: { name: string; character?: string; photo?: string }[]
+  directors?: { id: number; name: string }[]
+  collection?: { id: number; name: string }
+  cast: { id?: number; name: string; character?: string; photo?: string }[]
 }
 
 export function useExtras(request: Api | undefined, kind: string, id: string, enabled = true) {
