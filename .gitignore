@@ -1,54 +1,22 @@
-# Dependencies and AdonisJS build
-node_modules
-build
-tmp
-.adonisjs
-
-# Secrets
+/target/
+node_modules/
+/web/dist/
+npm-debug.log*
 .env
-.env.local
-.env.production.local
-.env.development.local
+.env.*
+!.env.example
 *.pem
 *.key
-
-# Database
-*.sqlite
-*.sqlite3
-
-# Frontend assets compiled code
-public/assets
-.playwright-mcp
-
-# Storybook build output
-storybook-static
-
-# Build tools specific
-npm-debug.log
-yarn-error.log
-
-# Editors specific
-.fleet
-.idea
-.vscode
-
-# Platform specific
+/backups/
+/downloads/
+/media/
+/rust/local/
+.hamster-switch*
+.playwright-mcp/
+.fleet/
+.idea/
+.vscode/
 .DS_Store
 Thumbs.db
-
-# Coverage
-coverage/
-.nyc_output/
-
-# AI
 .claude/worktrees/
-# Personal Claude Code settings (permission mode, local hooks) — not team config
 .claude/settings.local.json
-
-# Lucid regenerates this on every local `migration:run` (skipped in production).
-# Nothing imports it, so committing it would mean a 1700-line generated diff and
-# a merge conflict on every schema change, for a file no code reads.
-database/schema.ts
-
-# Local cutover records and private database dumps
-.hamster-switch*

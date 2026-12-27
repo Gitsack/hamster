@@ -1,32 +1,20 @@
 #!/usr/bin/env bash
-# First argument is the tag created by release-please. Read remote tags from stdin.
+# Print only the aliases that this stable release may advance.
 set -euo pipefail
-normalize() {
-  local tag=${1#hamster-v}
-  if [[ $tag == "$1" ]]; then tag=${1#v}; fi
-  printf '%s' "$tag"
-}
-version=$(normalize "$1")
-stable='^[1-9][0-9]*\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-if [[ ! $version =~ $stable ]]; then
-  echo 'runtime=skip'
-  exit 0
-fi
-if [[ ${version%%.*} == 1 ]]; then
-  echo 'runtime=legacy'
-else
-  echo 'runtime=rust'
-fi
-echo "version=$version"
-# A maintenance release or rerun of an older version must not roll back latest.
-newest=$(
-  {
-    echo "$version"
-    while read -r sha ref; do
-      tag=${ref#refs/tags/}
-      tag=$(normalize "$tag")
-      if [[ $tag =~ $stable ]]; then echo "$tag"; fi
-    done
-  } | sort -V | tail -1
-)
-if [[ $version == "$newest" ]]; then echo 'latest=true'; else echo 'latest=false'; fi
+stable='^([2-9]|[1-9][0-9]+)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+version=${1#hamster-v}
+[[ $version =~ $stable ]] || exit 1
+minor=${version%.*}
+major=${minor%.*}
+versions=("$version")
+while read -r _ ref; do
+  tag=${ref#refs/tags/}
+  tag=${tag#hamster-v}
+  tag=${tag#v}
+  if [[ $tag =~ $stable ]]; then versions+=("$tag"); fi
+done
+printf '%s\n' "$version"
+newest=$(printf '%s\n' "${versions[@]}" | sort -Vr)
+if [[ $(grep -m1 "^$major\.${minor#*.}\." <<<"$newest") == "$version" ]]; then echo "$minor"; fi
+if [[ $(grep -m1 "^$major\." <<<"$newest") == "$version" ]]; then echo "$major"; fi
+if [[ ${newest%%$'\n'*} == "$version" ]]; then echo latest; fi

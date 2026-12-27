@@ -8,32 +8,15 @@ Thank you for your interest in contributing to Hamster!
 2. Clone your fork: `git clone https://github.com/Gitsack/hamster.git`
 3. Create a branch: `git checkout -b feature/your-feature-name`
 4. Make your changes
-5. Run tests and linting: `npm run lint && npm run typecheck`
+5. Run the [development checks](README.md#development-and-checks)
 6. Commit your changes with a descriptive message
 7. Push to your fork and submit a pull request
 
 ## Development Setup
 
-```bash
-# Install dependencies
-npm install
+Follow the [development guide](README.md#local-development-with-existing-services). Use `make dev` with an initialized PostgreSQL database. The Cargo workspace is at the repository root. The React client lives in `web/`.
 
-# Set up environment
-cp .env.example .env
-# Edit .env with your settings
-
-# Run database migrations
-node ace migration:run
-
-# Start development server
-npm run dev
-```
-
-## Code Style
-
-- Run `npm run lint` before committing
-- Run `npm run format` to auto-format code
-- Follow existing code patterns and conventions
+Run `cargo fmt --all` before committing. For schema changes, update the SQL snapshot, Rust upgrades and both fresh and existing database tests.
 
 ## Reporting Issues
 

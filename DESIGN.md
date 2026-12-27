@@ -386,12 +386,3 @@ Centred stack with 48px of vertical air: a Tray Ash circle holding a 24px icon, 
 - **Don't** introduce full-bleed cinematic backdrop heroes with heavy gradient scrims; Hamster manages media, it is not a lean-back streaming surface.
 
 ---
-
-## Known gaps in the incumbent implementation
-
-Recorded here because the sections above are normative and the code does not yet meet them:
-
-1. **The dark theme is unreachable.** `inertia/css/app.css:83` defines the complete `.dark` ramp, but nothing in the codebase ever applies the `dark` class — there is no theme provider, no toggle in `inertia/pages/settings/ui.tsx`, and no `documentElement.classList` call anywhere in `inertia/`. The app renders light-only today. Dark parity above is the spec; shipping the toggle is the outstanding work.
-2. **Status colours bypass the token system.** `inertia/components/library/media-status-badge.tsx` uses `bg-green-600`, `bg-blue-600`, `bg-purple-600` and `bg-yellow-600` directly. The named ramp above replaces them, and `bg-yellow-600` + `text-white` is a live contrast failure.
-3. **`--chart-1` through `--chart-5` are dead.** Defined in both ramps, referenced by no component; there is no charting library in the project. Either a charting surface is coming or these should be removed.
-4. **The Readout role is only partly adopted.** `font-mono` appears 8 times and `tabular-nums` 5 times across the frontend, well short of the numeric surfaces that exist in the queue, history and file lists.

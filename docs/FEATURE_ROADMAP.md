@@ -54,14 +54,6 @@ CREATE TABLE webhook_history (
 - `health.issue` - System health issue detected
 - `health.restored` - Health issue resolved
 
-#### Files to Create
-
-- `app/models/webhook.ts`
-- `app/models/webhook_history.ts`
-- `app/services/webhooks/webhook_service.ts`
-- `app/services/webhooks/webhook_dispatcher.ts`
-- `app/controllers/webhooks_controller.ts`
-- `database/migrations/*_create_webhooks_table.ts`
 
 #### API Endpoints
 
@@ -77,9 +69,9 @@ GET    /api/v1/webhooks/:id/history - Get webhook history
 
 #### Integration Points
 
-- `download_import_service.ts` - Emit on import
-- `download_monitor_task.ts` - Emit on grab/download complete
-- `library_scanner_service.ts` - Emit on delete/rename
+- `crates/imports` - Emit on import
+- `crates/jobs` - Emit on grab/download complete
+- `crates/scanner` - Emit on delete/rename
 
 ---
 
@@ -123,20 +115,6 @@ CREATE TABLE notification_history (
 6. **Gotify** - Server URL + App token
 7. **Apprise** - URL (supports 65+ services)
 
-#### Files to Create
-
-- `app/models/notification_provider.ts`
-- `app/models/notification_history.ts`
-- `app/services/notifications/notification_service.ts`
-- `app/services/notifications/providers/email_provider.ts`
-- `app/services/notifications/providers/discord_provider.ts`
-- `app/services/notifications/providers/telegram_provider.ts`
-- `app/services/notifications/providers/pushover_provider.ts`
-- `app/services/notifications/providers/slack_provider.ts`
-- `app/services/notifications/providers/gotify_provider.ts`
-- `app/services/notifications/providers/apprise_provider.ts`
-- `app/controllers/notifications_controller.ts`
-- `database/migrations/*_create_notification_providers_table.ts`
 
 #### API Endpoints
 
@@ -190,13 +168,6 @@ export interface DownloadClientSettings {
 }
 ```
 
-#### Files to Create
-
-- `app/services/download_clients/qbittorrent_service.ts`
-- `app/services/download_clients/transmission_service.ts`
-- `app/services/download_clients/deluge_service.ts`
-- `app/services/download_clients/rtorrent_service.ts`
-- `app/services/download_clients/nzbget_service.ts`
 
 #### Client Interface
 
@@ -219,10 +190,6 @@ interface DownloadClientInterface {
 
 ### QW1: Plex/Jellyfin Library Refresh
 
-**Files to Modify:**
-
-- Add to `app/services/webhooks/integrations/plex_integration.ts`
-- Add to `app/services/webhooks/integrations/jellyfin_integration.ts`
 
 **Implementation:**
 
@@ -256,7 +223,7 @@ interface HealthCheck {
 }
 ```
 
-**File to Modify:** `start/routes.ts` - enhance `/health` endpoint
+**File to Modify:** `crates/server/src/main.rs` - enhance `/health` endpoint
 
 ---
 
@@ -273,10 +240,6 @@ interface HealthCheck {
 - `unmonitored` - Include unmonitored items (default: false)
 - `tags` - Filter by tags
 
-**Files to Create:**
-
-- `app/controllers/calendar_controller.ts`
-- `app/services/calendar/ical_service.ts`
 
 ---
 
@@ -284,7 +247,7 @@ interface HealthCheck {
 
 **Current:** Schema exists but service incomplete
 
-**File to Create:** `app/services/download_clients/nzbget_service.ts`
+**Implementation** in `crates/jobs`
 
 **NZBGet API Methods:**
 
@@ -345,10 +308,6 @@ CREATE TABLE custom_format_specifications (
 
 **Goal:** Monitor indexer RSS feeds for new releases
 
-**Files to Create:**
-
-- `app/services/tasks/rss_sync_task.ts`
-- `app/services/rss/rss_parser.ts`
 
 **Implementation:**
 
@@ -363,10 +322,6 @@ CREATE TABLE custom_format_specifications (
 
 **Goal:** Database and settings backup/restore
 
-**Files to Create:**
-
-- `app/services/backup/backup_service.ts`
-- `app/controllers/backup_controller.ts`
 
 **Features:**
 
@@ -430,57 +385,6 @@ CREATE TABLE custom_format_specifications (
 11. Statistics Dashboard
 12. Manual Import UI
 13. System Logs UI
-
----
-
-## File Structure After Phase 1
-
-```
-app/
-├── controllers/
-│   ├── webhooks_controller.ts       [NEW]
-│   ├── notifications_controller.ts  [NEW]
-│   ├── calendar_controller.ts       [NEW]
-│   └── system_controller.ts         [NEW]
-├── models/
-│   ├── webhook.ts                   [NEW]
-│   ├── webhook_history.ts           [NEW]
-│   ├── notification_provider.ts     [NEW]
-│   └── notification_history.ts      [NEW]
-├── services/
-│   ├── webhooks/
-│   │   ├── webhook_service.ts       [NEW]
-│   │   ├── webhook_dispatcher.ts    [NEW]
-│   │   └── integrations/
-│   │       ├── plex_integration.ts  [NEW]
-│   │       └── jellyfin_integration.ts [NEW]
-│   ├── notifications/
-│   │   ├── notification_service.ts  [NEW]
-│   │   └── providers/
-│   │       ├── email_provider.ts    [NEW]
-│   │       ├── discord_provider.ts  [NEW]
-│   │       ├── telegram_provider.ts [NEW]
-│   │       ├── pushover_provider.ts [NEW]
-│   │       ├── slack_provider.ts    [NEW]
-│   │       └── gotify_provider.ts   [NEW]
-│   ├── download_clients/
-│   │   ├── download_client_factory.ts [NEW]
-│   │   ├── qbittorrent_service.ts   [NEW]
-│   │   ├── transmission_service.ts  [NEW]
-│   │   ├── deluge_service.ts        [NEW]
-│   │   └── nzbget_service.ts        [NEW]
-│   └── calendar/
-│       └── ical_service.ts          [NEW]
-└── validators/
-    ├── webhook_validator.ts         [NEW]
-    └── notification_validator.ts    [NEW]
-
-database/migrations/
-├── *_create_webhooks_table.ts       [NEW]
-├── *_create_webhook_history_table.ts [NEW]
-├── *_create_notification_providers_table.ts [NEW]
-└── *_add_torrent_download_clients.ts [NEW]
-```
 
 ---
 

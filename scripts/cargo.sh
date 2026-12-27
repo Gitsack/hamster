@@ -1,7 +1,7 @@
 #!/bin/sh
 # Use the release builder as a compiler on Linux hosts without a Rust toolchain.
 set -eu
-cd "$(dirname "$0")/../rust"
+cd "$(dirname "$0")/.."
 if command -v cargo >/dev/null && command -v cc >/dev/null; then
   exec cargo "$@"
 fi
