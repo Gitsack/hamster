@@ -131,14 +131,13 @@ async fn run(State(pool): State<PgPool>, Path(id): Path<String>) -> Result<Json<
 
 static CHECKS: Semaphore = Semaphore::const_new(1);
 async fn report(State(pool): State<PgPool>) -> Result<Json<Value>, Error> {
-    let guard = CHECKS
+    let _guard = CHECKS
         .try_acquire()
         .map_err(|_| error(StatusCode::CONFLICT, "A folder check is already running"))?;
     let started = Instant::now();
     let data = timeout(
         Duration::from_secs(3),
-        sqlx::query_as::<_, (String, String)>("SELECT name,path FROM root_folders ORDER BY name")
-            .fetch_all(&pool),
+        sqlx::query_as::<_, (String, String, bool)>(hamster_storage::FOLDERS).fetch_all(&pool),
     )
     .await;
     let Ok(Ok(roots)) = data else {
@@ -148,24 +147,20 @@ async fn report(State(pool): State<PgPool>) -> Result<Json<Value>, Error> {
         ));
     };
     let latency = started.elapsed().as_millis();
-    // A NAS may block an OS call indefinitely. Retain the permit until the
-    // worker actually stops, even when the HTTP response times out.
-    let task = tokio::task::spawn_blocking(move || {
-        let _guard = guard;
-        roots
-            .into_iter()
-            .map(|(name, path)| {
-                let readable = std::fs::read_dir(&path).is_ok();
-                json!({"name":name,"path":path,"status":if readable{"ok"}else{"error"}})
-            })
-            .collect::<Vec<_>>()
-    });
-    let Ok(Ok(folders)) = timeout(Duration::from_secs(4), task).await else {
-        return Err(error(
-            StatusCode::GATEWAY_TIMEOUT,
-            "Storage check timed out",
-        ));
-    };
+    // Check every folder at once, so one stalled share cannot hide the others.
+    let mut checks = tokio::task::JoinSet::new();
+    for (index, (name, path, has_files)) in roots.into_iter().enumerate() {
+        checks.spawn(async move {
+            let problem = hamster_storage::probe(&path, has_files, Duration::from_secs(5))
+                .await
+                .err();
+            let status = if problem.is_none() { "ok" } else { "error" };
+            (index, json!({"name":name,"path":path,"status":status,"problem":problem.map(|p| p.code())}))
+        });
+    }
+    let mut folders = checks.join_all().await;
+    folders.sort_by_key(|(index, _)| *index);
+    let folders = folders.into_iter().map(|(_, v)| v).collect::<Vec<_>>();
     let status = if folders.iter().all(|v| v["status"] == "ok") {
         "ok"
     } else {
@@ -187,11 +182,12 @@ mod tests {
             .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
             .await
             .unwrap();
-        sqlx::raw_sql("CREATE TEMP TABLE root_folders(name text,path text); INSERT INTO root_folders VALUES('Unreachable','/hamster-missing-system-test-93648')").execute(&pool).await.unwrap();
+        sqlx::raw_sql("CREATE TEMP TABLE root_folders(id uuid,name text,path text); INSERT INTO root_folders(name,path) VALUES('Unreachable','/hamster-missing-system-test-93648')").execute(&pool).await.unwrap();
         assert_eq!(health(State(pool.clone())).await.0, StatusCode::OK);
         let checks = report(State(pool.clone())).await.unwrap().0;
         assert_eq!(checks["level"], "error");
         assert_eq!(checks["rootFolders"][0]["name"], "Unreachable");
+        assert_eq!(checks["rootFolders"][0]["problem"], "unreadable");
         let status = tasks(State(pool.clone())).await.unwrap().0;
         assert_eq!(status["tasks"][0]["id"], "download-monitor");
         assert!(status["legacyTasks"].is_array());

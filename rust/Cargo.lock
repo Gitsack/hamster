@@ -681,6 +681,7 @@ dependencies = [
  "hamster-integrations",
  "hamster-jobs",
  "hamster-playback",
+ "hamster-storage",
  "hamster-titles",
  "rustix",
  "serde",
@@ -789,6 +790,7 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-catalog",
+ "hamster-storage",
  "hamster-transcode",
  "percent-encoding",
  "rustix",
@@ -896,12 +898,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-storage"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hamster-system"
 version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
  "hamster-jobs",
+ "hamster-storage",
  "percent-encoding",
  "rustix",
  "serde",

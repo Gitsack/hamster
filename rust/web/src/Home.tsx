@@ -105,7 +105,7 @@ function Services({ context, summary }: { context: Context; summary?: Dashboard 
       )}
       {problems.map((folder, i) => (
         <a key={i} href="#/tools/system" className="attention">
-          {folder.name} is unreachable
+          {folder.name} is unreachable · imports paused
         </a>
       ))}
       {summary && (

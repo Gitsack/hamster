@@ -27,7 +27,7 @@ type Health = {
   level: string
   checkedAt: string
   checks: { name: string; status: string; latencyMs?: number }[]
-  rootFolders: { name: string; path: string; status: string }[]
+  rootFolders: { name: string; path: string; status: string; problem?: string | null }[]
 }
 type Scheduled = {
   id: string
@@ -85,6 +85,11 @@ function Status({ ok, good, bad }: { ok: boolean; good: string; bad: string }) {
   )
 }
 
+const problems: Record<string, string> = {
+  stalled: 'Not responding',
+  unmounted: 'Not mounted',
+}
+
 function Storage({ report }: { report: Health }) {
   const db = report.checks.find((c) => c.name === 'database')
   const folders = report.rootFolders
@@ -114,7 +119,10 @@ function Storage({ report }: { report: Health }) {
       </div>
       {!folders.length && <p>Add a library folder to check storage access.</p>}
       {!!issues.length && (
-        <p role="alert">Check the server mounts and read permissions for the folders below.</p>
+        <p role="alert">
+          Check that the storage below is on, mounted and readable. Imports into these folders wait
+          until it returns.
+        </p>
       )}
       {[...issues, ...folders.filter((f) => f.status === 'ok')].map((folder) => (
         <div className="sys-row" key={folder.path}>
@@ -122,8 +130,15 @@ function Storage({ report }: { report: Health }) {
           <div>
             <strong>{folder.name}</strong>
             <code>{folder.path}</code>
+            {folder.problem === 'unmounted' && (
+              <p>The folder is empty, but Hamster has files registered in it.</p>
+            )}
           </div>
-          <Status ok={folder.status === 'ok'} good="Readable" bad="Unreadable" />
+          <Status
+            ok={folder.status === 'ok'}
+            good="Readable"
+            bad={problems[folder.problem ?? ''] ?? 'Unreadable'}
+          />
         </div>
       ))}
     </>

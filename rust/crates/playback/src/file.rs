@@ -8,10 +8,13 @@ use rustix::fs::{Mode, OFlags, openat};
 use std::{
     io,
     path::{Component, Path},
+    pin::Pin,
+    task::{Context, Poll, ready},
 };
 use tokio::{
     fs::File,
-    io::{AsyncReadExt, AsyncSeekExt},
+    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, ReadBuf},
+    time::Sleep,
 };
 use tokio_util::io::ReaderStream;
 
@@ -111,10 +114,45 @@ fn confined(root: &Path, relative: &Path) -> io::Result<Media> {
 }
 
 pub async fn open(root: String, relative: String) -> Result<Media, StatusCode> {
-    tokio::task::spawn_blocking(move || confined(Path::new(&root), Path::new(&relative)))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::NOT_FOUND)
+    let path = root.clone();
+    let result = hamster_storage::run(&root, move || {
+        confined(Path::new(&path), Path::new(&relative))
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if let Ok(media) = result {
+        return Ok(media);
+    }
+    // Tell a missing file from a missing share.
+    match hamster_storage::probe(&root, true, hamster_storage::PATIENCE).await {
+        Ok(()) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+/// End a stream when a single read stalls. Time spent waiting for a slow or
+/// paused client does not count.
+struct Patient<R> {
+    inner: R,
+    limit: Option<Pin<Box<Sleep>>>,
+}
+impl<R: AsyncRead + Unpin> AsyncRead for Patient<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = &mut *self;
+        if let Poll::Ready(result) = Pin::new(&mut this.inner).poll_read(cx, buf) {
+            this.limit = None;
+            return Poll::Ready(result);
+        }
+        let limit = this
+            .limit
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(hamster_storage::PATIENCE)));
+        ready!(limit.as_mut().poll(cx));
+        Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
+    }
 }
 
 // Single byte range, end exclusive. Ignore unsupported units and multipart requests.
@@ -209,7 +247,10 @@ impl Media {
                     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             }
             Body::from_stream(ReaderStream::with_capacity(
-                self.file.take(end - start),
+                Patient {
+                    inner: self.file.take(end - start),
+                    limit: None,
+                },
                 64 * 1024,
             ))
         };
@@ -226,6 +267,30 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
     use std::{fs, os::unix::fs::symlink};
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_reads_end_but_paused_clients_do_not() {
+        use tokio::io::AsyncWriteExt;
+        let (mut storage, inner) = tokio::io::duplex(8);
+        let mut reader = Patient { inner, limit: None };
+        let mut buffer = [0; 4];
+        storage.write_all(b"filmreel").await.unwrap();
+        reader.read_exact(&mut buffer).await.unwrap();
+        tokio::time::sleep(hamster_storage::PATIENCE * 10).await;
+        reader.read_exact(&mut buffer).await.unwrap();
+        assert_eq!(&buffer, b"reel");
+        let error = reader.read_exact(&mut buffer).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn missing_share_differs_from_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let get = || open(dir.path().to_str().unwrap().into(), "film.mkv".into());
+        assert_eq!(get().await.err(), Some(StatusCode::SERVICE_UNAVAILABLE));
+        fs::write(dir.path().join("other.mkv"), "x").unwrap();
+        assert_eq!(get().await.err(), Some(StatusCode::NOT_FOUND));
+    }
 
     fn request(value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();

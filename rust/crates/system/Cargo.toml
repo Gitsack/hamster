@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+hamster-storage = { path = "../storage" }
 axum.workspace = true
 hamster-jobs = { path = "../jobs" }
 chrono = { version = "0.4", features = ["serde"] }
