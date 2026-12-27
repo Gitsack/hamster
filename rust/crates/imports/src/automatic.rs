@@ -26,6 +26,9 @@ pub async fn run(pool: PgPool) {
                     match attempt(&pool, &downloads, &media, *id).await {
                         Ok(true) => tracing::info!(%id,"Completed single-file import"),
                         Ok(false) => (),
+                        Err((StatusCode::SERVICE_UNAVAILABLE, Json(problem))) => {
+                            tracing::warn!(%id,reason=%problem["error"],"Import postponed")
+                        }
                         Err(_) => tracing::warn!(%id,"Import requires manual review"),
                     }
                 }
@@ -142,6 +145,7 @@ pub(super) async fn attempt(
     let Some(target) = find(&mut tx, kind, "", Some(row.2), false).await?.pop() else {
         return Ok(false);
     };
+    online(&mut tx, &target.2).await?;
     let from = downloads.to_owned();
     let base = media.to_owned();
     let staged = tokio::task::spawn_blocking(move || {
@@ -284,6 +288,16 @@ async fn single_file_worker() {
     assert!(!tick().await.unwrap());
     fs::remove_dir(&path).unwrap();
     fs::rename(&original, &path).unwrap();
+    // A registered file in an empty folder means the share is not mounted.
+    let other: Uuid = sqlx::query_scalar("INSERT INTO movies(title,root_folder_id,has_file,created_at) VALUES ('Lake',$1,true,now()) RETURNING id").bind(id).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) VALUES ($1,'Lake.mkv',4,now())").bind(other).execute(&pool).await.unwrap();
+    assert_eq!(tick().await.unwrap_err().0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(fs::read_dir(&dst).unwrap().count(), 0);
+    sqlx::query("DELETE FROM movies WHERE id=$1")
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
     let duplicate:Uuid=sqlx::query_scalar("INSERT INTO downloads(movie_id,title,status,created_at) VALUES ($1,'Other','queued',now()) RETURNING id").bind(id).fetch_one(&pool).await.unwrap();
     assert!(!tick().await.unwrap());
     sqlx::query("DELETE FROM downloads WHERE id=$1")

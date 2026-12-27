@@ -69,6 +69,27 @@ The native server starts **read-only**. Use an existing migrated database with a
 
 Standard sessions expire after eight hours or on restart. In Account, an administrator can enable household enrollment for one non-administrator. That member can sign in and enroll a trusted browser for up to 30 days. Changing the policy, signing out or restarting invalidates enrollment. No IP-based automatic sign-in is enabled. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against Adonis.
 
+## Library on a NAS
+
+Hamster stays usable while a network share is away. Each folder is checked separately, and a call that does not return within 15 seconds marks the folder as not responding. Playback then stops with a message and further requests fail at once until the stalled call returns. The limit leaves time for sleeping disks to spin up. Imports into the folder are refused and automatic imports retry, so finished downloads stay in the download folder. **System → Health** and the dashboard show the affected folders.
+
+An empty folder counts as not mounted when Hamster has files registered in it. This keeps imports from filling the local disk behind a missing mount. If you emptied a folder on purpose, remove the old file links in Hamster or put any visible file in the folder. A new library folder without registered files is accepted while empty, so check its mount before the first import.
+
+Hamster cannot cancel a system call that is stuck in the kernel. An NFS mount with the default `hard` option blocks until the NAS returns and can also hold up a shutdown of the host. For a library, consider a soft mount that is attached on first access. Example lines for `/etc/fstab`, one per folder:
+
+```
+nas:/volume1/movies /mnt/nas/movies nfs soft,timeo=100,retrans=3,_netdev,nofail,noauto,x-systemd.automount,x-systemd.mount-timeout=10,x-systemd.idle-timeout=300 0 0
+```
+
+Mount the local parent folder into the container instead of the individual shares, in place of the separate `/media/...` volumes. With `rslave`, shares that are mounted later also appear in the running container:
+
+```yaml
+volumes:
+  - /mnt/nas:/media:rslave
+```
+
+Name the folders `movies`, `tv`, `music` and `books` to keep the existing library paths. With `soft`, a write can fail when the NAS disappears. The importer copies to a hidden `.part` file and only publishes it after a complete copy.
+
 ## Scope and compatibility
 
 The Rust client uses new endpoints where workflows changed. Existing integrations should test their requests against a disposable copy. The original create routes accept supported catalog inputs. Search-on-add flags do not dispatch a release. Existing and new library requests can qualify for background searches when an administrator enables automation. Album creation does not dispatch individual songs. Removing a file keeps it on disk unless an administrator explicitly confirms permanent deletion. See [the API differences](COMPATIBILITY.md) before migrating. A raw API replacement for third-party clients is still in progress. The original route audit runs against a disposable server as a guest. A protected response confirms routing only. It cannot certify matching payloads or behavior.

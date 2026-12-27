@@ -178,8 +178,18 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
         .with_state(pool)
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(serve());
+    // A call stuck on a stalled share would otherwise hold back the exit
+    // forever. Docker kills the process after ten seconds.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(8));
+    result
+}
+
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
     let addr: SocketAddr = env::var("BIND_ADDR")
         .unwrap_or_else(|_| "127.0.0.1:3334".into())

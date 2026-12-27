@@ -60,6 +60,18 @@ fn file_error(e: std::io::Error) -> Error {
         "Check file paths, permissions and available space. Only regular files and real directories are supported.",
     )
 }
+/// Refuse to write while the library storage is away. Downloads stay pending.
+async fn online(conn: &mut PgConnection, root: &str) -> Result<(), Error> {
+    hamster_storage::ready(conn, root)
+        .await
+        .map_err(db)?
+        .map_err(|problem| {
+            fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &format!("{problem} Nothing was changed. Try again when the storage is back."),
+            )
+        })
+}
 fn access(user: &User) -> Result<PathBuf, Error> {
     if !user.is_admin
         || !matches!(
@@ -347,6 +359,7 @@ async fn preview(
     {
         return Err(stale());
     }
+    online(&mut conn, &target.2).await?;
     drop(conn);
     let dest = PathBuf::from(&target.2);
     let (source, name, stamp) = tokio::task::spawn_blocking(move || {
@@ -410,6 +423,7 @@ async fn confirm(
     // Finish the transaction if the browser disconnects during the copy.
     tokio::spawn(async move {
         let _permit = permit;
+        online(&mut *pool.acquire().await.map_err(db)?, &plan.target.2).await?;
         if plan.link_in_place {
             return record(pool, None, plan, media).await;
         }

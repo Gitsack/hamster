@@ -495,6 +495,10 @@ async fn prepare(
     let identities = hamster_titles::identities(&mut conn, input.kind.spec().media, &ids)
         .await
         .map_err(db)?;
+    let roots = rows.iter().map(|r| &r.2).collect::<HashSet<_>>();
+    for root in roots {
+        online(&mut conn, root).await?;
+    }
     drop(conn);
     let slot = SCAN
         .try_acquire()
@@ -604,6 +608,14 @@ async fn commit(pool: &PgPool, mut batch: Batch, input: Confirm) -> Reply {
         let stamp = plan.stamp.clone();
         let base = batch.media.clone();
         let downloads = batch.downloads.clone();
+        // Check again for each file. The share can vanish during a long batch.
+        if let Err((_, Json(problem))) =
+            online(&mut *pool.acquire().await.map_err(db)?, &plan.target.2).await
+        {
+            return Ok(Json(
+                json!({"count":count,"stopped":index,"reason":problem["error"]}),
+            ));
+        }
         let staged = tokio::task::spawn_blocking(move || {
             let pair =
                 files::open_named(&downloads, &base, &plan.source, &dest, Some(&choice.name))

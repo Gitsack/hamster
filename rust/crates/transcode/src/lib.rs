@@ -26,7 +26,11 @@ pub async fn subtitle_input(probe: bool, file: File) -> Result<Command, StatusCo
 }
 
 async fn input(program: &str, file: File) -> Result<Command, StatusCode> {
-    if !file.metadata().await.map_err(|_| INVALID)?.is_file() {
+    // Even fstat can block on a stalled network share.
+    let metadata = timeout(IDLE, file.metadata())
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?;
+    if !metadata.map_err(|_| INVALID)?.is_file() {
         return Err(INVALID);
     }
     let mut cmd = Command::new(program);

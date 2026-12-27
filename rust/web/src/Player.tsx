@@ -652,7 +652,7 @@ function Transport({
           journal.mark(track.src, 0, false, true)
           if (next) select(queue.index + 1)
         }}
-        onError={() => {
+        onError={(event) => {
           if (source.hls) {
             setSource({ transcode: true, start: position })
             return
@@ -665,6 +665,14 @@ function Transport({
               ? 'Transcoding failed. Check FFmpeg and file access.'
               : 'Direct playback failed. Check file access or try transcoding.'
           )
+          // Media elements hide the HTTP status, so ask whether the storage is away.
+          const failed = event.currentTarget
+          void fetch(track.src, { method: 'HEAD', credentials: 'same-origin', redirect: 'error' })
+            .then((response) => {
+              if (response.status === 503 && failed === media.current && failed.error)
+                setError('The library storage is not responding. Try again when it is back.')
+            })
+            .catch(() => {})
         }}
       />
       {error && <p role="alert">{error}</p>}
