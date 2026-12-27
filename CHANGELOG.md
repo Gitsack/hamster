@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.1](https://github.com/Gitsack/hamster/compare/hamster-v2.2.0...hamster-v2.2.1) (2026-12-27)
+
+
+### Server and deployment
+
+* retire Adonis and run Hamster entirely on the Rust server ([a12df57](https://github.com/Gitsack/hamster/commit/a12df5715a2b739c206e4cf7e02b233f5f1c0e87))
+* Recover account passwords through the Rust CLI with `--reset-password`.
+
+### Upgrade notes
+
+Keep your existing PostgreSQL volume and set `DB_PASSWORD` to its current password in `.env` before using the root Compose file. Existing libraries retain their migration history. Run `--init` only for an empty database. New libraries require Hamster 2.2.1 or later.
+
 ## [2.2.0](https://github.com/Gitsack/hamster/compare/hamster-v2.1.0...hamster-v2.2.0) (2026-12-27)
 
 
