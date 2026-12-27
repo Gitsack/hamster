@@ -1,7 +1,7 @@
 # Add a second, read-only process. Leave the original hamster service running.
 services:
   hamster-rust-preview:
-    image: ${HAMSTER_RUST_IMAGE:-ghcr.io/gitsack/hamster:rust-alpha}
+    image: ${HAMSTER_RUST_IMAGE:-ghcr.io/gitsack/hamster:latest}
     ports:
       - "${HAMSTER_PREVIEW_HOST:-127.0.0.1}:${HAMSTER_PREVIEW_PORT:-3334}:3333"
     environment:
@@ -11,7 +11,7 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-hamster}
-      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       DB_DATABASE: ${DB_DATABASE:-hamster}
       HAMSTER_WRITABLE: "false"
       HAMSTER_MIGRATE: "false"

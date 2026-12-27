@@ -1,198 +1,130 @@
 # Hamster
 
-> **Docker upgrade notice** · Stable 2.0.0 switches `ghcr.io/gitsack/hamster:latest` to Rust. To stay on the original app, pin a tested 1.x version such as `ghcr.io/gitsack/hamster:1.46.0` before updating. See the [Compose migration guide](rust/MIGRATION.md), [behavior changes](rust/COMPATIBILITY.md) and [Rust setup](rust/README.md). The Docker quick start below covers the original application.
+Hamster is a self-hosted library for movies, TV, music and books. A Rust server serves the React client and API together. PostgreSQL stores the library.
 
-A self-hosted media management application for organizing and streaming your personal media library.
+## Start a new library with Docker Compose
 
-## Develop Rust Hamster
+Already running Hamster? Keep your existing credentials, volumes and mounts. Back up first and read the [upgrade guide](MIGRATION.md). Only run `--init` on a new, empty database.
 
-With PostgreSQL and your other services already running in Docker, run this from the checkout root on Linux.
-
-```sh
-make dev
-```
-
-Open [localhost:3333](http://localhost:3333) or your configured port. The command installs the web dependencies, builds the server and starts Vite with hot reload. It leaves the Docker services alone. Use Node 24, npm and Make. If Cargo and a C compiler are unavailable, Docker runs the Rust build.
-
-The server uses your root `.env` and **enables writes** by default. Set `HAMSTER_WRITABLE=false` for a read-only preview. See [local development](rust/README.md#local-development-with-existing-services) for directories, ports and overrides.
-
-## Features
-
-- Manage music, movies, TV shows, and books
-- Anime, audiobooks, comics, manga, magazines and music videos (Rust 2.x)
-- Modern web interface built with React
-- PostgreSQL database for reliable data storage
-- Docker support for easy deployment
-
-## Quick Start
-
-### Using Docker Compose
-
-1. Clone the repository:
-
-   ```bash
-   git clone https://github.com/Gitsack/hamster.git
-   cd hamster
-   ```
-
-2. Create a `.env` file:
-
-   ```bash
-   # Required - generate with: openssl rand -hex 32
-   APP_KEY=your-32-character-secret-key
-
-   # User/Group IDs - run `id` to find yours (avoids permission issues)
-   PUID=1000
-   PGID=1000
-
-   # Database (optional, defaults shown)
-   DB_USER=hamster
-   DB_PASSWORD=changeme
-   DB_DATABASE=hamster
-
-   # Media paths (optional, defaults to ./media/*)
-   MUSIC_PATH=/path/to/your/music
-   MOVIES_PATH=/path/to/your/movies
-   TV_PATH=/path/to/your/tv
-   BOOKS_PATH=/path/to/your/books
-   DOWNLOADS_PATH=/path/to/your/downloads
-   BACKUPS_PATH=/path/to/your/backups
-
-   # Timezone (optional)
-   TZ=UTC
-   ```
-
-3. Start the application:
-
-   ```bash
-   docker compose up -d
-   ```
-
-4. Access Hamster at `http://localhost:3333`
-
-### Using Pre-built Image
+For a new installation, run these commands from the repository root in Bash. Adapt the media paths in `.env` and use a non-root account that can access those folders.
 
 ```bash
-docker pull ghcr.io/gitsack/hamster:latest
+umask 077
+( set -C; printf 'DB_PASSWORD=%s\nPUID=%s\nPGID=%s\n' "$(openssl rand -hex 32)" "$(id -u)" "$(id -g)" > .env ) || exit 1
+mkdir -p media/{movies,tv,music,books} downloads backups
+docker compose pull hamster
+docker compose up -d --wait postgres
+read -rsp 'Administrator password (12+ characters) ' password
+printf '\n'
+printf '%s\n' "$password" | docker compose run --rm -T hamster --init admin@example.org
+unset password
+docker compose up -d --wait hamster
 ```
 
-### Volume Mounts
+Replace the example email with yours. The default image is `ghcr.io/gitsack/hamster:latest`. For a local build set `HAMSTER_RUST_IMAGE=hamster:local` in `.env` and use `docker compose build hamster` in place of the pull command. The default port is 3333. Use `PORT=127.0.0.1:3333` in the Compose environment for local access only.
 
-The container expects media to be mounted at these paths:
+For account recovery, run `bash scripts/reset-password.sh EMAIL` with the writable container running, then restart Hamster to expire existing sessions.
 
-| Container Path  | Description            | Environment Variable |
-| --------------- | ---------------------- | -------------------- |
-| `/media/music`  | Music library          | `MUSIC_PATH`         |
-| `/media/movies` | Movies library         | `MOVIES_PATH`        |
-| `/media/tv`     | TV Shows library       | `TV_PATH`            |
-| `/media/books`  | Books library          | `BOOKS_PATH`         |
-| `/downloads`    | Download client output | `DOWNLOADS_PATH`     |
-| `/backups`      | Database backups       | `BACKUPS_PATH`       |
+1. Open [Hamster](http://127.0.0.1:3333) and sign in. Use **Settings → Media** to add a movie folder at `/media/movies`.
+2. Use **Search** to add a title manually. Leave Search empty to browse movie and TV suggestions, or use Music → Tracks for online song lookup. Library → Music → Tracks searches local files. Movie and TV lookups use `TMDB_API_KEY` or the key stored in Settings → Media → Libraries.
+3. Place a finished file in `downloads/`. In **Imports**, select the title and preview the copy. Confirm the destination, then open the movie to play it. For existing library files choose **Link in place**.
+4. Use **Dashboard** to resume playback or filter on-disk movies by mood and length. **Customize** arranges the rows on this device. Use **Watchlist** for private saves and shared requests, and **Activity** to follow transfers or review a folder import. Press ⌘K or Ctrl+K to jump to a title, download or setting. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
 
-Backups (Settings → System) are written to `BACKUP_PATH` inside the container, which the bundled compose file sets to `/backups`. Without it they go to `/app/tmp/backups` on the `app_data` volume.
+## Local development with existing services
 
-After starting, configure your root folders in the Hamster UI using the container paths (e.g., `/media/music`).
+Run `make dev` from the repository root with Node 24, npm and Make on Linux. Use a recent stable Rust compiler and a C linker, or Docker for the compiler. Docker builds cache dependencies under `target`. The resulting executable runs on the host. Media conversion needs FFmpeg and ffprobe on the host.
 
-### Docker Commands
+- Keep your database and download services running separately. The command expects an initialized Hamster schema. It does not initialize PostgreSQL or start Compose. Point `DB_HOST` and `DB_PORT` at the published PostgreSQL port and use the existing `DB_USER`, `DB_PASSWORD` and `DB_DATABASE`. A configured `DATABASE_URL` takes precedence.
+- Settings load from the root `.env`, then the ignored `.env.local`, then exported variables. Vite listens on `HOST` and `PORT` (defaults `127.0.0.1:3333`) and proxies the API to loopback on `HAMSTER_API_PORT` (normally 3334). Set `HOST=127.0.0.1` for local access only.
+- Development enables writes by default. Use `HAMSTER_WRITABLE=false make dev` to preview. Migrations, background jobs, automatic imports and notifications stay off unless explicitly enabled. Avoid concurrent workers on the same queue.
+- Use `SERVICE_HOST_MAP=gluetun:localhost,jellyfin:localhost` to reach published ports without editing saved service URLs. For imports, `SERVICE_PATH_MAP=/downloads:/mnt/nas/download` translates the client path when opening files. Set `HAMSTER_DOWNLOAD_ROOT` to the client prefix (default `/downloads`) and `HAMSTER_MEDIA_ROOT` to the parent of the configured library folders (default `/media`). Use separate download and destination directories.
+- Vite refreshes frontend edits. Stop both processes with Ctrl+C and run `make dev` again after changing Rust or environment settings. Server restarts expire sessions.
+
+## Native setup and migration checks
+
+Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg 7+ with ffprobe. Covers from comic, EPUB and PDF files also need `bsdtar` (libarchive-tools) and `pdftoppm` (poppler-utils). Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
 
 ```bash
-# Start services
-docker compose up -d
-
-# View logs
-docker compose logs -f hamster
-
-# Stop services
-docker compose down
-
-# Rebuild after code changes
-docker compose up -d --build
-
-# Run database migrations manually
-docker compose exec hamster node ace migration:run
-
-# Access container shell
-docker compose exec hamster sh
+npm --prefix web ci
+npm --prefix web run build
+cargo build --locked -p hamster-server
+export DATABASE_URL='postgres://user:password@127.0.0.1:5432/hamster'
+./target/debug/hamster-server
 ```
 
-## Original Node application development
+The native server starts **read-only**. Use an existing migrated database with a SELECT-only role and mount media read-only at the same absolute paths. For a new empty database, pipe a password to `./target/debug/hamster-server --init admin@example.org` before starting. Export the write and directory settings below to manage it. Startup checks the schema. Set both `HAMSTER_MIGRATE=true` and `HAMSTER_WRITABLE=true` to apply supported upgrades. Test restores on a separate host before switching over. Keep the original media and database available for rollback. Never point two workers at one queue.
 
-### Prerequisites
+| Setting | Default | Effect |
+| --- | --- | --- |
+| BIND_ADDR, WEB_DIR | 127.0.0.1:3334, web/dist | HTTP address and compiled assets |
+| HAMSTER_WRITABLE | false | Enable changes and manual jobs. Read-only mode also sets PostgreSQL sessions to read-only. |
+| HAMSTER_MEDIA_ROOT | unset | Absolute parent of trusted library directories |
+| HAMSTER_DOWNLOAD_ROOT | unset | Separate absolute path for finished downloads. Read-only access is sufficient. |
+| HAMSTER_JOBS | false | Poll enabled clients when writable. Also run explicitly enabled search rules and TV follows |
+| HAMSTER_AUTO_IMPORT | false | With jobs and writes enabled, import eligible existing and future single-file transfers |
+| HAMSTER_NOTIFICATIONS | false | Set to true to send configured grab, download and import events. Explicit tests can contact configured services in write mode. |
+| HAMSTER_RESTORE_URL | unset | Optional separate, empty PostgreSQL database for a restore drill. The database name must start with hamster_recovery_. |
+| BACKUP_PATH | unset | Private directory for pg_dump archives outside web and media roots |
+| TMDB_API_KEY | saved key | Override the TMDB key stored in Settings → Media → Libraries |
+| COMICVINE_API_KEY | saved key | Override the ComicVine key stored in Settings → Media → Libraries. Needed only to search comics online |
+| SECURE_COOKIES | false | Set to true behind HTTPS |
 
-- Node.js 22+
-- PostgreSQL 16+
+Standard sessions expire after eight hours or on restart. In Account, an administrator can enable household enrollment for one non-administrator. That member can sign in and enroll a trusted browser for up to 30 days. Changing the policy, signing out or restarting invalidates enrollment. No IP-based automatic sign-in is enabled. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against 1.x servers.
 
-### Setup
+## Library on a NAS
+
+Hamster stays usable while a network share is away. Each folder is checked separately, and a call that does not return within 15 seconds marks the folder as not responding. Playback then stops with a message and further requests fail at once until the stalled call returns. The limit leaves time for sleeping disks to spin up. Imports into the folder are refused and automatic imports retry, so finished downloads stay in the download folder. **System → Health** and the dashboard show the affected folders.
+
+An empty folder counts as not mounted when Hamster has files registered in it. This keeps imports from filling the local disk behind a missing mount. If you emptied a folder on purpose, remove the old file links in Hamster or put any visible file in the folder. A new library folder without registered files is accepted while empty, so check its mount before the first import.
+
+Hamster cannot cancel a system call that is stuck in the kernel. An NFS mount with the default `hard` option blocks until the NAS returns and can also hold up a shutdown of the host. For a library, consider a soft mount that is attached on first access. Example lines for `/etc/fstab`, one per folder:
+
+```
+nas:/volume1/movies /mnt/nas/movies nfs soft,timeo=100,retrans=3,_netdev,nofail,noauto,x-systemd.automount,x-systemd.mount-timeout=10,x-systemd.idle-timeout=300 0 0
+```
+
+Mount the local parent folder into the container instead of the individual shares, in place of the separate `/media/...` volumes. With `rslave`, shares that are mounted later also appear in the running container:
+
+```yaml
+volumes:
+  - /mnt/nas:/media:rslave
+```
+
+Name the folders `movies`, `tv`, `music` and `books` to keep the existing library paths. With `soft`, a write can fail when the NAS disappears. The importer copies to a hidden `.part` file and only publishes it after a complete copy.
+
+## Scope and compatibility
+
+The Rust client uses new endpoints where workflows changed. Existing integrations should test their requests against a disposable copy. The original create routes accept supported catalog inputs. Search-on-add flags do not dispatch a release. Existing and new library requests can qualify for background searches when an administrator enables automation. Album creation does not dispatch individual songs. Removing a file keeps it on disk unless an administrator explicitly confirms permanent deletion. See [the API differences](COMPATIBILITY.md) before migrating. A raw API replacement for third-party clients is still in progress. The original route audit runs against a disposable server as a guest. A protected response confirms routing only. It cannot certify matching payloads or behavior.
+
+- [Anime, audiobooks, comics, manga, magazines and music videos](crates/editions/README.md) share the TV, book and movie libraries.
+- Direct playback supports byte ranges. FFmpeg provides CPU transcoding, HLS on supported browsers and an MP4 fallback. The music queue stays on this device. A writable server also remembers up to 50 playback positions per account, displaying the last 30 days. Use the × on a Continue playing card to remove that position. Embedded text subtitles are converted on demand to WebVTT. Track settings filter the player menu. Original tracks are left intact. GPU encoding, bitmap captions and automatic subtitle sidecar management remain outside this build.
+- [Release selection](crates/search/README.md) scores against profiles and custom formats. Manual selection requires confirmation. Settings → Automation can check approved requests in the background and optionally look for better copies of monitored videos. Each library starts in Manual. RSS search is still pending. The Rust task controls manage the download monitor. Other scheduled tasks are visible for reference.
+- The monitor covers SABnzbd, NZBGet, Transmission, Deluge and qBittorrent. NZBGet cancellation is disabled. See [import safeguards](crates/imports/README.md) for directory, album and ambiguous downloads. **File links** disconnects records without erasing media. Recoverable download cleanup requires a writable download mount. The Compose default mounts downloads read-only.
+- **Files** in an item sheet groups file paths, downloads and alternate video copies. The three-dot menu includes metadata refresh, tags and rename actions. Naming changes stay inside the current directory and leave sidecars untouched. Movie and TV copies use explicit jobs. Profile batches process at most ten originals. Promotion swaps database references. Verify available space and keep backups.
+- Lists support manual IMDb export or CSV and a Simkl snapshot for movie and TV imports. Simkl account links use device authorization. Optional JustWatch links use an unofficial API and may fall back to TMDB. External providers depend on their credentials, service behavior and availability. HTTP notifications cover grabs, completed transfers and imports. SMTP delivery and the complete legacy provider set are outstanding.
+- See [backup and recovery](crates/system/README.md). Restore copy targets a separate empty database. It leaves the running library in place.
+
+## Development and checks
+
+Run `npm --prefix web run dev` with the server running for Vite hot reload. Client changes don't invoke Cargo. The workspace separates domains into small crates. Debug builds use line tables and incremental compilation, with optimized scrypt and Salsa20. Run `bash scripts/bench.sh stable` with a warm registry to measure isolated clean builds and real incremental edits. Optional nightly and Cranelift comparisons use `bash scripts/bench.sh stable nightly cranelift` after installing the corresponding toolchains and backend.
 
 ```bash
-# Install dependencies
-npm install
-
-# Run database migrations
-node ace migration:run
-
-# Start development server
-npm run dev
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+npm --prefix web test
+npm --prefix web run build
 ```
 
-### Available Scripts
-
-| Command             | Description                       |
-| ------------------- | --------------------------------- |
-| `npm run dev`       | Start development server with HMR |
-| `npm run build`     | Build for production              |
-| `npm start`         | Start production server           |
-| `npm run lint`      | Run ESLint                        |
-| `npm run format`    | Format code with Prettier         |
-| `npm run typecheck` | Run TypeScript type checking      |
-
-## Configuration
-
-### Environment Variables
-
-| Variable         | Description                                  | Default       |
-| ---------------- | -------------------------------------------- | ------------- |
-| `APP_KEY`        | Application secret key (required)            | -             |
-| `PUID`           | User ID for file permissions (Docker)        | `1000`        |
-| `PGID`           | Group ID for file permissions (Docker)       | `1000`        |
-| `PORT`           | Application port                             | `3333`        |
-| `HOST`           | Application host                             | `0.0.0.0`     |
-| `NODE_ENV`       | Environment mode                             | `development` |
-| `DB_HOST`        | Database host                                | `localhost`   |
-| `DB_PORT`        | Database port                                | `5432`        |
-| `DB_USER`        | Database user                                | `hamster`     |
-| `DB_PASSWORD`    | Database password                            | `changeme`    |
-| `DB_DATABASE`    | Database name                                | `hamster`     |
-| `LOG_LEVEL`      | Logging level                                | `info`        |
-| `TZ`             | Timezone                                     | `UTC`         |
-| `SECURE_COOKIES` | Enable secure cookies (set `true` for HTTPS) | `false`       |
-
-## Troubleshooting
-
-**Container won't start:**
-
-- Check logs: `docker compose logs hamster`
-- Ensure `APP_KEY` is set in `.env`
-- Verify PostgreSQL is healthy: `docker compose ps`
-
-**Media not accessible:**
-
-- Verify volume paths exist on host
-- Ensure `PUID` and `PGID` in `.env` match your host user (run `id` to check)
-- Ensure paths are correctly set in `.env`
-
-**Permission issues:**
+For the full suite, use a **disposable empty** database named `hamster_smoke` on loopback. The role needs CREATEDB. Set `DATABASE_URL` to that database. Install the media tools listed above and matching PostgreSQL clients for the backup and isolated restore checks.
 
 ```bash
-# Check your user/group IDs
-id
-# Output: uid=1000(user) gid=1000(user) ...
-
-# Set matching values in .env
-PUID=1000
-PGID=1000
+npm --prefix tests ci
+cargo build --locked -p hamster-server
+openssl rand -hex 32 | target/debug/hamster-server --init ci@example.org
+TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked --workspace -- --include-ignored
+node tests/smoke.mjs
+node tests/fresh.mjs
 ```
 
-## License
-
-This project is licensed under the GNU General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
+[CI](.github/workflows/ci.yml) also runs the browser tests. Install Python Playwright and Chromium, then run `HAMSTER_BROWSER_TEST=1 node tests/smoke.mjs`. Set `CHROMIUM_PATH` for a system browser. The fresh installation test checks the 314 API routes in `tests/api-v1.txt`, password recovery, upgrades and backup restoration.

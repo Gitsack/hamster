@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${DB_USER:-hamster}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       POSTGRES_DB: ${DB_DATABASE:-hamster}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -23,7 +23,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: hamster:latest
+    image: ${HAMSTER_RUST_IMAGE:-ghcr.io/gitsack/hamster:latest}
     container_name: hamster
     restart: unless-stopped
     depends_on:
@@ -37,33 +37,27 @@ services:
       PGID: ${PGID:-1000}
 
       # Application
-      NODE_ENV: production
-      # fs.copyFile holds one libuv thread per import; keep headroom for HTTP and DNS
-      UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-32}
       HOST: 0.0.0.0
       PORT: 3333
       TZ: ${TZ:-UTC}
-      LOG_LEVEL: ${LOG_LEVEL:-info}
-
-      # Security - MUST be set in .env file
-      APP_KEY: ${APP_KEY}
-
-      # Session
-      SESSION_DRIVER: cookie
+      HAMSTER_WRITABLE: "${HAMSTER_WRITABLE:-true}"
+      HAMSTER_MIGRATE: "${HAMSTER_MIGRATE:-true}"
+      HAMSTER_JOBS: "${HAMSTER_JOBS:-true}"
+      HAMSTER_AUTO_IMPORT: "${HAMSTER_AUTO_IMPORT:-false}"
+      HAMSTER_NOTIFICATIONS: "${HAMSTER_NOTIFICATIONS:-false}"
+      SECURE_COOKIES: "${SECURE_COOKIES:-false}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      COMICVINE_API_KEY: "${COMICVINE_API_KEY:-}"
 
       # Database connection to postgres service
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USER: ${DB_USER:-hamster}
-      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       DB_DATABASE: ${DB_DATABASE:-hamster}
 
       # Database backups (Settings > System), written to the volume below
       BACKUP_PATH: /backups
-    # Intel GPU for encoding movie versions (Settings > Media > Versions).
-    # Several times faster than the CPU; leave commented out without one.
-    # devices:
-    #   - /dev/dri:/dev/dri
     volumes:
       # Media library volumes - map your local paths
       - ${MUSIC_PATH:-./media/music}:/media/music
@@ -73,9 +67,6 @@ services:
 
       # Downloads folder for import
       - ${DOWNLOADS_PATH:-./downloads}:/downloads
-
-      # Persistent app data (logs, cache, etc.)
-      - app_data:/app/tmp
 
       # Database backups - keep them outside the container
       - ${BACKUPS_PATH:-./backups}:/backups
@@ -92,8 +83,6 @@ services:
 volumes:
   postgres_data:
     name: hamster-postgres-data
-  app_data:
-    name: hamster-app-data
 
 networks:
   hamster-network:

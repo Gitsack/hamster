@@ -1,64 +1,10 @@
-# Dependencies
-node_modules
-npm-debug.log*
-
-# Build output
-build
-dist
-
-# Environment files (sensitive data)
-.env
-.env.local
-.env.*.local
-
-# Git
-.git
-.gitignore
-
-# IDE
-.idea
-.vscode
-*.swp
-*.swo
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# Test files (keep tests/bootstrap.ts for TypeScript compilation)
-tests/**/*.test.ts
-tests/**/*.spec.ts
-*.test.ts
-*.spec.ts
-coverage
-
-# Documentation
-*.md
-!README.md
-docs
-
-# Docker files (not needed in context)
-Dockerfile*
-docker-compose*
-.dockerignore
-
-# Temporary files
-tmp
-temp
-*.tmp
-*.log
-
-# Media and downloads (these are mounted as volumes)
-media
-downloads
-
-# Development files
-.editorconfig
-.eslintrc*
-.prettierrc*
-
-# Separate Rust preview image
-rust/
-
-# Local cutover records and private database dumps
-.hamster-switch*
+*
+!crates/
+!Cargo.toml
+!Cargo.lock
+!web/
+web/node_modules/
+web/dist/
+web/.env*
+!docker-entrypoint.sh
+!install-postgres-client.sh

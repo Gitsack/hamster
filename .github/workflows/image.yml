@@ -1,0 +1,53 @@
+name: Docker
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        default: ''
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      HAMSTER_RUST_IMAGE: ghcr.io/gitsack/hamster:ci-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.HAMSTER_RUST_IMAGE }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Gitsack/hamster
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=hamster
+          cache-to: type=gha,scope=hamster,mode=max
+      - name: Test installation, login, backups and rollback
+        run: bash tests/compose.sh
+      - name: Publish the tested image
+        if: inputs.tag != '' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Gitsack/hamster'
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git ls-remote --tags --refs origin > "$RUNNER_TEMP/tags"
+          revision=$(awk -v ref="refs/tags/$RELEASE_TAG" '$2 == ref {print $1}' "$RUNNER_TEMP/tags")
+          [[ $revision == "$GITHUB_SHA" ]]
+          mapfile -t tags < <(bash .github/scripts/release-target.sh "$RELEASE_TAG" < "$RUNNER_TEMP/tags")
+          (( ${#tags[@]} > 0 ))
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          expected=""
+          for tag in "${tags[@]}"; do
+            ref="ghcr.io/gitsack/hamster:$tag"
+            docker tag "$HAMSTER_RUST_IMAGE" "$ref"
+            docker push "$ref"
+            digest=$(docker buildx imagetools inspect "$ref" | awk '/^Digest:/ {print $2}')
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+            if [[ -z $expected ]]; then expected=$digest; fi
+            [[ $digest == "$expected" ]]
+          done

@@ -56,7 +56,7 @@ Explicitly **not** the position: replacing Plex/Jellyfin/Emby as the playback la
 
 **Technical constraints**
 
-- Rust (axum, sqlx) serving a React 19 + Vite client from `rust/`, with PostgreSQL. The AdonisJS app in the repository root is legacy (1.x).
+- Rust (axum, sqlx) with PostgreSQL serves the React 19 and Vite client in `web/`.
 - API surface under `/api/v1`; the client is a single-page app with hash routes.
 - Every change must work under both `make dev` on the host and inside the Docker Compose stack.
 - GPL-3.0.
@@ -69,21 +69,20 @@ Explicitly **not** the position: replacing Plex/Jellyfin/Emby as the playback la
 
 **Explicitly not pinned**
 
-The current visual implementation (Tailwind v4 + shadcn/ui defaults, oklch token set, violet primary, Hugeicons) exists and is the incumbent, but the user did **not** declare it a durable constraint. It is evidence, not a commitment. Whether future work preserves, extends, or replaces that visual world is an open decision to be made in a visual-world step — not assumed here in either direction.
+The app uses plain CSS and Lucide icons. Preserve the existing visual language when extending a screen.
 
 ## Brand Commitments
 
 - Name: **Hamster**. Repository and image namespace: `Gitsack/hamster`, `ghcr.io/gitsack/hamster`.
-- A hamster mark exists in code (`inertia/components/icons/hamster-icon.tsx`) and is used in the sidebar header.
+- A hamster mark exists in code (`web/src/HamsterIcon.tsx`) and is used in the sidebar header.
 - No voice, tone, or personality guidelines have been confirmed. Do not invent brand language.
 
 ## Evidence on Hand
 
 - `README.md` — install, Docker, volume mounts, environment variables.
 - `docs/FEATURE_ROADMAP.md` — the \*arr-parity plan, with schema and event-type definitions.
-- `CHANGELOG.md` and release-please versioning; currently at 1.27.0.
-- Storybook is configured (`npm run storybook`), with stories for some components.
-- Frontend tests (Vitest) and backend tests (Japa) exist for parts of the app.
+- `CHANGELOG.md` and release-please versioning.
+- Cargo, Node and Playwright tests cover the server, web client and browser flows.
 
 **Absences future work must not fabricate:** there are no testimonials, no user counts, no case studies, no benchmarks, no pricing, no hosted/SaaS offering, and no confirmed adoption numbers. Hamster is a GPL-3.0 self-hosted project; do not write marketing claims it cannot support.
 

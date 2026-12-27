@@ -14,7 +14,7 @@ services:
       timeout: 3s
       retries: 20
   app:
-    build: .
+    build: ..
     user: "${APP_UID:-65532}:${APP_GID:-65532}"
     depends_on:
       db:
