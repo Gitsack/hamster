@@ -5,7 +5,7 @@
   FROM eligible e WHERE
     CASE e.section
       WHEN 'movies' THEN EXISTS (SELECT FROM movies m WHERE m.id=e.item_id AND NOT coalesce(m.needs_review,false)
-        AND m.year IS NOT NULL AND m.year<=extract(year FROM current_date) AND (m.release_date IS NULL OR m.release_date<=current_date))
+        AND (m.kind='music_video' OR m.year IS NOT NULL) AND coalesce(m.year<=extract(year FROM current_date),true) AND (m.release_date IS NULL OR m.release_date<=current_date))
       WHEN 'tvshows' THEN EXISTS (SELECT FROM episodes x JOIN tv_shows s ON s.id=x.tv_show_id
         WHERE x.id=e.item_id AND x.air_date<=current_date AND NOT coalesce(s.needs_review,false))
       WHEN 'books' THEN EXISTS (SELECT FROM books b WHERE b.id=e.item_id AND (b.release_date IS NULL OR b.release_date<=current_date))
@@ -17,7 +17,7 @@
   FROM movies m JOIN movie_files f ON f.movie_id=m.id
     JOIN quality_profiles p ON p.id=m.quality_profile_id
   WHERE 'movies'=ANY($2) AND m.monitored AND m.has_file AND p.upgrade_allowed
-    AND NOT coalesce(m.needs_review,false) AND m.year IS NOT NULL
+    AND NOT coalesce(m.needs_review,false) AND (m.kind='music_video' OR m.year IS NOT NULL)
     AND NOT EXISTS (SELECT FROM movie_files x WHERE x.movie_id=m.id AND x.id<>f.id)
     AND NOT EXISTS (SELECT FROM active d WHERE d.movie_id=m.id)
     AND NOT EXISTS (SELECT FROM downloads d WHERE d.movie_id=m.id AND d.status='completed' AND d.created_at>f.created_at)

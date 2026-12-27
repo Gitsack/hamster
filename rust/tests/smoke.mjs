@@ -247,15 +247,19 @@ async function check() {
   await request('/storage', 403, member.token)
   await request('/finder?q=x', 400, member.token)
   const found = await request('/finder?q=Silver', 200, member.token)
-  assert.ok(found.some(row => row.id === id && row.section === 'movies'))
-  assert.ok((await request('/tonight?genre=Drama', 200, member.token)).some(row => row.id === id))
+  assert.ok(found.some((row) => row.id === id && row.section === 'movies'))
+  assert.ok((await request('/tonight?genre=Drama', 200, member.token)).some((row) => row.id === id))
   assert.deepEqual(await request('/user/resume', 200, member.token), [])
   const summary = await request('/dashboard', 200, member.token)
   assert.ok(summary.shelves.movies.owned >= 1)
-  assert.ok(summary.recent.some(row => row.id === id && row.title === 'Silver River'))
+  assert.ok(summary.recent.some((row) => row.id === id && row.title === 'Silver River'))
   assert.ok(summary.recent.length <= 12)
-  const missing = await request('/missing?sections=movies,tvshows,albums,books&q=&offset=0&sort=Media%20Type', 200, member.token)
-  assert.ok(!missing.items.some(row => row.id === id))
+  const missing = await request(
+    '/missing?sections=movies,tvshows,albums,books&q=&offset=0&sort=Media%20Type',
+    200,
+    member.token
+  )
+  assert.ok(!missing.items.some((row) => row.id === id))
   const list = await request('/movies', 200, member.token)
   const movie = list.find((item) => item.id === id)
   assert.equal(movie.title, 'Silver River')
@@ -283,12 +287,21 @@ async function check() {
     403
   )
   const storage = await request('/storage', 200, token)
-  assert.ok(storage.sections.some(row => row.section === 'movies' && row.bytes > 0))
-  assert.ok(storage.folders.every(folder => !('path' in folder)))
+  assert.ok(storage.sections.some((row) => row.section === 'movies' && row.bytes > 0))
+  assert.ok(storage.folders.every((folder) => !('path' in folder)))
   const overview = await request('/settings/overview', 200, token)
   assert.ok(overview.counts.users >= 2 && overview.counts.folders >= 1)
-  assert.ok(Object.values(overview.counts).every(value => ['number', 'boolean'].includes(typeof value)))
-  assert.deepEqual(Object.keys(overview).sort(), ['counts', 'enabledMediaTypes', 'hasTmdbApiKey', 'tmdbManaged'])
+  assert.ok(
+    Object.values(overview.counts).every((value) => ['number', 'boolean'].includes(typeof value))
+  )
+  assert.deepEqual(Object.keys(overview).sort(), [
+    'comicVineManaged',
+    'counts',
+    'enabledMediaTypes',
+    'hasComicVineApiKey',
+    'hasTmdbApiKey',
+    'tmdbManaged',
+  ])
   await request('/settings/naming-patterns', 200, token)
   await request('/settings/playback', 200, token)
   await request('/imports/roots', 200, token)

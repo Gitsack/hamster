@@ -177,9 +177,10 @@ impl Kind {
             },
             Self::Books => Spec {
                 table: "book_files",
-                join: "JOIN books b ON b.id=f.book_id JOIN authors p ON p.id=b.author_id",
+                // Parts of an audiobook would all get the same name.
+                join: "JOIN books b ON b.id=f.book_id AND f.part_number IS NULL JOIN authors p ON p.id=b.author_id",
                 values: "'book_title',b.title,'year',left(b.release_date::text,4)",
-                extensions: "epub pdf mobi cbz cbr",
+                extensions: "epub pdf mobi azw3 cbz cbr cb7 m4b m4a mp3 flac aac ogg opus",
             },
         }
     }

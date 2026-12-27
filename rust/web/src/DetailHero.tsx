@@ -10,6 +10,7 @@ import { useExtras } from './useExtras'
 
 type HeroProps = {
   section: Section
+  art?: Section
   title: string
   image?: string | null
   year?: number | null
@@ -34,6 +35,7 @@ function count(n: number | undefined, unit: string) {
 
 export function DetailHero({
   section,
+  art = section,
   title,
   image,
   subtitle,
@@ -73,7 +75,7 @@ export function DetailHero({
   return (
     <>
       <div className="feature">
-        <CatalogCover section={section} src={image} />
+        <CatalogCover section={art} src={image} />
         <div className="feature-copy">
           <h3>{title}</h3>
           {typeof subtitle === 'string' ? <p>{subtitle}</p> : subtitle}

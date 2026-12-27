@@ -1,5 +1,5 @@
 SELECT json_build_object(
-    'id', t.id, 'tmdbId', t.tmdb_id, 'title', t.title, 'originalTitle', t.original_title,
+    'id', t.id, 'seriesType', coalesce(t.series_type, 'standard'), 'alternateTitles', t.alternate_titles, 'tmdbId', t.tmdb_id, 'title', t.title, 'originalTitle', t.original_title,
     'year', t.year, 'overview', t.overview, 'firstAired', t.first_aired, 'status', t.status,
     'network', t.network, 'posterUrl', t.poster_url, 'backdropUrl', t.backdrop_url,
     'rating', t.rating, 'genres', t.genres, 'requested', t.requested, 'monitored', t.monitored,

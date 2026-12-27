@@ -131,7 +131,7 @@ async fn start(
         for (root_id, _, media) in rows {
             let mut ok = true;
             let mut totals = json!({});
-            for kind in [Kind::Movie, Kind::Episode, Kind::Book, Kind::Track] {
+            for kind in Kind::ALL {
                 if media.as_deref().is_some_and(|m| m != kind.spec().media) {
                     continue;
                 }
@@ -145,7 +145,17 @@ async fn start(
                     ok = false;
                     break;
                 };
-                totals[kind.spec().media] = json!({"unregistered":report["files"].as_array().map(Vec::len),"registered":report["registered"],"skipped":report["skipped"],"truncated":report["truncated"]});
+                // Books and audiobooks share a library folder.
+                let total = &mut totals[kind.spec().media];
+                let sum = |key: &str, n: Option<u64>| {
+                    json!(total[key].as_u64().unwrap_or_default() + n.unwrap_or_default())
+                };
+                *total = json!({
+                    "unregistered":sum("unregistered",report["files"].as_array().map(|v| v.len() as u64)),
+                    "registered":sum("registered",report["registered"].as_u64()),
+                    "skipped":sum("skipped",report["skipped"].as_u64()),
+                    "truncated":total["truncated"]==true||report["truncated"]==true,
+                });
             }
             SUMMARIES.lock().unwrap().insert(root_id, totals);
             if let Err(e) = sqlx::query(
@@ -164,7 +174,7 @@ async fn start(
 }
 
 async fn pending(pool: &PgPool, base: &Path) -> Result<Vec<Value>, Error> {
-    let mut rows=sqlx::query_scalar::<_,Value>("SELECT json_build_object('id',d.id,'title',d.title,'status',d.status,'progress',d.progress,'outputPath',d.output_path,'mediaType',d.media_type,'movieId',d.movie_id,'episodeId',d.episode_id,'bookId',d.book_id,'albumId',d.album_id,'tvShowId',d.tv_show_id,'completedAt',d.completed_at,'startedAt',d.started_at,'downloadClient',c.name) FROM downloads d LEFT JOIN download_clients c ON c.id=d.download_client_id WHERE d.status='importing' AND d.progress=100 AND d.output_path IS NOT NULL ORDER BY d.completed_at DESC LIMIT 200").fetch_all(pool).await.map_err(db)?;
+    let mut rows=sqlx::query_scalar::<_,Value>("SELECT json_build_object('id',d.id,'title',d.title,'status',d.status,'progress',d.progress,'outputPath',d.output_path,'mediaType',CASE WHEN EXISTS(SELECT FROM books b WHERE b.id=d.book_id AND b.kind='audiobook') THEN 'audiobooks' ELSE d.media_type END,'movieId',d.movie_id,'episodeId',d.episode_id,'bookId',d.book_id,'albumId',d.album_id,'tvShowId',d.tv_show_id,'completedAt',d.completed_at,'startedAt',d.started_at,'downloadClient',c.name) FROM downloads d LEFT JOIN download_clients c ON c.id=d.download_client_id WHERE d.status='importing' AND d.progress=100 AND d.output_path IS NOT NULL ORDER BY d.completed_at DESC LIMIT 200").fetch_all(pool).await.map_err(db)?;
     rows.retain(|r| {
         r["outputPath"].as_str().is_some_and(|s| {
             Path::new(s).starts_with(base) && !s.split('/').any(|p| p.starts_with('.'))
@@ -203,7 +213,7 @@ async fn inventory(pool: &PgPool, base: PathBuf) -> Result<Value, Error> {
     let dir = base.clone();
     let task = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let extensions = [Kind::Movie, Kind::Book, Kind::Track]
+        let extensions = [Kind::Movie, Kind::Book, Kind::Audiobook, Kind::Track]
             .map(|kind| kind.spec().extensions)
             .join(" ");
         scan::walk_formats(&dir, &extensions)
@@ -225,10 +235,10 @@ async fn inventory(pool: &PgPool, base: PathBuf) -> Result<Value, Error> {
         let p=Path::new(s);
         let path=p.strip_prefix(&base).ok()?;
         if path.iter().any(|name|matches!(name.to_string_lossy().to_lowercase().as_str(),"incomplete"|"partial"|"temp"|"tmp")||name.to_string_lossy().starts_with("_UNPACK_")){return None}
-        let ext=p.extension()?.to_str()?;
-        let kind=if Kind::Book.spec().extensions.split_whitespace().any(|x|x.eq_ignore_ascii_case(ext)){"book"}else if Kind::Track.spec().extensions.split_whitespace().any(|x|x.eq_ignore_ascii_case(ext)){"track"}else{"movie"};
+        let spoken=p.extension()?.eq_ignore_ascii_case("m4b")||hamster_titles::is_audiobook(path.to_str()?);
+        let kind=if Kind::Book.accepts(p){"book"}else if spoken&&Kind::Audiobook.accepts(p){"audiobook"}else if Kind::Track.accepts(p){"track"}else{"movie"};
         let name=p.file_name()?.to_str()?;
-        Some(json!({"name":name,"path":s,"relativePath":path,"title":p.file_stem()?.to_str()?,"kind":kind,"mediaType":match kind{"book"=>"books","track"=>"music",_=>"movies"}}))
+        Some(json!({"name":name,"path":s,"relativePath":path,"title":p.file_stem()?.to_str()?,"kind":kind,"mediaType":match kind{"book"|"audiobook"=>"books","track"=>"music",_=>"movies"}}))
     }).collect();
     Ok(
         json!({"processed":scan.paths.len(),"entries":entries,"truncated":truncated,"skipped":scan.skipped,"imported":0,"created":0,"errors":[],"success":true,"message":"Download folder checked. Review files before importing."}),

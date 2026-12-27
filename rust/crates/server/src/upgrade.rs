@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 
 // Names are shared with --init. Match by name because Lucid batch and id vary by installation.
-const STEPS: [(&str, &str); 4] = [
+const STEPS: [(&str, &str); 5] = [
     (
         "1781000000008_create_movie_versions",
         include_str!("versions.sql"),
@@ -18,6 +18,10 @@ const STEPS: [(&str, &str); 4] = [
     (
         "1781000000011_unique_active_download_external_id",
         "CREATE UNIQUE INDEX downloads_client_external_id_active_unique ON downloads (download_client_id, external_id) WHERE external_id IS NOT NULL AND status IN ('queued','downloading','paused','importing')",
+    ),
+    (
+        "1781000000012_media_formats",
+        include_str!("media-formats.sql"),
     ),
 ];
 
@@ -84,7 +88,7 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
             .await?;
         }
     }
-    sqlx::query("SELECT u.email,m.version_label,e.version_label,v.keep_only,p.for_tv FROM users u,movie_files m,episode_files e,media_versions v,version_profiles p LIMIT 0").execute(&mut *tx).await?;
+    sqlx::query("SELECT u.email,m.version_label,e.version_label,v.keep_only,p.for_tv,b.issue,a.external_id,f.kind FROM users u,movie_files m,episode_files e,media_versions v,version_profiles p,books b,authors a,movies f LIMIT 0").execute(&mut *tx).await?;
     if !sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('public.downloads_client_external_id_active_unique') AND indrelid='public.downloads'::regclass AND indisvalid AND indisunique)").fetch_one(&mut *tx).await? {
         return Err("Missing active-download index. Check database integrity.".into());
     }

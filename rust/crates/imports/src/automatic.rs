@@ -1,5 +1,6 @@
 //! Strict, opt-in import of single-file downloads. No inference from global search results.
 use super::*;
+use hamster_titles::Identity;
 
 const LOCK: i64 = 0x48616d496d707274;
 
@@ -48,20 +49,17 @@ fn normalized(s: &str) -> String {
         .join(" ")
 }
 
-fn matches_name(path: &Path, kind: Kind, title: &str, detail: &str) -> bool {
+fn matches_name(
+    path: &Path,
+    kind: Kind,
+    title: &str,
+    detail: &str,
+    identity: Option<&Identity>,
+) -> bool {
     let Some(stem) = path.file_stem().and_then(|v| v.to_str()) else {
         return false;
     };
-    let ext = path
-        .extension()
-        .and_then(|v| v.to_str())
-        .unwrap_or_default();
-    if !kind
-        .spec()
-        .extensions
-        .split_whitespace()
-        .any(|e| e.eq_ignore_ascii_case(ext))
-    {
+    if !kind.accepts(path) {
         return false;
     }
     let title = normalized(title);
@@ -73,10 +71,17 @@ fn matches_name(path: &Path, kind: Kind, title: &str, detail: &str) -> bool {
     {
         return false;
     }
+    // These release names follow their own scheme and name the item exactly.
+    let file = path.file_name().and_then(|v| v.to_str());
+    if identity.is_some_and(|item| file.is_some_and(|name| item.matches(name))) {
+        return true;
+    }
     match kind {
         Kind::Movie => name == format!("{title} {detail}").trim_end(),
         Kind::Episode => name == format!("{title} {detail}"),
-        Kind::Book => name == title || name == format!("{} {title}", normalized(detail)),
+        Kind::Book | Kind::Audiobook => {
+            name == title || name == format!("{} {title}", normalized(detail))
+        }
         Kind::Track => false,
     }
 }
@@ -116,12 +121,16 @@ pub(super) async fn attempt(
     let kind = match row.1.as_str() {
         "movies" => Kind::Movie,
         "books" => Kind::Book,
+        "audiobooks" => Kind::Audiobook,
         "tv" => Kind::Episode,
         _ => return Ok(false),
     };
+    let identity = hamster_titles::identity(&mut tx, kind.spec().media, row.2)
+        .await
+        .map_err(db)?;
     let source = PathBuf::from(&row.0);
     if !source.starts_with(downloads)
-        || !matches_name(&source, kind, &row.3, &row.4)
+        || !matches_name(&source, kind, &row.3, &row.4, identity.as_ref())
         || row
             .0
             .split('/')
@@ -147,6 +156,7 @@ pub(super) async fn attempt(
             source,
             stamp: pair.stamp.clone(),
             link_in_place: false,
+            part: None,
             created: Instant::now(),
         };
         let staged = pair.stage().ok()?;
@@ -171,7 +181,8 @@ mod tests {
     use super::*;
     #[test]
     fn exact_filenames_only() {
-        let movie = |name: &str| matches_name(Path::new(name), Kind::Movie, "Silver River", "2022");
+        let movie =
+            |name: &str| matches_name(Path::new(name), Kind::Movie, "Silver River", "2022", None);
         assert!(movie("Silver.River.(2022).mkv"));
         for name in [
             "Silver River 2023.mp4",
@@ -185,20 +196,39 @@ mod tests {
             Path::new("Skyline.S01E02.mkv"),
             Kind::Episode,
             "Skyline",
-            "s01e02"
+            "s01e02",
+            None
         ));
         assert!(!matches_name(
             Path::new("Skyline.S01E03.mkv"),
             Kind::Episode,
             "Skyline",
-            "s01e02"
+            "s01e02",
+            None
         ));
         assert!(matches_name(
             Path::new("Eli Cole - Orchard.pdf"),
             Kind::Book,
             "Orchard",
-            "Eli Cole"
+            "Eli Cole",
+            None
         ));
+        let batman = Identity::Issue {
+            series: hamster_titles::Issue::Number(125),
+            title: "Batman".into(),
+        };
+        let comic = |name: &str| {
+            matches_name(
+                Path::new(name),
+                Kind::Book,
+                "Batman #125",
+                "Batman",
+                Some(&batman),
+            )
+        };
+        assert!(comic("Batman 125 (2022) (Digital).cbz"));
+        assert!(!comic("Batman 126 (2022) (Digital).cbz"));
+        assert!(!comic("Batman 125 (2022).mp3"));
     }
 }
 

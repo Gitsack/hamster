@@ -61,6 +61,7 @@ async fn show(
         .await
         .map_err(database_error)?
         .ok_or_else(|| missing("TV show not found"))?;
+    decode_legacy(&mut item["alternateTitles"]);
     normalize(&mut item, &["firstAired", "addedAt"]);
     if item["qualityProfile"].is_object() {
         for field in ["items", "requirements"] {

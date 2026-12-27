@@ -354,6 +354,7 @@ fn identifies(query: &str, title: &str, section: Section) -> bool {
 }
 
 pub(super) struct Guard {
+    identity: Option<Identity>,
     section: Section,
     failed: HashSet<String>,
     upgrade: Option<(i64, usize)>,
@@ -414,6 +415,7 @@ impl Guard {
         };
         let failed = failed_titles(&mut *pool.acquire().await.map_err(db)?, ctx.scope).await?;
         Ok(Self {
+            identity: ctx.identity.clone(),
             section,
             failed,
             upgrade,
@@ -428,10 +430,20 @@ impl Guard {
         if row["accepted"] != true {
             return Some("Profile or title mismatch");
         }
-        if !identifies(query, name, self.section) {
+        // Shows also use the standard numbering. Other formats need their own match.
+        let named = self.identity.as_ref().is_some_and(|i| i.matches(name));
+        if !named
+            && (!matches!(self.identity, None | Some(Identity::Anime(_)))
+                || !identifies(query, name, self.section))
+        {
             return Some("Identity needs review");
         }
-        if row["quality"]["name"].is_null()
+        // Issues and audiobooks rarely name a file format.
+        let format = matches!(
+            self.identity,
+            Some(Identity::Issue { .. } | Identity::Audiobook { .. })
+        );
+        if (row["quality"]["name"].is_null() && !format)
             || row["quality"]["isJunkSource"] == true
             || !row["size"].as_i64().is_some_and(|s| s > 0)
         {

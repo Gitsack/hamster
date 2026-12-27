@@ -3,6 +3,8 @@
 use super::*;
 pub(super) mod selection;
 use axum::extract::Path;
+use hamster_titles::{Identity, Series, normalize};
+use provider::Categories;
 use std::cmp::Reverse;
 
 pub(super) fn router() -> Router<PgPool> {
@@ -107,6 +109,10 @@ pub(super) struct Context {
     scorer: hamster_formats::ReleaseScorer,
     title: String,
     query: String,
+    /// Other names for the same item, such as an absolute episode number.
+    aliases: Vec<String>,
+    identity: Option<Identity>,
+    pub(super) categories: Categories,
     episode: Option<regex::Regex>,
 }
 impl Context {
@@ -156,6 +162,50 @@ impl Context {
         } else {
             None
         };
+        let identity = {
+            let mut conn = pool.acquire().await.map_err(db)?;
+            let item = scope.episode.unwrap_or(scope.item.id);
+            hamster_titles::identity(&mut conn, scope.item.section.media_type(), item)
+                .await
+                .map_err(db)?
+        };
+        let (aliases, categories) = match &identity {
+            Some(Identity::Anime(e)) => {
+                let mut names = Vec::new();
+                if let Some(n) = e.absolute {
+                    // Release names use the Latin alphabet.
+                    for title in e.titles.iter().filter(|t| t.is_ascii()) {
+                        let name = format!("{title} {n:02}");
+                        if !names.contains(&name) {
+                            names.push(name)
+                        }
+                    }
+                }
+                names.truncate(3);
+                (names, Categories::Also(5070))
+            }
+            Some(Identity::Issue { series, title }) => {
+                let mut names = series.queries(title);
+                query = names.remove(0);
+                (
+                    names,
+                    issues::category(series_kind(pool, scope.item.id).await?),
+                )
+            }
+            Some(Identity::Audiobook { .. }) => (vec![], Categories::Only(3030)),
+            Some(Identity::MusicVideo { title }) => {
+                query = title.clone();
+                (vec![], Categories::Only(3020))
+            }
+            // Whole-show searches for a series pack.
+            None if scope.item.section == Section::Tvshows
+                && scope.episode.is_none()
+                && is_anime(pool, scope.item.id).await? =>
+            {
+                (vec![], Categories::Also(5070))
+            }
+            None => (vec![], Categories::Configured),
+        };
         let profile_id = profile_override.or(id);
         let (mut profile, formats) = if let Some(id) = profile_id {
             hamster_formats::profile_context(pool, id)
@@ -169,6 +219,11 @@ impl Context {
                 vec![],
             )
         };
+        match &identity {
+            Some(Identity::Audiobook { .. }) => allow_audio(&mut profile),
+            Some(Identity::Issue { .. }) => allow_unnamed(&mut profile),
+            _ => (),
+        }
         if let Some(language) = original.filter(|s| !s.is_empty()) {
             let language = language
                 .split(['-', '_'])
@@ -201,8 +256,17 @@ impl Context {
             scorer: Default::default(),
             title: normalize(&title),
             query,
+            aliases,
+            identity,
+            categories,
             episode,
         })
+    }
+    fn queries(&self) -> Vec<String> {
+        std::iter::once(&self.query)
+            .chain(&self.aliases)
+            .cloned()
+            .collect()
     }
     pub(super) fn score(&mut self, hit: &provider::Hit) -> Value {
         let mut row = self.scorer.evaluate(
@@ -215,7 +279,25 @@ impl Context {
         let name = normalize(&hit.title);
         let title_tokens = format!(" {name} ");
         let title = &self.title;
-        let reason = if self
+        let named = self
+            .identity
+            .as_ref()
+            .is_some_and(|item| item.matches(&hit.title));
+        let books = self.scope.item.section == Section::Books;
+        let reason = if matches!(self.identity, Some(Identity::Issue { .. })) {
+            (!named).then_some("Different series, issue or a pack")
+        } else if named {
+            None
+        } else if matches!(self.identity, Some(Identity::Audiobook { .. }))
+            && hamster_titles::is_text(&hit.title)
+        {
+            Some("Not an audiobook")
+        } else if (books && self.identity.is_none() && hamster_titles::is_audio(&hit.title))
+            || (self.scope.item.section == Section::Albums
+                && hamster_titles::is_audiobook(&hit.title))
+        {
+            Some("Possible audiobook")
+        } else if self
             .episode
             .as_ref()
             .is_some_and(|pattern| !pattern.is_match(&hit.title))
@@ -279,13 +361,41 @@ fn distinguishes_episode_and_remake_from_movie() {
     assert!(!movie_conflict("1917 2019", "1917", "1917 2019 1080p"));
     assert!(!movie_conflict("North 2026", "north", "north web 1080p"));
 }
-fn normalize(title: &str) -> String {
-    title
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+async fn series_kind(pool: &PgPool, book: Uuid) -> Result<Series, Error> {
+    let kind = sqlx::query_scalar::<_, String>("SELECT kind FROM books WHERE id=$1")
+        .bind(book)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?;
+    kind.and_then(|k| Series::parse(&k)).ok_or_else(missing)
+}
+async fn is_anime(pool: &PgPool, show: Uuid) -> Result<bool, Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT FROM tv_shows WHERE id=$1 AND series_type='anime')")
+        .bind(show)
+        .fetch_one(pool)
+        .await
+        .map_err(db)
+}
+/// Releases of issues and audiobooks often leave out the file format.
+fn allow_unnamed(profile: &mut Value) {
+    if !profile["requirements"].is_object() {
+        profile["requirements"] = json!({});
+    }
+    profile["requirements"]["blockUnknownQuality"] = json!(false);
+}
+/// A profile made for ebooks lists no audio formats and sets small size limits.
+fn allow_audio(profile: &mut Value) {
+    allow_unnamed(profile);
+    let mut items = profile["items"].as_array().cloned().unwrap_or_default();
+    let audio = |v: &Value| v["id"].as_u64().is_some_and(|id| (7..=9).contains(&id));
+    if items.iter().any(|v| audio(v) && v["allowed"] == true) {
+        return;
+    }
+    items.retain(|v| !audio(v));
+    items.extend((7..=9).map(|id| json!({"id":id,"allowed":true})));
+    profile["items"] = json!(items);
+    profile["minSizeMb"] = Value::Null;
+    profile["maxSizeMb"] = Value::Null;
 }
 pub(super) fn rank(results: &mut [Value]) {
     results.sort_by_key(|r| {
@@ -311,8 +421,8 @@ pub(super) async fn releases(
     Query(options): Query<Options>,
 ) -> Result<Json<Value>, Error> {
     let ctx = Context::load(&pool, Scope::new(section, ids), None).await?;
-    let query = options.q.unwrap_or_else(|| ctx.query.clone());
-    let Json(mut result) = run_search(user, pool, query, Some(ctx)).await?;
+    let queries = options.q.map_or_else(|| ctx.queries(), |q| vec![q]);
+    let Json(mut result) = run_search(user, pool, queries, Some(ctx)).await?;
     Ok(Json(if options.include_clients {
         result
     } else {

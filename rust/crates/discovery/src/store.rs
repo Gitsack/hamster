@@ -31,11 +31,17 @@ async fn video(conn: &mut PgConnection, item: &Addition, groups: &[Group]) -> Re
     } else {
         "tv_shows"
     };
+    // A music video may share its name with a film.
+    let film = if item.kind == Movies {
+        "AND kind='movie'"
+    } else {
+        ""
+    };
     let sql=format!("INSERT INTO {table}
         (title,sort_title,year,tmdb_id,overview,poster_url,requested,monitored,root_folder_id,quality_profile_id,added_at,created_at)
         SELECT $1,regexp_replace(lower($1),'^(the|a|an) +',''),$2,$3,$4,$5,true,true,$6,$7,now(),now()
         WHERE NOT EXISTS(SELECT FROM {table} WHERE tmdb_id=$3 OR
-            (($3::text IS NULL OR tmdb_id IS NULL) AND lower(title)=lower($1) AND year IS NOT DISTINCT FROM $2))
+            (($3::text IS NULL OR tmdb_id IS NULL) AND lower(title)=lower($1) AND year IS NOT DISTINCT FROM $2 {film}))
         RETURNING id");
     let id: Uuid = sqlx::query_scalar(&sql)
         .bind(&d.title)
@@ -51,6 +57,9 @@ async fn video(conn: &mut PgConnection, item: &Addition, groups: &[Group]) -> Re
         .ok_or_else(duplicate)?;
     if item.kind == Movies {
         return Ok(id);
+    }
+    if let Some(guide) = &item.data.show {
+        guide.save(conn, id).await?;
     }
     let mut total = 0;
     for g in groups {
@@ -98,9 +107,11 @@ async fn creator(conn: &mut PgConnection, item: &Addition) -> Result<Uuid, Error
             &d.creator_id,
         )
     };
+    // Comic, manga and magazine series share the table with authors.
+    let writer = if music { "" } else { "AND kind='author'" };
     let sql = format!(
         "SELECT id,root_folder_id FROM {table} WHERE {key}=$1::text::{cast}
-        OR (($1::text IS NULL OR {key} IS NULL) AND lower(name)=lower($2))
+        OR (($1::text IS NULL OR {key} IS NULL) AND lower(name)=lower($2) {writer})
         ORDER BY {key} IS NULL LIMIT 2 FOR UPDATE"
     );
     let found = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(&sql)
@@ -159,7 +170,7 @@ async fn publication(
     let sql = if item.kind == Books {
         "INSERT INTO books(author_id,title,sort_title,openlibrary_id,cover_url,requested,created_at,added_at,release_date)
         SELECT $1,$2,lower($2),$3,$4,true,now(),now(),make_date($5,1,1)
-        WHERE NOT EXISTS(SELECT FROM books WHERE openlibrary_id=$3 OR (author_id=$1 AND lower(title)=lower($2))) RETURNING id"
+        WHERE NOT EXISTS(SELECT FROM books WHERE kind='ebook' AND (openlibrary_id=$3 OR (author_id=$1 AND lower(title)=lower($2)))) RETURNING id"
     } else {
         "INSERT INTO albums(artist_id,title,musicbrainz_release_group_id,image_url,requested,created_at,release_date)
         SELECT $1,$2,$3::text::uuid,$4,true,now(),make_date($5,1,1)

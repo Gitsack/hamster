@@ -25,16 +25,7 @@ fn invalid() -> Error {
     )
 }
 fn supported(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|v| v.to_str())
-        .unwrap_or_default();
-    [Kind::Movie, Kind::Book, Kind::Track].iter().any(|k| {
-        k.spec()
-            .extensions
-            .split_whitespace()
-            .any(|v| v.eq_ignore_ascii_case(ext))
-    })
+    Kind::ALL.iter().any(|kind| kind.accepts(path))
 }
 async fn locate(
     pool: &PgPool,

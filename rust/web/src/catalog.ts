@@ -1,4 +1,5 @@
 import type { Section, LibraryItem, ItemDetail, DetailRow } from './types'
+import { isSeries, issueLabel, kindNames } from './kinds.ts'
 
 // Keep the existing API names at the boundary. The collection and detail views
 // both use the same presentation model, including on direct links.
@@ -14,6 +15,7 @@ type Release = {
   requested?: boolean
   seriesName?: string | null
   seriesPosition?: number | string | null
+  kind?: string
 }
 type Episode = {
   id?: string
@@ -85,6 +87,12 @@ export type RecordData = Partial<Omit<LibraryItem, 'id'>> & {
   isbn13?: string
   isbn?: string
   pageCount?: number
+  narrator?: string | null
+  durationMinutes?: number | null
+  audioFiles?: { id: string; path: string; part?: number | null; size?: number }[] | null
+  seriesType?: string
+  alternateTitles?: string[] | null
+  externalId?: string | null
 }
 function join(...parts: unknown[]) {
   return parts.filter((p) => p !== null && p !== undefined && p !== '').join(' · ')
@@ -116,7 +124,8 @@ export function asItem(section: Section, row: RecordData): LibraryItem {
     year: row.year ?? (Number(row.releaseDate?.slice(0, 4)) || null),
     rating: row.rating == null ? null : Number(row.rating),
     genres: Array.isArray(row.genres) ? row.genres.filter((g) => typeof g === 'string') : [],
-    runtime: row.runtime ?? null,
+    runtime: row.runtime ?? row.durationMinutes ?? null,
+    kind: row.kind,
     fileAddedAt: row.fileAddedAt ?? row.file?.addedAt ?? null,
     overview: row.overview ?? null,
     posterUrl: row.posterUrl || row.coverUrl || row.imageUrl || null,
@@ -141,7 +150,7 @@ export function asItem(section: Section, row: RecordData): LibraryItem {
     const album = section === 'albums'
     const id = album ? (row.artistId ?? row.artist?.id) : (row.authorId ?? row.author?.id)
     const name = album ? (row.artistName ?? row.artist?.name) : (row.authorName ?? row.author?.name)
-    item.subtitle = name
+    item.subtitle = join(name, row.narrator && 'Read by ' + row.narrator) || undefined
     if (id && name) item.creator = { id, title: name, section: album ? 'artists' : 'authors' }
   }
   if (section === 'artists' || section === 'authors') {
@@ -149,9 +158,8 @@ export function asItem(section: Section, row: RecordData): LibraryItem {
     const owned = (music ? row.ownedAlbumCount : row.ownedBookCount) ?? 0
     const requested = (music ? row.requestedAlbumCount : row.requestedBookCount) ?? 0
     item.hasFile = owned > 0
-    const unit = music ? 'album' : 'book'
     item.progress = join(
-      owned + ' ' + unit + (owned === 1 ? '' : 's'),
+      music ? owned + ' album' + (owned === 1 ? '' : 's') : issueLabel(row.kind, owned),
       requested ? requested + ' requested' : item.monitored && !owned ? 'Following' : null
     )
     item.subtitle = music ? join(row.artistType, row.country) : undefined
@@ -160,20 +168,20 @@ export function asItem(section: Section, row: RecordData): LibraryItem {
 }
 
 function playable(
-  type: 'episode' | 'movie' | 'stream' | 'book',
+  type: 'episode' | 'movie' | 'stream' | 'book' | 'audiobook',
   id?: string | null,
   duration?: number
 ) {
   if (!id) return {}
   const file = encodeURIComponent(id)
-  const kind = type === 'stream' ? 'tracks' : type + 's'
+  const kind = type === 'stream' ? 'tracks' : type === 'audiobook' ? 'books' : type + 's'
   const downloadUrl = '/api/v1/files/' + kind + '/' + file + '/download'
   if (type === 'book') return { downloadUrl }
   return {
     downloadUrl,
     media: {
       src: '/api/v1/playback/' + type + '/' + file,
-      kind: type === 'stream' ? ('audio' as const) : ('video' as const),
+      kind: type === 'stream' || type === 'audiobook' ? ('audio' as const) : ('video' as const),
       duration,
     },
   }
@@ -235,14 +243,31 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
       rows.push({
         title: work.title,
         artwork: work.imageUrl || work.coverUrl,
-        meta: join(work.releaseDate?.slice(0, 4) ?? work.year, series(work)),
+        meta: isSeries(work.kind)
+          ? work.releaseDate?.slice(0, 10)
+          : join(
+              work.kind === 'audiobook' && kindNames.audiobook,
+              work.releaseDate?.slice(0, 4) ?? work.year,
+              series(work)
+            ),
+        requested: work.requested,
         available: work.hasFile ?? (work.fileCount != null ? work.fileCount > 0 : undefined),
         target: { section: music ? 'albums' : 'books', id: work.id },
       })
     }
   }
+  const parts = section === 'books' ? (data.audioFiles ?? []) : []
+  const single = parts.length === 1 ? parts[0] : undefined
+  if (parts.length > 1)
+    for (const [index, part] of parts.entries())
+      rows.push({
+        title: 'Part ' + (part.part ?? index + 1),
+        available: true,
+        ...playable('audiobook', part.id),
+      })
   if (section === 'books') {
-    fact('Series', series(data))
+    if (!isSeries(data.kind)) fact('Series', series(data))
+    fact('Narrator', data.narrator)
     fact('Publisher', data.publisher)
     fact('Pages', data.pageCount)
     fact('ISBN', data.isbn13 || data.isbn)
@@ -264,8 +289,22 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
       ? playable('movie', data.movieFile?.id)
       : section === 'books'
         ? {
-            file: data.bookFile ?? data.file,
-            ...playable('book', (data.bookFile ?? data.file)?.id),
+            file:
+              data.bookFile && parts.length > 1
+                ? {
+                    ...data.bookFile,
+                    size: parts.reduce((sum, part) => sum + Number(part.size ?? 0), 0),
+                  }
+                : (data.bookFile ?? data.file),
+            ...(single
+              ? playable(
+                  'audiobook',
+                  single.id,
+                  data.durationMinutes ? data.durationMinutes * 60 : undefined
+                )
+              : parts.length
+                ? {}
+                : playable('book', (data.bookFile ?? data.file)?.id)),
           }
         : {}),
     overview: detail.overview ?? base.overview,
@@ -278,6 +317,10 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     creator: detail.creator ?? base.creator,
     backdropUrl: data.backdropUrl ?? null,
     movieFile: data.movieFile ?? null,
+    kind: detail.kind ?? base.kind,
+    seriesType: data.seriesType,
+    alternateTitles: Array.isArray(data.alternateTitles) ? data.alternateTitles : [],
+    providerLinked: !!data.externalId,
     facts,
     rows,
   }

@@ -1,12 +1,59 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CheckCircle2, CircleAlert, Disc3, FolderSearch, Tv } from 'lucide-react'
+import {
+  ArrowLeft,
+  CheckCircle2,
+  CircleAlert,
+  Disc3,
+  FolderSearch,
+  Headphones,
+  Layers,
+  Tv,
+} from 'lucide-react'
 import type { Api } from './api'
 import { fileSize } from './ImportRows'
 import { CatalogCover } from './CatalogCover'
 import './pack-import.css'
 
-type Kind = 'track' | 'episode'
+type Kind = 'track' | 'episode' | 'audiobook' | 'book'
+const packs = {
+  episode: {
+    icon: Tv,
+    label: 'Season pack',
+    find: 'a show',
+    hint: 'Series title',
+    folder: 'Show/Season 01',
+    files: 'video',
+    section: 'tvshows',
+  },
+  track: {
+    icon: Disc3,
+    label: 'Album',
+    find: 'an album',
+    hint: 'Artist or album',
+    folder: 'Artist/Album',
+    files: 'audio',
+    section: 'albums',
+  },
+  audiobook: {
+    icon: Headphones,
+    label: 'Audiobook',
+    find: 'an audiobook',
+    hint: 'Author or title',
+    folder: 'Author/Title',
+    files: 'audio',
+    section: 'books',
+  },
+  book: {
+    icon: Layers,
+    label: 'Comics & magazines',
+    find: 'a series',
+    hint: 'Series title',
+    folder: 'Series 001-012',
+    files: 'book',
+    section: 'books',
+  },
+} as const
 type Method = 'copy' | 'move' | 'hardlink'
 export type FolderSelection = { folder?: string; kind?: Kind; collection?: string }
 type Collection = { id: string; label: string; art?: string }
@@ -44,7 +91,7 @@ export default function PackImport({ initial, request, close, folders }: Props) 
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<number[]>([])
   const [accepted, setAccepted] = useState(false)
-  const album = kind === 'track'
+  const pack = packs[kind]
   const params = new URLSearchParams({ kind, q: search.trim() })
   if (locked) params.set('id', id)
   const catalog = useQuery({
@@ -135,7 +182,8 @@ export default function PackImport({ initial, request, close, folders }: Props) 
         : [
             ...current.filter(
               (i) =>
-                files[i].id !== entry.id &&
+                // Every part of an audiobook belongs to the same title.
+                (kind === 'audiobook' || files[i].id !== entry.id) &&
                 files[i].destination?.toLowerCase() !== entry.destination?.toLowerCase()
             ),
             index,
@@ -155,22 +203,25 @@ export default function PackImport({ initial, request, close, folders }: Props) 
       {!review ? (
         <fieldset disabled={busy}>
           <div className="import-mode" role="group" aria-label="Folder contents">
-            {(['episode', 'track'] as const).map((option) => (
-              <button
-                key={option}
-                aria-pressed={kind === option}
-                onClick={() => {
-                  if (kind !== option) {
-                    setKind(option)
-                    clearCollection()
-                    reset()
-                  }
-                }}
-              >
-                {option === 'episode' ? <Tv /> : <Disc3 />}
-                {option === 'episode' ? 'Season pack' : 'Album'}
-              </button>
-            ))}
+            {(Object.keys(packs) as Kind[]).map((option) => {
+              const { icon: Icon, label } = packs[option]
+              return (
+                <button
+                  key={option}
+                  aria-pressed={kind === option}
+                  onClick={() => {
+                    if (kind !== option) {
+                      setKind(option)
+                      clearCollection()
+                      reset()
+                    }
+                  }}
+                >
+                  <Icon />
+                  {label}
+                </button>
+              )
+            })}
           </div>
           <label>
             Folder inside the download root
@@ -179,7 +230,7 @@ export default function PackImport({ initial, request, close, folders }: Props) 
               autoComplete="off"
               list="pack-folders"
               onChange={(e) => setFolder(e.target.value)}
-              placeholder={album ? 'Artist/Album' : 'Show/Season 01'}
+              placeholder={pack.folder}
             />
             <datalist id="pack-folders">
               {folders.map((f) => (
@@ -189,7 +240,7 @@ export default function PackImport({ initial, request, close, folders }: Props) 
           </label>
           <div className="pack-fields">
             <label>
-              Find {album ? 'an album' : 'a show'}
+              Find {pack.find}
               <input
                 type="search"
                 value={search}
@@ -197,7 +248,7 @@ export default function PackImport({ initial, request, close, folders }: Props) 
                   clearCollection()
                   setSearch(e.target.value)
                 }}
-                placeholder={album ? 'Artist or album' : 'Series title'}
+                placeholder={pack.hint}
               />
             </label>
             <label>
@@ -247,7 +298,7 @@ export default function PackImport({ initial, request, close, folders }: Props) 
       ) : (
         <>
           <div className="pack-head">
-            <CatalogCover src={chosen?.art} section={album ? 'albums' : 'tvshows'} />
+            <CatalogCover src={chosen?.art} section={pack.section} />
             <div>
               <strong>{chosen?.label}</strong>
               <code>{folder}</code>
@@ -278,13 +329,13 @@ export default function PackImport({ initial, request, close, folders }: Props) 
           ) : (
             <>
               {!files.length ? (
-                <p>No supported {album ? 'audio' : 'video'} files in this folder.</p>
+                <p>No supported {pack.files} files in this folder.</p>
               ) : (
                 <>
                   {review.partial && (
                     <p role="alert">
-                      Partial scan. Review a smaller folder to include missing files. Up to 100
-                      files are shown.
+                      Partial scan. Review a smaller folder to include missing files. Up to{' '}
+                      {kind === 'audiobook' ? 500 : 100} files are shown.
                     </p>
                   )}
                   <div className="import-toolbar">

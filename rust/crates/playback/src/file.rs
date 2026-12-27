@@ -19,7 +19,7 @@ pub struct Media {
     pub file: File,
     pub mime: &'static str,
     name: String,
-    len: u64,
+    pub len: u64,
 }
 
 fn content_type(path: &Path) -> &'static str {
@@ -61,6 +61,7 @@ fn content_type(path: &Path) -> &'static str {
         "mobi" => "application/x-mobipocket-ebook",
         "cbz" => "application/vnd.comicbook+zip",
         "cbr" => "application/vnd.comicbook-rar",
+        "cb7" => "application/x-7z-compressed",
         _ => "application/octet-stream",
     }
 }

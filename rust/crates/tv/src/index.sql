@@ -1,5 +1,5 @@
 SELECT json_build_object(
-    'id', t.id, 'tmdbId', t.tmdb_id, 'title', t.title, 'year', t.year,
+    'id', t.id, 'seriesType', coalesce(t.series_type, 'standard'), 'tmdbId', t.tmdb_id, 'title', t.title, 'year', t.year,
     'rating', t.rating, 'genres', t.genres, 'overview', t.overview,
     'posterUrl', t.poster_url, 'status', t.status, 'network', t.network,
     'requested', t.requested, 'monitored', t.monitored,

@@ -4,83 +4,65 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What is Hamster?
 
-Hamster is a self-hosted media management application for organizing and streaming music, movies, TV shows, and books. It features a React frontend with Inertia.js and an AdonisJS 6 backend with PostgreSQL storage.
+Hamster is a self-hosted media management application for organizing and streaming music, movies, TV shows and books. Anime, audiobooks, comics, manga, magazines and music videos live inside those libraries. Sports, games and software are out of scope.
+
+**The Rust app in `rust/` is the current product.** It has been the default since 2.0.0 and is what `ghcr.io/gitsack/hamster:latest` runs. Build features and fixes there.
+
+The AdonisJS app in the repository root (`app/`, `inertia/`, `start/`, `config/`) is the legacy 1.x version. Leave it alone unless asked. Its `database/migrations/` still define the shared schema (see Database).
 
 ## Common Commands
 
 ```bash
-# Development
-npm run dev              # Start dev server with HMR
-node ace migration:run   # Run database migrations
+make dev                              # Rust server + Vite with HMR, uses the root .env
 
-# Quality checks
-npm run lint             # ESLint
-npm run typecheck        # TypeScript checking
-npm run format           # Prettier formatting
+# Web client
+npm --prefix rust/web test
+npm --prefix rust/web run build       # rust/web/dist, served by the server
+npx prettier --check rust/web/src rust/tests
 
-# Testing
-npm test                 # Run tests (Japa)
-npm run test:frontend         # Run frontend tests (Vitest)
-npm run test:frontend:watch   # Run frontend tests in watch mode
+# Server (run in rust/)
+cargo fmt --all --check
+cargo clippy --workspace --locked --all-targets -- -D warnings
+TEST_DATABASE_URL="$DATABASE_URL" cargo test --workspace -- --include-ignored
 
-# Storybook
-npm run storybook             # Start Storybook dev server (port 6006)
-npm run build-storybook       # Build static Storybook
-
-# Production
-npm run build            # Build for production
-npm start                # Start production server
+# End to end. Needs a debug build, FFmpeg, bsdtar and pdftoppm
+node rust/tests/smoke.mjs
+node rust/tests/fresh.mjs
 ```
+
+Database tests need `DATABASE_URL` to point at a dedicated local database named `hamster_smoke`, migrated with `node ace migration:run`.
 
 ## Architecture
 
-### Backend (AdonisJS 6)
+### Server (`rust/crates/`)
 
-- **Controllers** (`app/controllers/`): Handle HTTP requests, render Inertia pages
-- **Models** (`app/models/`): Lucid ORM models for PostgreSQL - includes User, Artist, Album, Track, Movie, TvShow, Episode, Book, Author, Download, etc.
-- **Services** (`app/services/`): Business logic organized by domain:
-  - `media/`: Library scanning, file importing, transcoding, naming
-  - `metadata/`: External API integrations (TMDB, MusicBrainz, OpenLibrary, CoverArt)
-  - `download_clients/`: Download client integrations (SABnzbd, etc.)
-  - `indexers/`: Prowlarr/Newznab integration for media search
-  - `tasks/`: Scheduled background tasks
-- **Validators** (`app/validators/`): VineJS schema validation
-- **Routes** (`start/routes.ts`): All HTTP routes, API endpoints prefixed with `/api/v1`
+Rust edition 2024 with axum and sqlx. Each crate exposes a `router()` that `server/src/main.rs` mounts under `/api/v1`.
 
-### Frontend (React + Inertia.js)
+- `server`: startup, schema upgrades, dashboard, calendar, resume positions
+- `auth`, `admin`, `system`: sessions, settings, backups
+- `music`, `movies`, `tv`, `books`, `catalog`: library reads. Larger queries live in `.sql` files next to the code
+- `discovery`: adding titles and metadata from TMDB, MusicBrainz and Open Library
+- `editions`: comics, manga, magazines, audiobooks and music videos ([README](rust/crates/editions/README.md))
+- `titles`: matches release names against catalog entries. `formats`: quality scoring
+- `search`: indexer search, grabbing and automation. `jobs`: download monitoring
+- `imports`, `naming`, `versions`: files on disk
+- `playback`, `transcode`: streaming, covers, FFmpeg
 
-- **Pages** (`inertia/pages/`): Inertia page components that receive server-side props
-  - `library/`: Media library views (artist, album, movie, tvshow, author, book)
-  - `settings/`: Configuration pages
-  - `activity/`: Queue and history views
-- **Components** (`inertia/components/`): Reusable React components
-- **Hooks** (`inertia/hooks/`): Custom React hooks
-- **Contexts** (`inertia/contexts/`): React context providers
+### Web client (`rust/web/src/`)
 
-### Import Aliases
+React 19 with Vite and react-query. Hash routes such as `#/books/{id}` and `#/tools/discover`. `catalog.ts` maps API rows to the shared item shape and `kinds.ts` holds the media kinds. Plain CSS files sit beside components.
 
-The codebase uses `#` prefix imports configured in package.json:
-
-- `#controllers/*`, `#models/*`, `#services/*`, `#validators/*`, `#utils/*` → `app/`
-- `#config/*` → `config/`
-- `#database/*` → `database/`
-
-## Key External Integrations
-
-- **TMDB**: Movie and TV show metadata
-- **MusicBrainz**: Music metadata (artists, albums, tracks)
-- **OpenLibrary**: Book and author metadata
-- **Prowlarr**: Indexer management and search
-- **Download clients**: SABnzbd and similar for downloading media
+Every screen must work in dark mode and on phones. Do not load assets from external CDNs.
 
 ## Database
 
-PostgreSQL with Lucid ORM. Migrations are in `database/migrations/`. Run `node ace migration:run` after pulling changes.
+PostgreSQL. A schema change needs all of these:
 
-## Docker Development
+1. A migration in `database/migrations/`
+2. The same change as SQL in `rust/crates/server/src/`, registered in `upgrade.rs`
+3. An updated snapshot in `rust/crates/server/src/schema.sql`
+4. The rollback and migration count in `rust/tests/fresh.mjs`
 
-```bash
-docker compose up -d                          # Start services
-docker compose logs -f hamster                # View logs
-docker compose exec hamster node ace migration:run  # Run migrations in container
-```
+## Further reading
+
+`PRODUCT.md`, `rust/README.md`, `rust/COMPATIBILITY.md` and `rust/MIGRATION.md`.

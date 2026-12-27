@@ -4,6 +4,8 @@ pub use collection::DeckRequest;
 mod enrich;
 mod providers;
 pub use providers::{Explore, recommend, recording_search, tmdb_key, video_genres, video_lookup};
+mod show;
+pub use show::alternate_titles;
 mod store;
 
 use axum::{
@@ -79,6 +81,8 @@ struct Metadata {
     provider_id: Option<String>,
     image: Option<String>,
     overview: Option<String>,
+    #[serde(skip)]
+    show: Option<show::Details>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,7 +192,9 @@ async fn add(
 async fn prepare(pool: &PgPool, item: &mut Addition) -> Result<Vec<Group>, Error> {
     item.validate()?;
     let groups = if let (Tvshows, Some(id)) = (item.kind, item.data.provider_id.as_deref()) {
-        providers::seasons(pool, id).await?
+        let (groups, raw) = providers::seasons(pool, id).await?;
+        item.data.show = Some(show::Details::parse(&raw));
+        groups
     } else if item.kind == Albums && item.fetch_tracks && item.entries.is_empty() {
         let id = item
             .data

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Activity, Download, Search } from 'lucide-react'
 import { ReleaseDialog } from './ReleaseDialog'
 import { CoverPreview } from './TrailerButton'
+import { releaseQuery } from './kinds'
 import type { Context } from './Tools'
 import type { LibraryItem, Section } from './types'
 import './cover-action.css'
@@ -34,6 +35,8 @@ export function CoverAction({
     )
 
   if (section === 'artists' || section === 'authors') return null
+  // An audiobook can have many files. Its page lists them.
+  if (item.kind === 'audiobook' && item.hasFile) return null
   if (section === 'books' && item.file?.id)
     return (
       <a
@@ -63,7 +66,7 @@ export function CoverAction({
           <ReleaseDialog
             request={request}
             writable={writable}
-            initialQuery={[item.creator?.title, item.title, item.year].filter(Boolean).join(' ')}
+            initialQuery={releaseQuery(item)}
             target={{ section, id: item.id }}
             close={() => setReleases(false)}
           />

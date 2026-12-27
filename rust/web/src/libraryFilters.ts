@@ -1,4 +1,5 @@
 import type { LibraryItem, Section } from './types'
+import { isSeries } from './kinds.ts'
 
 export type Filters = Partial<
   Record<'decade' | 'rating' | 'runtime' | 'format' | 'artwork' | 'owned', string>
@@ -78,7 +79,7 @@ export function filterFields(
       })
   }
   if (section === 'artists' || section === 'authors') {
-    const noun = section === 'artists' ? 'albums' : 'books'
+    const noun = section === 'artists' ? 'albums' : isSeries(items[0]?.kind) ? 'issues' : 'books'
     fields.push({
       key: 'owned',
       label: 'In library',

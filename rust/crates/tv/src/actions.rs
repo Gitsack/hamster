@@ -1,5 +1,5 @@
 use super::*;
-use axum::routing::{delete, post};
+use axum::routing::{delete, post, put};
 use serde::Deserialize;
 
 pub fn admin_router() -> Router<PgPool> {
@@ -24,8 +24,78 @@ pub fn admin_router() -> Router<PgPool> {
             "/tvshows/{id}/episodes/{episode}/request",
             post(episode_request),
         )
+        .route("/tvshows/{id}/series-type", put(series_type))
         .route("/tvshows/{id}/season/{number}/episodes", post(add))
         .route("/tvshows/{id}/episodes/{episodeId}", delete(remove))
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum SeriesType {
+    Standard,
+    Anime,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Numbering {
+    series_type: SeriesType,
+    /// Replaces the stored names when present.
+    alternate_titles: Option<Vec<String>>,
+}
+
+/// Anime releases count episodes across seasons and use romanized titles.
+async fn series_type(
+    Extension(user): Extension<User>,
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    Json(change): Json<Numbering>,
+) -> Result<Json<Value>, ApiError> {
+    if change.alternate_titles.as_ref().is_some_and(|titles| {
+        titles.len() > 20
+            || titles
+                .iter()
+                .any(|t| t.trim().is_empty() || t.chars().count() > 255)
+    }) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Enter up to 20 titles with at most 255 characters each.",
+        ));
+    }
+    let anime = change.series_type == SeriesType::Anime;
+    let mut tx = editing(&pool, &user, id, false).await?;
+    let (tmdb, known) = sqlx::query_as::<_, (Option<String>, Option<String>)>(
+        "SELECT tmdb_id,alternate_titles::text FROM tv_shows WHERE id=$1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(database_error)?;
+    tx.commit().await.map_err(database_error)?;
+    let empty = known.is_none_or(|t| t.trim_matches('"') == "[]");
+    let titles = match change.alternate_titles {
+        Some(titles) => Some(titles.iter().map(|t| t.trim().to_owned()).collect()),
+        // The switch also works while TMDB is unavailable.
+        None if anime && empty => match tmdb.and_then(|v| v.parse().ok()) {
+            Some(tmdb) => hamster_discovery::video_lookup(&pool, "tv", tmdb, "titles")
+                .await
+                .ok()
+                .map(|raw| hamster_discovery::alternate_titles(&raw)),
+            None => None,
+        },
+        None => None,
+    };
+    let row = sqlx::query_scalar::<_, Value>(
+        "UPDATE tv_shows SET series_type=$2,alternate_titles=coalesce($3::json,alternate_titles),updated_at=now()
+         WHERE id=$1 RETURNING json_build_object('seriesType',series_type,'alternateTitles',alternate_titles)",
+    )
+    .bind(id)
+    .bind(if anime { "anime" } else { "standard" })
+    .bind(titles.map(|t: Vec<String>| json!(t)))
+    .fetch_optional(&pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| missing("TV show not found"))?;
+    Ok(Json(row))
 }
 
 #[derive(Deserialize)]

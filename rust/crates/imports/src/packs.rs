@@ -1,6 +1,7 @@
 //! Review a completed season or album folder. One collection per preview,
 //! one transaction per file, never a background write or an overwrite.
 use super::*;
+use hamster_titles::{Identity, Issue, Series};
 use std::collections::HashSet;
 
 pub(super) fn router() -> Router<PgPool> {
@@ -36,7 +37,18 @@ async fn collections(
             "i.image_url",
             "albums i JOIN artists a ON i.artist_id=a.id JOIN root_folders r ON a.root_folder_id=r.id",
         ),
-        _ => return Err(stale()),
+        // One audiobook, or one comic, manga or magazine series.
+        Kind::Audiobook => (
+            "concat_ws(' · ',a.name,i.title)",
+            "i.cover_url",
+            "books i JOIN authors a ON i.author_id=a.id AND i.kind='audiobook' JOIN root_folders r ON a.root_folder_id=r.id",
+        ),
+        Kind::Book => (
+            "i.name",
+            "i.image_url",
+            "authors i JOIN root_folders r ON i.root_folder_id=r.id AND i.kind<>'author'",
+        ),
+        Kind::Movie => return Err(stale()),
     };
     let sql=format!("SELECT jsonb_build_object('id',i.id,'label',{label},'art',{art}) FROM {join} WHERE
       (r.media_type=$1 OR r.media_type IS NULL) AND (r.path=$2 OR starts_with(r.path,$2||'/'))
@@ -101,10 +113,32 @@ async fn catalog(pool: &PgPool, input: &Input) -> Result<Vec<Row>, Error> {
             "i.title",
             "a.title",
         ),
-        _ => return Err(invalid("Choose an album or a TV show.")),
+        Kind::Audiobook => ("i.id", "0,0", "i.title", "p.name"),
+        Kind::Book => (
+            "p.id",
+            "CASE p.kind WHEN 'comic' THEN 1 WHEN 'manga' THEN 2 WHEN 'magazine' THEN 3 ELSE 0 END,0",
+            "coalesce(i.issue,'')",
+            "p.name",
+        ),
+        Kind::Movie => {
+            return Err(invalid(
+                "Choose an album, a TV show, a series or an audiobook.",
+            ));
+        }
     };
-    let sql=format!("SELECT i.id,{},r.path,{title},{number},{parent}, coalesce(i.has_file,false) OR EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id)
-        FROM {} WHERE {group}=$1 AND (r.media_type=$2 OR r.media_type IS NULL) ORDER BY {number},i.id LIMIT 10001",s.label,s.join,f=s.file);
+    // Parts of an audiobook can be added until every file is registered.
+    let part = if input.kind == Kind::Audiobook {
+        " AND part_number IS NULL"
+    } else {
+        ""
+    };
+    let owned = if part.is_empty() {
+        "coalesce(i.has_file,false) OR"
+    } else {
+        ""
+    };
+    let sql=format!("SELECT i.id,{},r.path,{title},{number},{parent}, {owned} EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id{part})
+        FROM {} WHERE {} AND {group}=$1 AND (r.media_type=$2 OR r.media_type IS NULL) ORDER BY 5,6,i.id LIMIT 10001",s.label,s.join,s.filter,f=s.file);
     let rows = sqlx::query_as::<_, Row>(&sql)
         .bind(input.collection)
         .bind(s.media)
@@ -141,12 +175,12 @@ fn valid_folder(s: &str) -> bool {
 // download is limited to usenet clients so a torrent can keep seeding.
 async fn source_state(pool: &PgPool, folder: &Path, input: &Input) -> Result<Option<Uuid>, Error> {
     let paths=sqlx::query_as::<_,(Uuid,String,String,Option<Uuid>,Option<String>,bool)>(
-        "SELECT d.id,d.output_path,d.status,CASE WHEN $2='tv' AND d.episode_id IS NULL THEN d.tv_show_id WHEN $2='music' THEN d.album_id END,c.type,
+        "SELECT d.id,d.output_path,d.status,CASE WHEN $2='tv' AND d.episode_id IS NULL THEN d.tv_show_id WHEN $2='music' THEN d.album_id WHEN $2='books' AND $3 THEN d.book_id END,c.type,
          coalesce(d.progress=100 AND d.remaining_bytes=0 AND d.error_message IS NULL AND d.completed_at < now()-interval '1 minute',false)
          FROM downloads d LEFT JOIN download_clients c ON c.id=d.download_client_id
          WHERE d.output_path IS NOT NULL AND (rtrim(d.output_path,'/')=$1 OR starts_with(d.output_path,$1||'/')
          OR starts_with($1,rtrim(d.output_path,'/')||'/')) LIMIT 201")
-        .bind(folder.to_str()).bind(input.kind.spec().media).fetch_all(pool).await.map_err(db)?;
+        .bind(folder.to_str()).bind(input.kind.spec().media).bind(input.kind==Kind::Audiobook).fetch_all(pool).await.map_err(db)?;
     if paths.len() > 200 {
         return Err(invalid(
             "Too many overlapping downloads. Choose a smaller folder.",
@@ -189,7 +223,18 @@ fn normalized(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-fn target(path: &str, kind: Kind, rows: &[Row]) -> Result<(usize, bool), &'static str> {
+type Identities = HashMap<Uuid, Identity>;
+fn series(row: &Row) -> Option<Series> {
+    [Series::Comic, Series::Manga, Series::Magazine]
+        .get(usize::try_from(row.4).ok()?.checked_sub(1)?)
+        .copied()
+}
+fn target(
+    path: &str,
+    kind: Kind,
+    rows: &[Row],
+    identities: &Identities,
+) -> Result<(usize, bool), &'static str> {
     let stem = normalized(
         Path::new(path)
             .file_stem()
@@ -206,7 +251,28 @@ fn target(path: &str, kind: Kind, rows: &[Row]) -> Result<(usize, bool), &'stati
     }
     let context = format!(" {} ", normalized(path));
     let mut candidates = Vec::new();
-    if kind == Kind::Episode {
+    let file = Path::new(path)
+        .file_name()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default();
+    if kind == Kind::Audiobook {
+        return if rows.first().is_some_and(|r| r.7) {
+            Err("Already in library")
+        } else {
+            Ok((
+                0,
+                context.contains(&format!(" {} ", normalized(&rows[0].3))),
+            ))
+        };
+    }
+    for (i, r) in rows.iter().enumerate() {
+        if identities.get(&r.0).is_some_and(|item| item.matches(file)) {
+            candidates.push((i, true))
+        }
+    }
+    if !candidates.is_empty() || kind == Kind::Book {
+        // Use the special numbering only.
+    } else if kind == Kind::Episode {
         let codes = stem
             .split_whitespace()
             .filter_map(|s| {
@@ -254,10 +320,15 @@ fn target(path: &str, kind: Kind, rows: &[Row]) -> Result<(usize, bool), &'stati
     }
 }
 
-fn filename(row: &Row, kind: Kind, path: &Path) -> String {
+fn filename(row: &Row, kind: Kind, path: &Path, part: Option<i32>) -> String {
     let extension = path.extension().unwrap_or_default().to_string_lossy();
     let name = if kind == Kind::Episode {
         format!("{} - S{:02}E{:02}", row.6, row.4, row.5)
+    } else if let Some(issue) = series(row).and_then(|kind| Issue::parse(kind, &row.3)) {
+        issue.title(&row.6)
+    } else if kind == Kind::Audiobook {
+        let part = part.map(|n| format!(" - Part {n:03}")).unwrap_or_default();
+        format!("{} - {}{part}", row.6, row.3)
     } else {
         row.1.clone()
     };
@@ -265,12 +336,44 @@ fn filename(row: &Row, kind: Kind, path: &Path) -> String {
     let base = safe.trim().trim_matches('.');
     format!("{base}.{extension}")
 }
-fn inspect(batch: &mut Batch, rows: Vec<Row>, walk: scan::Walk) -> Result<Vec<Value>, Error> {
+/// Audiobooks come as one file per chapter.
+fn limit(kind: Kind) -> usize {
+    if kind == Kind::Audiobook { 500 } else { 100 }
+}
+/// Compare digits by value, so "Chapter 2" precedes "Chapter 10".
+fn natural(path: &str) -> Vec<(u64, String)> {
+    let mut key = vec![(0u64, String::new())];
+    let mut digits = false;
+    for c in path.to_lowercase().chars() {
+        if let Some(n) = c.to_digit(10) {
+            if !digits {
+                key.push((0, String::new()))
+            }
+            let last = key.last_mut().expect("starts with one entry");
+            last.0 = last.0.saturating_mul(10).saturating_add(n.into());
+        } else {
+            key.last_mut().expect("starts with one entry").1.push(c);
+        }
+        digits = c.is_ascii_digit();
+    }
+    key
+}
+fn inspect(
+    batch: &mut Batch,
+    rows: Vec<Row>,
+    identities: Identities,
+    mut walk: scan::Walk,
+) -> Result<Vec<Value>, Error> {
+    let max = limit(batch.input.kind);
+    let parts = batch.input.kind == Kind::Audiobook && walk.paths.len() > 1;
+    if parts {
+        walk.paths.sort_by_cached_key(|path| natural(path));
+    }
     let mut items = Vec::new();
     let mut groups = HashMap::<Uuid, usize>::new();
     let mut paths = HashMap::<String, usize>::new();
-    batch.complete = !walk.truncated && walk.skipped == 0 && walk.paths.len() <= 100;
-    for (index, relative) in walk.paths.into_iter().take(100).enumerate() {
+    batch.complete = !walk.truncated && walk.skipped == 0 && walk.paths.len() <= max;
+    for (index, relative) in walk.paths.into_iter().take(max).enumerate() {
         let path = format!("{}/{}", batch.input.folder, relative);
         let source = batch.downloads.join(&path);
         let mut item = json!({"source":relative});
@@ -280,9 +383,10 @@ fn inspect(batch: &mut Batch, rows: Vec<Row>, walk: scan::Walk) -> Result<Vec<Va
             {
                 return Err("Unsafe or remapped path");
             }
-            let (i, strong) = target(&path, batch.input.kind, &rows)?;
+            let (i, strong) = target(&path, batch.input.kind, &rows, &identities)?;
             let row = &rows[i];
-            let name = filename(row, batch.input.kind, &source);
+            let part = parts.then_some(index as i32 + 1);
+            let name = filename(row, batch.input.kind, &source, part);
             let dir = Path::new(&row.2);
             item["target"] = json!(row.1);
             item["destination"] = json!(dir.join(&name));
@@ -315,6 +419,7 @@ fn inspect(batch: &mut Batch, rows: Vec<Row>, walk: scan::Walk) -> Result<Vec<Va
                     target: (row.0, row.1.clone(), row.2.clone()),
                     source,
                     link_in_place: false,
+                    part,
                     stamp: pair.stamp,
                     user: batch.user,
                     created: batch.when,
@@ -333,7 +438,7 @@ fn inspect(batch: &mut Batch, rows: Vec<Row>, walk: scan::Walk) -> Result<Vec<Va
         items.push(item)
     }
     for (index, choice) in &batch.choices {
-        if groups[&choice.plan.target.0] > 1 || paths[&choice.name.to_lowercase()] > 1 {
+        if (!parts && groups[&choice.plan.target.0] > 1) || paths[&choice.name.to_lowercase()] > 1 {
             items[*index]["duplicate"] = json!(true);
             batch.complete = false;
         }
@@ -385,6 +490,12 @@ async fn prepare(
     }
     let download = source_state(pool, &folder, &input).await?;
     let rows = catalog(pool, &input).await?;
+    let ids = rows.iter().map(|r| r.0).collect::<Vec<_>>();
+    let mut conn = pool.acquire().await.map_err(db)?;
+    let identities = hamster_titles::identities(&mut conn, input.kind.spec().media, &ids)
+        .await
+        .map_err(db)?;
+    drop(conn);
     let slot = SCAN
         .try_acquire()
         .map_err(|_| fail(StatusCode::TOO_MANY_REQUESTS, "A scan is running."))?;
@@ -402,9 +513,8 @@ async fn prepare(
         let _slot = slot;
         let walk =
             scan::walk_formats(&folder, batch.input.kind.spec().extensions).map_err(file_error)?;
-        let mut response =
-            json!({"partial":walk.truncated||walk.skipped>0||walk.paths.len()>100,"files":[]});
-        response["files"] = Value::Array(inspect(&mut batch, rows, walk)?);
+        let mut response = json!({"partial":walk.truncated||walk.skipped>0||walk.paths.len()>limit(batch.input.kind),"files":[]});
+        response["files"] = Value::Array(inspect(&mut batch, rows, identities, walk)?);
         Ok::<_, Error>((batch, response))
     });
     tokio::time::timeout(Duration::from_secs(10), task)
@@ -454,7 +564,7 @@ async fn confirm(
 fn checked(batch: &Batch, input: &Confirm) -> Result<(), Error> {
     if input.move_sources != (batch.input.method == Method::Move)
         || input.selected.is_empty()
-        || input.selected.len() > 100
+        || input.selected.len() > limit(batch.input.kind)
     {
         return Err(stale());
     }
@@ -462,7 +572,9 @@ fn checked(batch: &Batch, input: &Confirm) -> Result<(), Error> {
     let mut paths = HashSet::new();
     for index in &input.selected {
         let entry = batch.choices.get(index).ok_or_else(stale)?;
-        if !ids.insert(entry.plan.target.0) || !paths.insert(entry.name.to_lowercase()) {
+        if (entry.plan.part.is_none() && !ids.insert(entry.plan.target.0))
+            || !paths.insert(entry.name.to_lowercase())
+        {
             return Err(invalid("Choose one file per destination."));
         }
     }
@@ -542,7 +654,7 @@ async fn commit(pool: &PgPool, mut batch: Batch, input: Confirm) -> Reply {
         && let Some(id) = batch.download
         && folder_unchanged(folder.clone(), batch.input.kind, expected).await
     {
-        let updated=sqlx::query("UPDATE downloads SET status='completed',updated_at=now() WHERE id=$1 AND status='importing' AND rtrim(output_path,'/')=$2 AND episode_id IS NULL AND progress=100 AND remaining_bytes=0 AND error_message IS NULL AND completed_at < now()-interval '1 minute' AND (CASE WHEN $3='tv' THEN tv_show_id ELSE album_id END)=$4")
+        let updated=sqlx::query("UPDATE downloads SET status='completed',updated_at=now() WHERE id=$1 AND status='importing' AND rtrim(output_path,'/')=$2 AND episode_id IS NULL AND progress=100 AND remaining_bytes=0 AND error_message IS NULL AND completed_at < now()-interval '1 minute' AND (CASE WHEN $3='tv' THEN tv_show_id WHEN $3='books' THEN book_id ELSE album_id END)=$4")
             .bind(id).bind(folder.to_str()).bind(batch.input.kind.spec().media).bind(batch.input.collection)
             .execute(pool).await.map_err(db)?;
         closed = updated.rows_affected() == 1;
@@ -588,11 +700,16 @@ mod tests {
         );
         let rows = [episode];
         assert_eq!(
-            target("Ordinary.Days.S01E01.mkv", Kind::Episode, &rows),
+            target(
+                "Ordinary.Days.S01E01.mkv",
+                Kind::Episode,
+                &rows,
+                &HashMap::new()
+            ),
             Ok((0, true))
         );
         assert_eq!(
-            target("Unknown.S01E01.mp4", Kind::Episode, &rows),
+            target("Unknown.S01E01.mp4", Kind::Episode, &rows, &HashMap::new()),
             Ok((0, false))
         );
         for s in [
@@ -601,7 +718,7 @@ mod tests {
             "S01E01-E02.mp4",
             "S01E01.S01E02.mp4",
         ] {
-            assert!(target(s, Kind::Episode, &rows).is_err());
+            assert!(target(s, Kind::Episode, &rows, &HashMap::new()).is_err());
         }
         for s in [
             "",

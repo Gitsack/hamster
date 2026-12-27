@@ -1,6 +1,7 @@
 //! Mount behind the administrator and write guards. Release URLs and API keys
 //! stay server-side; the browser can only submit a short-lived opaque ticket.
 mod handoff;
+mod issues;
 mod management;
 mod provider;
 mod targeted;
@@ -45,6 +46,7 @@ pub fn router() -> Router<PgPool> {
         .merge(management::router())
         .merge(targeted::selection::automation::router())
         .merge(targeted::router())
+        .merge(issues::router())
         .route("/indexers/search", get(search))
         .route("/queue/grab", post(grab))
 }
@@ -88,41 +90,26 @@ async fn search(
     State(pool): State<PgPool>,
     Query(search): Query<Search>,
 ) -> Result<Json<Value>, Error> {
-    run_search(user, pool, search.q, None).await
+    run_search(user, pool, vec![search.q], None).await
 }
 
 async fn run_search(
     user: User,
     pool: PgPool,
-    query: String,
+    queries: Vec<String>,
     context: Option<Context>,
 ) -> Result<Json<Value>, Error> {
     let slot = SEARCHES
         .try_acquire()
         .map_err(|_| error(StatusCode::TOO_MANY_REQUESTS, "Search busy"))?;
-    let query = query.trim();
-    if query.is_empty() || query.len() > 256 {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "Enter a shorter, nonempty query",
-        ));
-    }
     let sources = provider::sources(&pool).await?;
     let clients=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'name',name,'type',type,'protocol',
         CASE WHEN type IN ('sabnzbd','nzbget') THEN 'usenet' ELSE 'torrent' END)
         FROM download_clients WHERE enabled AND type IN ('sabnzbd','nzbget','qbittorrent','transmission','deluge') ORDER BY priority,name")
         .fetch_all(&pool).await.map_err(db)?;
     let count = sources.len();
-    let mut tasks = JoinSet::new();
-    for (priority, src) in sources.into_iter().enumerate() {
-        let q = query.to_owned();
-        tasks.spawn(async move { (priority, src.id, src.name.clone(), src.search(&q).await) });
-    }
-    let mut groups = Vec::new();
-    while let Some(Ok(group)) = tasks.join_next().await {
-        groups.push(group)
-    }
-    groups.sort_by_key(|g| g.0);
+    let categories = context.as_ref().map(|c| c.categories).unwrap_or_default();
+    let groups = query_sources(sources, queries, categories).await?;
     // Keep regex parsing and scoring off the HTTP executor. Acquire the shared
     // ticket cache only after scoring all hits.
     tokio::task::spawn_blocking(move || {
@@ -131,6 +118,38 @@ async fn run_search(
     })
     .await
     .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Search unavailable"))?
+}
+
+/// Ask every source at once. Keep their configured order in the result.
+async fn query_sources(
+    sources: Vec<provider::Source>,
+    queries: Vec<String>,
+    categories: provider::Categories,
+) -> Result<Vec<Group>, Error> {
+    let queries = queries
+        .iter()
+        .map(|q| q.trim().to_owned())
+        .collect::<Vec<_>>();
+    if queries.is_empty() || queries.iter().any(|q| q.is_empty() || q.len() > 256) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Enter a shorter, nonempty query",
+        ));
+    }
+    let mut tasks = JoinSet::new();
+    for (priority, src) in sources.into_iter().enumerate() {
+        let q = queries.clone();
+        tasks.spawn(async move {
+            let hits = src.search_all(&q, categories).await;
+            (priority, src.id, src.name, hits)
+        });
+    }
+    let mut groups = Vec::new();
+    while let Some(Ok(group)) = tasks.join_next().await {
+        groups.push(group)
+    }
+    groups.sort_by_key(|g| g.0);
+    Ok(groups)
 }
 
 type Group = (usize, Uuid, String, Result<Vec<provider::Hit>, ()>);

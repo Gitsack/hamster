@@ -10,7 +10,7 @@ WITH releases(kind,section,id,target,title,description,day,owned,requested,art,t
     EXISTS(SELECT FROM track_files f WHERE f.album_id=a.id),a.requested,a.image_url,NULL
   FROM albums a JOIN artists ar ON ar.id=a.artist_id
   UNION ALL
-  SELECT 'book','books',b.id,b.id,a.name||' - '||b.title,b.overview,b.release_date::date,b.has_file,b.requested,b.cover_url,NULL
+  SELECT 'book','books',b.id,b.id,CASE WHEN a.kind='author' THEN a.name||' - ' ELSE '' END||b.title,b.overview,b.release_date::date,b.has_file,b.requested,b.cover_url,NULL
   FROM books b JOIN authors a ON a.id=b.author_id
 )
 SELECT json_build_object('uid',kind||'-'||id||'@hamster','mediaType',kind,'section',section,'id',target,

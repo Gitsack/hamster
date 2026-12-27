@@ -32,6 +32,7 @@ export type LibraryItem = {
   seriesName?: string | null
   subtitle?: string
   progress?: string
+  kind?: string
   partial?: boolean
   creator?: Target & { title: string }
   id: string
@@ -54,6 +55,9 @@ export type ItemDetail = LibraryItem &
     rows?: DetailRow[]
     facts?: { label: string; value: string }[]
     backdropUrl: string | null
+    seriesType?: string
+    alternateTitles?: string[]
+    providerLinked?: boolean
     movieFile: {
       id?: string
       path: string

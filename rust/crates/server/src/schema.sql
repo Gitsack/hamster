@@ -100,7 +100,10 @@ CREATE TABLE public.authors (
     updated_at timestamp with time zone,
     needs_review boolean DEFAULT false,
     monitored boolean DEFAULT false NOT NULL,
-    monitored_at timestamp with time zone
+    monitored_at timestamp with time zone,
+    kind character varying(16) DEFAULT 'author'::character varying NOT NULL,
+    external_id character varying(255),
+    CONSTRAINT authors_kind_check CHECK (((kind)::text = ANY ((ARRAY['author'::character varying, 'comic'::character varying, 'manga'::character varying, 'magazine'::character varying])::text[])))
 );
 CREATE TABLE public.blacklisted_releases (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -127,7 +130,8 @@ CREATE TABLE public.book_files (
     quality character varying(255),
     date_added timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone
+    updated_at timestamp with time zone,
+    part_number integer
 );
 CREATE TABLE public.books (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -153,7 +157,12 @@ CREATE TABLE public.books (
     has_file boolean DEFAULT false,
     added_at timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone
+    updated_at timestamp with time zone,
+    kind character varying(16) DEFAULT 'ebook'::character varying NOT NULL,
+    issue character varying(32),
+    narrator character varying(255),
+    duration_minutes integer,
+    CONSTRAINT books_kind_check CHECK (((kind)::text = ANY ((ARRAY['ebook'::character varying, 'audiobook'::character varying, 'comic'::character varying, 'manga'::character varying, 'magazine'::character varying])::text[])))
 );
 CREATE TABLE public.custom_formats (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -397,7 +406,11 @@ CREATE TABLE public.movies (
     updated_at timestamp with time zone,
     needs_review boolean DEFAULT false,
     monitored boolean DEFAULT false NOT NULL,
-    original_language character varying(10)
+    original_language character varying(10),
+    kind character varying(16) DEFAULT 'movie'::character varying NOT NULL,
+    artist_name character varying(255),
+    musicbrainz_id character varying(64),
+    CONSTRAINT movies_kind_check CHECK (((kind)::text = ANY ((ARRAY['movie'::character varying, 'music_video'::character varying])::text[])))
 );
 CREATE TABLE public.notification_history (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -845,6 +858,7 @@ CREATE INDEX api_keys_user_id_index ON public.api_keys USING btree (user_id);
 CREATE INDEX artists_monitored_index ON public.artists USING btree (monitored);
 CREATE INDEX artists_musicbrainz_id_index ON public.artists USING btree (musicbrainz_id);
 CREATE INDEX artists_name_index ON public.artists USING btree (name);
+CREATE UNIQUE INDEX authors_external_id_unique ON public.authors USING btree (external_id) WHERE (external_id IS NOT NULL);
 CREATE INDEX blacklisted_releases_album_id_index ON public.blacklisted_releases USING btree (album_id);
 CREATE INDEX blacklisted_releases_book_id_index ON public.blacklisted_releases USING btree (book_id);
 CREATE INDEX blacklisted_releases_episode_id_index ON public.blacklisted_releases USING btree (episode_id);
@@ -852,6 +866,7 @@ CREATE INDEX blacklisted_releases_expires_at_index ON public.blacklisted_release
 CREATE INDEX blacklisted_releases_guid_indexer_index ON public.blacklisted_releases USING btree (guid, indexer);
 CREATE INDEX blacklisted_releases_movie_id_index ON public.blacklisted_releases USING btree (movie_id);
 CREATE INDEX books_author_id_index ON public.books USING btree (author_id);
+CREATE UNIQUE INDEX books_author_issue_unique ON public.books USING btree (author_id, issue) WHERE (issue IS NOT NULL);
 CREATE INDEX books_has_file_index ON public.books USING btree (has_file);
 CREATE INDEX books_requested_has_file_index ON public.books USING btree (requested, has_file);
 CREATE INDEX books_requested_index ON public.books USING btree (requested);
@@ -1104,5 +1119,6 @@ INSERT INTO public.adonis_schema (id, name, batch, migration_time) VALUES (62, '
 INSERT INTO public.adonis_schema (id, name, batch, migration_time) VALUES (63, 'database/migrations/1781000000009_versions_for_episodes', 1, now());
 INSERT INTO public.adonis_schema (id, name, batch, migration_time) VALUES (64, 'database/migrations/1781000000010_add_keep_only_to_media_versions', 1, now());
 INSERT INTO public.adonis_schema (id, name, batch, migration_time) VALUES (65, 'database/migrations/1781000000011_unique_active_download_external_id', 1, now());
+INSERT INTO public.adonis_schema (id, name, batch, migration_time) VALUES (66, 'database/migrations/1781000000012_media_formats', 1, now());
 INSERT INTO public.adonis_schema_versions (version) VALUES (2);
-SELECT pg_catalog.setval('public.adonis_schema_id_seq', 65, true);
+SELECT pg_catalog.setval('public.adonis_schema_id_seq', 66, true);

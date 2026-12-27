@@ -35,7 +35,9 @@ type Data = {
   mediaType?: Kind | null
   enabledMediaTypes?: Kind[]
   hasTmdbApiKey?: boolean
+  hasComicVineApiKey?: boolean
   tmdbManaged?: boolean
+  comicVineManaged?: boolean
   items?: Item[]
   cutoff?: number
   upgradeAllowed?: boolean
@@ -101,7 +103,7 @@ const presets: Record<Kind, string[]> = {
     'AAC 256',
     'OGG Vorbis',
   ],
-  books: ['EPUB', 'PDF', 'MOBI', 'AZW3', 'CBZ', 'CBR'],
+  books: ['EPUB', 'PDF', 'MOBI', 'AZW3', 'CBZ', 'CBR', 'M4B', 'MP3', 'FLAC'],
 }
 function summary(row: Data) {
   return (
@@ -515,6 +517,24 @@ function Editor({
                     }
                   />
                   <small>Used for movie and TV search, recommendations and trailers.</small>
+                </label>
+                <label>
+                  ComicVine API key
+                  <input
+                    name="comicVineApiKey"
+                    type="password"
+                    autoComplete="new-password"
+                    maxLength={255}
+                    disabled={row.comicVineManaged}
+                    placeholder={
+                      row.comicVineManaged
+                        ? 'Configured by server'
+                        : row.hasComicVineApiKey
+                          ? 'Leave blank to keep current key'
+                          : 'Optional'
+                    }
+                  />
+                  <small>Used to search comics and list their issues.</small>
                 </label>
                 {(Object.keys(media) as Kind[]).map((k) => (
                   <label key={k}>

@@ -6,7 +6,7 @@ WITH favorites AS (
  GROUP BY 1
 ), candidates AS (
  SELECT m.*,coalesce((SELECT max(affinity) FROM favorites WHERE strpos(lower(m.genres::text),genre)>0),0) fit
- FROM movies m WHERE m.has_file AND ($2::int IS NULL OR m.runtime BETWEEN 1 AND $2)
+ FROM movies m WHERE m.has_file AND m.kind='movie' AND ($2::int IS NULL OR m.runtime BETWEEN 1 AND $2)
  AND ($3='' OR strpos(lower(m.genres::text),lower($3))>0)
  AND NOT EXISTS (SELECT FROM recommendation_feedback f WHERE f.user_id=$1 AND f.media_type='movie'
   AND f.external_id=m.tmdb_id AND f.action='skipped')

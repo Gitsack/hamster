@@ -211,11 +211,16 @@ pub async fn search(pool: &PgPool, kind: Kind, q: &str) -> Result<Vec<Metadata>,
         .collect())
 }
 
-pub async fn seasons(pool: &PgPool, id: &str) -> Result<Vec<Group>, Error> {
+/// Anime releases use romanized titles, listed as alternatives on TMDB.
+fn show(id: &str) -> String {
+    format!("tv/{id}?append_to_response=alternative_titles")
+}
+
+pub async fn seasons(pool: &PgPool, id: &str) -> Result<(Vec<Group>, Value), Error> {
     let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
     timeout(Duration::from_secs(55), async {
         let c = client()?;
-        let data = tmdb(pool, &c, &format!("tv/{id}"), None).await?;
+        let data = tmdb(pool, &c, &show(id), None).await?;
         let rows = data["seasons"].as_array().ok_or_else(upstream)?;
         if rows.len() > 80 {
             return Err(bad("Over 80 seasons. Add manually instead."));
@@ -252,7 +257,7 @@ pub async fn seasons(pool: &PgPool, id: &str) -> Result<Vec<Group>, Error> {
                 entries,
             });
         }
-        Ok(groups)
+        Ok((groups, data))
     })
     .await
     .map_err(|_| upstream())?
@@ -358,8 +363,12 @@ pub async fn metadata(pool: &PgPool, kind: Kind, id: &str, related: bool) -> Res
     let c = client()?;
     match kind {
         Movies | Tvshows => {
-            let category = if kind == Movies { "movie" } else { "tv" };
-            tmdb(pool, &c, &format!("{category}/{id}"), None).await
+            let path = if kind == Movies {
+                format!("movie/{id}")
+            } else {
+                show(id)
+            };
+            tmdb(pool, &c, &path, None).await
         }
         Books | Authors => {
             let suffix = if related {
@@ -701,6 +710,7 @@ pub async fn video_lookup(
         "collection" if kind == "movie" && id > 0 => format!("collection/{id}"),
         "person" if id > 0 => format!("person/{id}?append_to_response={kind}_credits"),
         "extras" if id > 0 => format!("{kind}/{id}?append_to_response=credits,videos"),
+        "titles" if kind == "tv" && id > 0 => show(&id.to_string()),
         "watch" if id > 0 => format!("{kind}/{id}/watch/providers"),
         op if id > 0
             && kind == "tv"

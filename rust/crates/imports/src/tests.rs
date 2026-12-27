@@ -83,6 +83,7 @@ async fn run(link: bool) {
                 source: relative.clone(),
                 stamp: stamp.clone(),
                 link_in_place: true,
+                part: None,
                 created: Instant::now(),
             };
             fs::write(&source, b"changed size").unwrap();
@@ -107,6 +108,7 @@ async fn run(link: bool) {
             source: if link { relative } else { source.clone() },
             stamp,
             link_in_place: link,
+            part: None,
             created: Instant::now(),
         };
         let _result = record(pool.clone(), staged, plan, dst.clone())

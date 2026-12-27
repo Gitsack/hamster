@@ -40,7 +40,7 @@ Replace the example email with yours. Use an unprivileged user with access to th
 
 ## Native setup and migration checks
 
-Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg 7+ with ffprobe. Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
+Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg 7+ with ffprobe. Covers from comic, EPUB and PDF files also need `bsdtar` (libarchive-tools) and `pdftoppm` (poppler-utils). Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
 
 ```bash
 npm --prefix web ci
@@ -64,6 +64,7 @@ The native server starts **read-only**. Use an existing migrated database with a
 | HAMSTER_RESTORE_URL | unset | Optional separate, empty PostgreSQL database for a restore drill. The database name must start with hamster_recovery_. |
 | BACKUP_PATH | unset | Private directory for pg_dump archives outside web and media roots |
 | TMDB_API_KEY | saved key | Override the TMDB key stored in Settings → Media → Libraries |
+| COMICVINE_API_KEY | saved key | Override the ComicVine key stored in Settings → Media → Libraries. Needed only to search comics online |
 | SECURE_COOKIES | false | Set to true behind HTTPS |
 
 Standard sessions expire after eight hours or on restart. In Account, an administrator can enable household enrollment for one non-administrator. That member can sign in and enroll a trusted browser for up to 30 days. Changing the policy, signing out or restarting invalidates enrollment. No IP-based automatic sign-in is enabled. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against Adonis.
@@ -72,6 +73,7 @@ Standard sessions expire after eight hours or on restart. In Account, an adminis
 
 The Rust client uses new endpoints where workflows changed. Existing integrations should test their requests against a disposable copy. The original create routes accept supported catalog inputs. Search-on-add flags do not dispatch a release. Existing and new library requests can qualify for background searches when an administrator enables automation. Album creation does not dispatch individual songs. Removing a file keeps it on disk unless an administrator explicitly confirms permanent deletion. See [the API differences](COMPATIBILITY.md) before migrating. A raw API replacement for third-party clients is still in progress. The original route audit runs against a disposable server as a guest. A protected response confirms routing only. It cannot certify matching payloads or behavior.
 
+- [Anime, audiobooks, comics, manga, magazines and music videos](crates/editions/README.md) share the TV, book and movie libraries.
 - Direct playback supports byte ranges. FFmpeg provides CPU transcoding, HLS on supported browsers and an MP4 fallback. The music queue stays on this device. A writable server also remembers up to 50 playback positions per account, displaying the last 30 days. Use the × on a Continue playing card to remove that position. Embedded text subtitles are converted on demand to WebVTT. Track settings filter the player menu. Original tracks are left intact. GPU encoding, bitmap captions and automatic subtitle sidecar management remain outside this build.
 - [Release selection](crates/search/README.md) scores against profiles and custom formats. Manual selection requires confirmation. Settings → Automation can check approved requests in the background and optionally look for better copies of monitored videos. Each library starts in Manual. Legacy RSS searches and the full Adonis scheduler remain outstanding. The Rust task controls manage the download monitor. Other scheduled tasks are visible for reference.
 - The monitor covers SABnzbd, NZBGet, Transmission, Deluge and qBittorrent. NZBGet cancellation is disabled. See [import safeguards](crates/imports/README.md) for directory, album and ambiguous downloads. **File links** disconnects records without erasing media. Recoverable download cleanup requires a writable download mount. The Compose default mounts downloads read-only.

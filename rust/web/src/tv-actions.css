@@ -2,6 +2,7 @@ dialog.episode-editor {
   margin: auto;
   inset: 0;
   width: min(620px, 96vw);
+  height: fit-content;
   max-height: 90dvh;
   overflow: auto;
   overscroll-behavior: contain;
@@ -114,4 +115,22 @@ dialog.episode-editor {
 }
 .episode-editor button.episode-remove:hover {
   color: var(--red);
+}
+.episode-editor form small,
+.episode-editor li > small {
+  color: var(--dim);
+}
+.episode-editor li label {
+  flex: 1;
+  color: var(--ink);
+}
+.episode-editor .episode-check input {
+  height: auto;
+  flex: none;
+  accent-color: var(--accent);
+}
+.episode-editor .episode-danger {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
 }

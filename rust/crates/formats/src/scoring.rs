@@ -271,7 +271,9 @@ fn bucket(
 ) -> (usize, Option<&'static str>) {
     let (names, id): (&[&str], usize) = match media {
         "books" => (
-            &["EPUB", "PDF", "MOBI", "AZW3", "CBZ", "CBR"],
+            &[
+                "EPUB", "PDF", "MOBI", "AZW3", "CBZ", "CBR", "M4B", "MP3", "FLAC",
+            ],
             first!(t,
                 r"\bepub\b" => 1,
                 r"\bmobi\b" => 3,
@@ -279,6 +281,9 @@ fn bucket(
                 r"\bcbz\b" => 5,
                 r"\bcbr\b" => 6,
                 r"\bpdf\b" => 2,
+                r"\bm4b\b" => 7,
+                r"\bmp3\b" => 8,
+                r"\bflac\b" => 9,
             )
             .unwrap_or(0),
         ),

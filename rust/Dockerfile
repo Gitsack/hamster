@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:trixie-slim
 COPY install-postgres-client.sh /tmp/
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg gosu tini tzdata && sh /tmp/install-postgres-client.sh && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg gosu libarchive-tools poppler-utils tini tzdata && sh /tmp/install-postgres-client.sh && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=ui /ui/dist/ web/dist/
 COPY --from=backend /server /usr/local/bin/hamster-server
