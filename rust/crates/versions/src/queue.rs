@@ -103,7 +103,7 @@ pub(super) async fn launch(pool: PgPool, profile_id: Uuid, scope: Scope, limit: 
             ORDER BY e.season_number,e.episode_number,e.id LIMIT $5")
             .bind(show).bind(episode).bind(season).bind(&profile.label).bind(limit).fetch_all(&mut *tx).await.map_err(db)?,
         Scope::Movies|Scope::Movie(_)=>sqlx::query_scalar(
-            "SELECT m.id FROM movies m WHERE ($1::uuid IS NULL OR m.id=$1)
+            "SELECT m.id FROM movies m WHERE (m.id=$1 OR ($1::uuid IS NULL AND m.kind='movie'))
             AND EXISTS(SELECT 1 FROM movie_files f WHERE f.movie_id=m.id AND f.version_label IS NULL)
             AND ($1 IS NOT NULL OR NOT EXISTS(SELECT 1 FROM media_versions v WHERE v.movie_id=m.id AND v.label=$2))
             ORDER BY m.sort_title,m.id LIMIT $3")

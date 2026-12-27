@@ -107,7 +107,7 @@ async fn unlink(
     let mut tx = pool.begin().await.map_err(db)?;
     let lock = match kind {
         Kind::Movie => "SELECT id FROM movies WHERE id=$1 FOR UPDATE",
-        Kind::Book => "SELECT id FROM books WHERE id=$1 FOR UPDATE",
+        Kind::Book | Kind::Audiobook => "SELECT id FROM books WHERE id=$1 FOR UPDATE",
         Kind::Episode => "SELECT id FROM episodes WHERE id=$1 AND tv_show_id=$2 FOR UPDATE",
         Kind::Track => "SELECT id FROM albums WHERE id=$1 FOR UPDATE",
     };
@@ -154,7 +154,9 @@ async fn unlink(
     }
     let update = match kind {
         Kind::Movie => "UPDATE movies SET has_file=false,updated_at=now() WHERE id=$1",
-        Kind::Book => "UPDATE books SET has_file=false,updated_at=now() WHERE id=$1",
+        Kind::Book | Kind::Audiobook => {
+            "UPDATE books SET has_file=false,updated_at=now() WHERE id=$1"
+        }
         Kind::Episode => {
             "UPDATE episodes SET has_file=false,episode_file_id=NULL,updated_at=now() WHERE id=$1"
         }
@@ -188,7 +190,7 @@ async fn reconcile(pool: &PgPool) -> Reply {
         let s = kind.spec();
         let predicate = match kind {
             Kind::Movie => "f.movie_id=i.id",
-            Kind::Book => "f.book_id=i.id",
+            Kind::Book | Kind::Audiobook => "f.book_id=i.id",
             Kind::Episode => "f.episode_id=i.id AND f.tv_show_id=i.tv_show_id",
             Kind::Track => {
                 "f.album_id=i.album_id AND (f.track_id=i.id OR (f.track_id IS NULL AND f.id=i.track_file_id))"

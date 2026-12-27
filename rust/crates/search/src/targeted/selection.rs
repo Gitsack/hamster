@@ -144,7 +144,8 @@ async fn run(
         None
     };
     let query = ctx.query.clone();
-    let Json(mut data) = run_search(user.clone(), pool.clone(), query.clone(), Some(ctx)).await?;
+    let queries = ctx.queries();
+    let Json(mut data) = run_search(user.clone(), pool.clone(), queries, Some(ctx)).await?;
     let results = data["results"]
         .as_array_mut()
         .map(std::mem::take)

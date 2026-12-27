@@ -644,6 +644,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-editions"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hamster-titles",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "hamster-formats"
 version = "0.1.0"
 dependencies = [
@@ -666,6 +681,7 @@ dependencies = [
  "hamster-integrations",
  "hamster-jobs",
  "hamster-playback",
+ "hamster-titles",
  "rustix",
  "serde",
  "serde_json",
@@ -827,6 +843,7 @@ dependencies = [
  "hamster-formats",
  "hamster-integrations",
  "hamster-jobs",
+ "hamster-titles",
  "regex",
  "reqwest",
  "roxmltree",
@@ -849,6 +866,7 @@ dependencies = [
  "hamster-books",
  "hamster-connections",
  "hamster-discovery",
+ "hamster-editions",
  "hamster-formats",
  "hamster-imports",
  "hamster-integrations",
@@ -907,6 +925,16 @@ dependencies = [
  "sqlx",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "hamster-titles"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sqlx",
+ "tokio",
  "uuid",
 ]
 

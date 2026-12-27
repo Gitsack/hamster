@@ -84,6 +84,7 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
         .merge(hamster_account::router())
         .merge(hamster_auth::household::router())
         .merge(hamster_playback::router())
+        .merge(hamster_editions::router())
         .merge(hamster_jobs::router())
         .merge(
             hamster_admin::router()
@@ -92,6 +93,7 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
                 .merge(hamster_integrations::router())
                 .merge(hamster_system::router())
                 .merge(hamster_discovery::router())
+                .merge(hamster_editions::admin_router())
                 .merge(hamster_search::router())
                 .merge(library::router())
                 .merge(review::router())
@@ -126,10 +128,17 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
         .layer(middleware::from_fn_with_state(writable, policy))
         .layer(middleware::map_response(
             |mut response: Response| async move {
-                response.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    header::HeaderValue::from_static("no-store"),
-                );
+                // Relayed covers never change and set their own lifetime.
+                let cover = response
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .is_some_and(|v| v == "private, max-age=2592000");
+                if !cover {
+                    response.headers_mut().insert(
+                        header::CACHE_CONTROL,
+                        header::HeaderValue::from_static("no-store"),
+                    );
+                }
                 response
             },
         ));
@@ -239,6 +248,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if jobs {
         tokio::spawn(hamster_search::run_automation(pool.clone()));
         tokio::spawn(hamster_tv::follow(pool.clone()));
+        tokio::spawn(hamster_editions::run(pool.clone()));
         tokio::spawn(hamster_jobs::run(pool.clone()));
         if enabled("HAMSTER_AUTO_IMPORT") {
             tokio::spawn(hamster_imports::run(pool.clone()));

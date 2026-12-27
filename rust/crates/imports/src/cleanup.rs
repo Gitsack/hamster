@@ -111,13 +111,13 @@ async fn check(
     let (path,kind,target) = sqlx::query_as::<_,(String,String,Uuid)>(&format!("SELECT d.output_path,d.media_type,coalesce(d.movie_id,d.episode_id,d.book_id) {SAFE}
     AND d.id=$1 AND ((d.movie_id IS NOT NULL AND d.media_type='movies') OR (d.episode_id IS NOT NULL AND d.media_type='tv') OR (d.book_id IS NOT NULL AND d.media_type='books')) FOR UPDATE OF d,c"))
     .bind(id).fetch_optional(&mut *conn).await.map_err(db)?.ok_or_else(stale)?;
-    let spec = match kind.as_str() {
+    let media_kind = match kind.as_str() {
         "movies" => Kind::Movie,
         "tv" => Kind::Episode,
         "books" => Kind::Book,
         _ => return Err(stale()),
-    }
-    .spec();
+    };
+    let spec = media_kind.spec();
     let rows=sqlx::query_as::<_,(String,String,i64)>(&format!("SELECT r.path,x.relative_path,x.size_bytes FROM {} JOIN {f}_files x ON x.{f}_id=i.id WHERE i.id=$1 AND i.has_file AND (r.media_type=$2 OR r.media_type IS NULL) LIMIT 2 FOR SHARE OF {},x",spec.join,spec.lock,f=spec.file))
         .bind(target).bind(kind).fetch_all(&mut *conn).await.map_err(db)?;
     let [(root, relative, bytes)] = rows.try_into().map_err(|_| stale())?;
@@ -127,11 +127,7 @@ async fn check(
     if source.file_name() != Some(std::ffi::OsStr::new(&relative))
         || files::local(&downloads).starts_with(files::local(Path::new(&root)))
         || files::local(Path::new(&root)).starts_with(files::local(&downloads))
-        || !source.extension().is_some_and(|ext| {
-            spec.extensions
-                .split_whitespace()
-                .any(|e| ext.eq_ignore_ascii_case(e))
-        })
+        || !media_kind.holds(&source)
     {
         return Err(stale());
     }

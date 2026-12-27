@@ -219,12 +219,13 @@ async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Reply {
             "concat('s',lpad(i.season_number::text,greatest(2,length(i.season_number::text)),'0'),'e',lpad(i.episode_number::text,greatest(2,length(i.episode_number::text)),'0'))",
             "p.title",
         ),
-        Kind::Track | Kind::Book => ("i.title", "p.name"),
+        Kind::Track | Kind::Book | Kind::Audiobook => ("i.title", "p.name"),
     };
     let sql = format!(
-        "SELECT i.id,{}, {title}, {hint} FROM {} WHERE r.id=$1 AND NOT COALESCE(i.has_file,false) AND NOT EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id) ORDER BY i.id LIMIT 2001",
+        "SELECT i.id,{}, {title}, {hint} FROM {} WHERE r.id=$1 AND {} AND NOT COALESCE(i.has_file,false) AND NOT EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id) ORDER BY i.id LIMIT 2001",
         s.label,
         s.join,
+        s.filter,
         f = s.file
     );
     let mut targets = sqlx::query_as::<_, (Uuid, String, String, String)>(&sql)

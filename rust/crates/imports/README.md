@@ -16,7 +16,9 @@ To run the database test, point `TEST_DATABASE_URL` at a dedicated, migrated `ha
 
 Open **Activity → Imports → Downloads → Match folder**. Choose a finished folder relative to the download root, such as `Ordinary Days/Season 1`, then pick one series or album from the library. Pending transfers can prefill both fields. Choose the import method and select **Preview matches**.
 
-Check each title, source and destination. The importer looks for one episode code like `S01E02` or a track title at the end of the file name. It preselects strong matches with corroborating collection names. Check uncertain matches individually and choose just one source for any duplicate target or destination. Existing library files, ambiguous matches and unsafe paths are skipped. These are filename suggestions and do not verify content. Scans use the folder limits below and show up to 100 supported files, with up to 10,000 catalog entries per collection.
+Check each title, source and destination. The importer looks for one episode code like `S01E02` or a track title at the end of the file name. It preselects strong matches with corroborating collection names. Check uncertain matches individually and choose just one source for any duplicate target or destination. Existing library files, ambiguous matches and unsafe paths are skipped. These are filename suggestions and do not verify content. Scans use the folder limits below and show up to 100 supported files (500 for an audiobook), with up to 10,000 catalog entries per collection.
+
+Choose **Audiobook** for a folder of audio files. All of them become numbered parts of one title in natural file name order. Choose **Comics & magazines** to match issue numbers and dates against one series.
 
 - **Copy** is the default and keeps the original. It works across filesystems.
 - **Hardlink** keeps both names on one filesystem. Both names point to the same data. Editing one changes both.

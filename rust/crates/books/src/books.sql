@@ -1,14 +1,21 @@
 -- $1 selects a single book with full metadata. $2 and $3 filter list requests.
 SELECT jsonb_build_object(
-    'id', b.id, 'title', b.title, 'authorId', b.author_id, 'authorName', a.name,
-    'releaseDate', b.release_date, 'coverUrl', b.cover_url, 'file', f.info,
+    'id', b.id, 'kind', b.kind, 'issue', b.issue, 'narrator', b.narrator,
+    'durationMinutes', b.duration_minutes, 'title', b.title, 'authorId', b.author_id, 'authorName', a.name,
+    'releaseDate', b.release_date, 'coverUrl', coalesce(b.cover_url,
+        CASE WHEN f.info->>'path' ~* '\.(cbz|cbr|cb7|epub|pdf|m4b|m4a|mp3|flac|ogg|opus)$' THEN '/api/v1/playback/artwork/books/' || b.id END), 'file', f.info,
     'requested', b.requested, 'hasFile', b.has_file, 'seriesName', b.series_name,
     'seriesPosition', b.series_position, 'addedAt', coalesce(b.added_at, b.created_at)
 ) || CASE WHEN $1::uuid IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(
     'openlibraryId', b.openlibrary_id, 'isbn', b.isbn, 'isbn13', b.isbn13,
     'overview', b.overview, 'pageCount', b.page_count, 'publisher', b.publisher,
     'rating', b.rating, 'genres', b.genres, 'bookFile', f.info,
-    'author', jsonb_build_object('id', a.id, 'name', a.name, 'imageUrl', a.image_url,
+    'audioFiles', CASE WHEN b.kind = 'audiobook' THEN coalesce((
+        SELECT jsonb_agg(jsonb_build_object('id', x.id, 'path', x.relative_path,
+            'part', x.part_number, 'size', x.size_bytes) ORDER BY x.part_number, x.relative_path, x.id)
+        FROM book_files x WHERE x.book_id = b.id
+    ), '[]'::jsonb) END,
+    'author', jsonb_build_object('id', a.id, 'kind', a.kind, 'name', a.name, 'imageUrl', a.image_url,
         'overview', a.overview, 'monitored', a.monitored, 'openlibraryId', a.openlibrary_id),
     'qualityProfile', CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('name', q.name) END,
     'rootFolder', CASE WHEN r.id IS NOT NULL THEN jsonb_build_object('path', r.path) END

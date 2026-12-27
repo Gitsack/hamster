@@ -83,7 +83,7 @@ pub(super) async fn load(
             "episode_id",
             "AND i.tv_show_id=$4 AND f.tv_show_id=$4",
         ),
-        Kind::Book => (spec.join, "book_id", ""),
+        Kind::Book | Kind::Audiobook => (spec.join, "book_id", ""),
         Kind::Movie => (spec.join, "movie_id", ""),
     };
     let table = if version {

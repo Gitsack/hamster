@@ -29,7 +29,7 @@ type Queue = { tracks: Track[]; index: number; resume?: Bookmark }
 type Bookmark = { src: string; start: number; transcode: boolean; updated: number }
 const retention = 30 * 24 * 60 * 60 * 1000
 const validPath = (src: string) =>
-  /^\/api\/v1\/playback\/(stream|movie|episode)\/[a-zA-Z0-9_-]+$/.test(src)
+  /^\/api\/v1\/playback\/(stream|movie|episode|audiobook)\/[a-zA-Z0-9_-]+$/.test(src)
 
 // Only local file identifiers and playback metadata are saved. Never persist a
 // credential, query string or arbitrary URL received from another page.
@@ -763,11 +763,11 @@ function Transport({
 
 type Position = {
   id: string
-  kind: 'stream' | 'movie' | 'episode'
+  kind: 'stream' | 'movie' | 'episode' | 'audiobook'
   title: string
   subtitle?: string
   art?: string
-  section: 'albums' | 'movies' | 'tvshows'
+  section: 'albums' | 'movies' | 'tvshows' | 'books'
   at: string
   start: number
   transcode: boolean
@@ -813,7 +813,7 @@ export function ContinuePlaying({ context }: { context: Context }) {
                         src,
                         title: i.title,
                         subtitle: i.subtitle || '',
-                        kind: i.kind === 'stream' ? 'audio' : 'video',
+                        kind: i.kind === 'stream' || i.kind === 'audiobook' ? 'audio' : 'video',
                         duration: i.duration ?? undefined,
                       },
                     ],

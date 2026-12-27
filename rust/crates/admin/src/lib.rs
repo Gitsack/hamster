@@ -331,8 +331,11 @@ async fn settings(State(pool): State<PgPool>) -> Reply {
         .map_err(|status| (status, Json(json!({"error":"Settings unavailable"}))))?;
     let stored:bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM app_settings WHERE key='tmdbApiKey' AND length(value #>> '{}')>0)").fetch_one(&pool).await.map_err(db)?;
     let managed = std::env::var("TMDB_API_KEY").is_ok_and(|s| !s.trim().is_empty());
+    let comics:bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM app_settings WHERE key='comicVineApiKey' AND length(value #>> '{}')>0)").fetch_one(&pool).await.map_err(db)?;
+    let comics_managed = std::env::var("COMICVINE_API_KEY").is_ok_and(|s| !s.trim().is_empty());
     Ok(Json(
-        json!({"enabledMediaTypes":value,"hasTmdbApiKey": stored || managed, "tmdbManaged": managed}),
+        json!({"enabledMediaTypes":value,"hasTmdbApiKey": stored || managed, "tmdbManaged": managed,
+            "hasComicVineApiKey": comics || comics_managed, "comicVineManaged": comics_managed}),
     ))
 }
 #[derive(Deserialize)]
@@ -341,6 +344,8 @@ struct General {
     enabled: Vec<String>,
     #[serde(rename = "tmdbApiKey")]
     tmdb_key: Option<String>,
+    #[serde(rename = "comicVineApiKey")]
+    comicvine_key: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -389,17 +394,26 @@ async fn update_settings(State(pool): State<PgPool>, Json(g): Json<General>) -> 
         return Err(bad("Select at least one supported media type"));
     }
     let mut tx = pool.begin().await.map_err(db)?;
-    if let Some(key) = g
-        .tmdb_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "********")
-    {
+    for (name, key, message) in [
+        ("tmdbApiKey", &g.tmdb_key, "Enter a TMDB API key."),
+        (
+            "comicVineApiKey",
+            &g.comicvine_key,
+            "Enter a ComicVine API key.",
+        ),
+    ] {
+        let Some(key) = key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "********")
+        else {
+            continue;
+        };
         if key.len() > 255 || !key.bytes().all(|c| c.is_ascii_alphanumeric()) {
-            return Err(bad("Enter a TMDB API key."));
+            return Err(bad(message));
         }
-        sqlx::query("INSERT INTO app_settings(key,value,created_at) VALUES('tmdbApiKey',$1,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()")
-            .bind(json!(key)).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query("INSERT INTO app_settings(key,value,created_at) VALUES($1,$2,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()")
+            .bind(name).bind(json!(key)).execute(&mut *tx).await.map_err(db)?;
     }
     sqlx::query("INSERT INTO app_settings(key,value,created_at) VALUES('enabledMediaTypes',$1,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()")
         .bind(json!(g.enabled)).execute(&mut *tx).await.map_err(db)?;
@@ -487,6 +501,7 @@ mod tests {
             Json(General {
                 enabled: vec!["tv".into()],
                 tmdb_key: Some("Secret123".into()),
+                comicvine_key: None,
             }),
         )
         .await

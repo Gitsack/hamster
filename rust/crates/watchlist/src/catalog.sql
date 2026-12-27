@@ -12,6 +12,6 @@ WITH catalog(kind,section,id,external_id,provider_id,requested,available) AS NOT
         EXISTS(SELECT FROM track_files f WHERE f.album_id=a.id)
     FROM albums a
     UNION ALL
-    SELECT 'book','books',b.id,b.id::text,b.openlibrary_id,b.requested,b.has_file
+    SELECT 'book','books',b.id,b.id::text,CASE WHEN b.kind='ebook' THEN b.openlibrary_id END,b.requested,b.has_file
     FROM books b
 )

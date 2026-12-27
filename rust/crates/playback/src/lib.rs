@@ -1,5 +1,6 @@
 //! Authenticated playback and downloads. All public IDs refer to file records
 //! except album artwork and playlists. Only the database chooses paths.
+mod cover;
 pub mod file;
 mod hls;
 mod music;
@@ -29,6 +30,7 @@ pub fn router() -> Router<PgPool> {
         .route("/playback/info/{id}", get(music::track))
         .route("/playback/album/{id}/playlist", get(music::playlist))
         .route("/playback/artwork/{id}", get(music::artwork))
+        .route("/playback/artwork/{section}/{id}", get(cover::serve))
         .route("/files/{kind}/{id}/download", get(download))
 }
 
@@ -106,8 +108,10 @@ async fn stream(
     method: Method,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let audio = kind == "stream";
-    let kind = if audio {
+    let audio = matches!(kind.as_str(), "stream" | "audiobook");
+    let kind = if kind == "audiobook" {
+        Kind::Book
+    } else if audio {
         Kind::Track
     } else {
         Kind::video(&kind)?
@@ -116,6 +120,9 @@ async fn stream(
         return Err(StatusCode::BAD_REQUEST);
     }
     let (media, _) = kind.lookup(&pool, id).await?;
+    if audio && !media.mime.starts_with("audio/") {
+        return Err(StatusCode::NOT_FOUND);
+    }
     if query.transcode == 1 {
         if method == Method::HEAD {
             let mime = if audio { "audio/mpeg" } else { "video/mp4" };

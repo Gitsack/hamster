@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { legacyRoute } from './src/routes.ts'
 import { sorted, sortOptions } from './src/sort.ts'
 import { asItem, asDetail } from './src/catalog.ts'
+import { activeKind, kindChoices } from './src/kinds.ts'
 
 test('TV detail preserves library progress and groups specials separately', () => {
   const tv = asItem('tvshows', { id: '1', episodeCount: 10, downloadedEpisodeCount: 3 })
@@ -128,4 +129,53 @@ test('library sort keeps unknown values last, compares numbers and distinguishes
   assert.equal(titles('Recently Added')[0], 'Part 2')
   assert.ok(sortOptions('books-files').includes('File Size'))
   assert.ok(!sortOptions('books').includes('File Size'))
+})
+
+test('audiobooks play as one file or as ordered parts', () => {
+  const base = { id: '1', kind: 'audiobook', title: 'Dune', narrator: 'Vance', durationMinutes: 90 }
+  const single = asDetail('books', { ...base, audioFiles: [{ id: 'f', path: 'dune.m4b' }] })
+  assert.equal(single.media.src, '/api/v1/playback/audiobook/f')
+  assert.equal(single.media.kind, 'audio')
+  assert.equal(single.media.duration, 5400)
+  assert.equal(single.downloadUrl, '/api/v1/files/books/f/download')
+  assert.equal(single.runtime, 90)
+  assert.equal(single.rows.length, 0)
+  const parts = [1, 2].map((part) => ({ id: 'p' + part, path: 'x', part }))
+  const split = asDetail('books', { ...base, audioFiles: parts })
+  assert.equal(split.media, undefined)
+  assert.deepEqual(
+    split.rows.map((row) => row.title),
+    ['Part 1', 'Part 2']
+  )
+})
+
+test('series count issues and list them by date', () => {
+  const series = {
+    id: '1',
+    kind: 'manga',
+    name: 'Berserk',
+    ownedBookCount: 1,
+    externalId: 'mangadex:1',
+    books: [{ id: '2', kind: 'manga', title: 'Berserk Vol. 1', releaseDate: '1990-11-26T00:00Z' }],
+  }
+  const detail = asDetail('authors', series)
+  assert.equal(detail.progress, '1 volume')
+  assert.equal(detail.rows[0].meta, '1990-11-26')
+  assert.equal(detail.providerLinked, true)
+})
+
+test('a library offers its kinds only when it holds several', () => {
+  const item = (kind) => asItem('books', { id: kind, kind })
+  assert.deepEqual(kindChoices([item('comic')]), [])
+  const choices = kindChoices([item('comic'), item('ebook'), item('comic')])
+  assert.deepEqual(
+    choices.map(({ label, count }) => [label, count]),
+    [
+      ['Books', 1],
+      ['Comics', 2],
+    ]
+  )
+  assert.equal(activeKind(choices), 'ebook')
+  assert.equal(activeKind(choices, 'comic'), 'comic')
+  assert.equal(activeKind(choices, 'manga'), 'ebook')
 })

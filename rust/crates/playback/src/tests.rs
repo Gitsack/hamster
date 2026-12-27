@@ -114,3 +114,12 @@ async fn every_file_kind_uses_the_library_root() -> Result<(), sqlx::Error> {
     db.close().await;
     Ok(())
 }
+
+#[test]
+fn picks_the_first_page_of_an_archive() {
+    let pages = "__MACOSX/a.jpg\nBook/.hidden.png\nBook/ComicInfo.xml\nBook/02.jpg\nBook/01.PNG\n";
+    assert_eq!(cover::choose(pages, false), Some("Book/01.PNG"));
+    let epub = "OEBPS/a.jpg\nOEBPS/images/Cover.jpg\n";
+    assert_eq!(cover::choose(epub, true), Some("OEBPS/images/Cover.jpg"));
+    assert_eq!(cover::choose("text.html\n", true), None);
+}

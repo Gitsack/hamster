@@ -61,6 +61,32 @@ pub async fn read(request: RequestBuilder, max: usize) -> Result<Vec<u8>, ()> {
     Ok(data)
 }
 
+/// Newznab categories for media that share a library with other formats.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Categories {
+    #[default]
+    Configured,
+    /// Also search here, unless the source is not limited to categories.
+    Also(u64),
+    Only(u64),
+}
+impl Categories {
+    fn select(self, configured: &Value) -> String {
+        let mut ids = configured
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect::<Vec<_>>();
+        match self {
+            Self::Only(id) => ids = vec![id],
+            Self::Also(id) if !ids.is_empty() && !ids.contains(&id) => ids.push(id),
+            _ => (),
+        }
+        ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",")
+    }
+}
+
 impl Source {
     fn base(&self) -> Option<Url> {
         let raw = self.cfg["baseUrl"].as_str()?.trim_end_matches('/');
@@ -91,7 +117,34 @@ impl Source {
         .then_some(url)
     }
 
-    pub async fn search(&self, query: &str) -> Result<Vec<Hit>, ()> {
+    /// Try each query in turn. Keep the first copy of a release.
+    pub async fn search_all(
+        &self,
+        queries: &[String],
+        categories: Categories,
+    ) -> Result<Vec<Hit>, ()> {
+        let mut hits: Vec<Hit> = Vec::new();
+        for (i, query) in queries.iter().enumerate() {
+            match self.search(query, categories).await {
+                Ok(more) => {
+                    for hit in more {
+                        if !hits
+                            .iter()
+                            .any(|h| h.title == hit.title && h.size == hit.size)
+                        {
+                            hits.push(hit)
+                        }
+                    }
+                }
+                Err(()) if i == 0 => return Err(()),
+                Err(()) => break,
+            }
+        }
+        Ok(hits)
+    }
+
+    pub async fn search(&self, query: &str, categories: Categories) -> Result<Vec<Hit>, ()> {
+        let cats = categories.select(&self.cfg["categories"]);
         let base = hamster_integrations::service_url(self.base().ok_or(())?);
         let key = self.cfg["apiKey"].as_str().unwrap_or_default();
         let http = http()?;
@@ -100,16 +153,8 @@ impl Source {
                 .get(base.join("api/v1/search").map_err(|_| ())?)
                 .header("X-Api-Key", key)
                 .query(&[("query", query), ("type", "search"), ("limit", "100")]);
-            if let Some(categories) = self.cfg["categories"].as_array() {
-                let cats = categories
-                    .iter()
-                    .filter_map(Value::as_u64)
-                    .map(|v| v.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                if !cats.is_empty() {
-                    r = r.query(&[("categories", cats)])
-                }
+            if !cats.is_empty() {
+                r = r.query(&[("categories", cats)])
             }
             r
         } else {
@@ -124,16 +169,8 @@ impl Source {
                 ("limit", "100"),
                 ("apikey", key),
             ]);
-            if let Some(cats) = self.cfg["categories"].as_array() {
-                let cats = cats
-                    .iter()
-                    .filter_map(Value::as_u64)
-                    .map(|id| id.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                if !cats.is_empty() {
-                    r = r.query(&[("cat", cats)])
-                }
+            if !cats.is_empty() {
+                r = r.query(&[("cat", cats)])
             }
             r
         };
@@ -254,6 +291,16 @@ impl Source {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selects_categories_per_format() {
+        let configured = json!([2000, 5000]);
+        assert_eq!(Categories::Configured.select(&configured), "2000,5000");
+        assert_eq!(Categories::Also(5070).select(&configured), "2000,5000,5070");
+        assert_eq!(Categories::Only(3030).select(&configured), "3030");
+        // No configured limit already covers every category.
+        assert_eq!(Categories::Also(5070).select(&Value::Null), "");
+    }
+
     #[test]
     fn rejects_links_outside_the_configured_origin_and_prefix() {
         let src = Source {

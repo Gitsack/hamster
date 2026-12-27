@@ -168,6 +168,7 @@ impl Input {
                 creator_id: self.creator_id.take(),
                 image: self.image.take(),
                 overview: self.overview.take(),
+                show: None,
             },
             entries: std::mem::take(&mut self.entries),
             number: self.number,
@@ -227,6 +228,15 @@ impl Input {
     }
 }
 
+/// An audiobook shares the provider ID of its ebook.
+fn ebooks(kind: Kind) -> &'static str {
+    if kind == Books {
+        " AND kind='ebook'"
+    } else {
+        ""
+    }
+}
+
 /// Prepare provider lookups before opening the transaction shared with feedback.
 pub struct DeckRequest {
     kind: Kind,
@@ -261,7 +271,8 @@ impl DeckRequest {
             && Uuid::parse_str(external).is_ok();
         let key = if local { "id" } else { column };
         let matches = sqlx::query_scalar::<_, Uuid>(&format!(
-            "SELECT id FROM {table} WHERE {key}::text=$1 LIMIT 2"
+            "SELECT id FROM {table} WHERE {key}::text=$1{} LIMIT 2",
+            ebooks(kind)
         ))
         .bind(external)
         .fetch_all(pool)
@@ -347,7 +358,8 @@ async fn create(
         let (table, column) = columns(kind);
         let mut tx = pool.begin().await.map_err(db)?;
         let matches = sqlx::query_scalar::<_, Uuid>(&format!(
-            "SELECT id FROM {table} WHERE {column}::text=$1 ORDER BY id LIMIT 2 FOR UPDATE"
+            "SELECT id FROM {table} WHERE {column}::text=$1{} ORDER BY id LIMIT 2 FOR UPDATE",
+            ebooks(kind)
         ))
         .bind(key)
         .fetch_all(&mut *tx)

@@ -1,9 +1,10 @@
 -- Only project public fields. The pg driver used by Adonis exposes bigints as strings.
 SELECT json_build_object(
-    'id', m.id, 'tmdbId', m.tmdb_id, 'imdbId', m.imdb_id, 'title', m.title,
+    'id', m.id, 'kind', m.kind, 'artistName', m.artist_name, 'tmdbId', m.tmdb_id, 'imdbId', m.imdb_id, 'title', m.title,
     'originalTitle', m.original_title, 'year', m.year, 'overview', m.overview,
     'releaseDate', m.release_date, 'runtime', m.runtime, 'status', m.status,
-    'posterUrl', m.poster_url, 'backdropUrl', m.backdrop_url, 'rating', m.rating,
+    'posterUrl', coalesce(m.poster_url,
+        CASE WHEN m.kind = 'music_video' AND m.has_file THEN '/api/v1/playback/artwork/movies/' || m.id END), 'backdropUrl', m.backdrop_url, 'rating', m.rating,
     'genres', m.genres, 'requested', m.requested, 'monitored', m.monitored,
     'hasFile', m.has_file, 'addedAt', m.added_at,
     'qualityProfile', CASE WHEN q.id IS NOT NULL THEN json_build_object(

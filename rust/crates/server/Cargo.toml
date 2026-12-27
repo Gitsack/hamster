@@ -24,6 +24,7 @@ serde_json.workspace = true
 uuid.workspace = true
 hamster-imports = { path = "../imports" }
 hamster-discovery = { path = "../discovery" }
+hamster-editions = { path = "../editions" }
 hamster-search = { path = "../search" }
 hamster-account = { path = "../account" }
 chrono = { version = "0.4", features = ["serde"] }

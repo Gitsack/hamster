@@ -47,7 +47,7 @@ pub(super) async fn works(State(pool): State<PgPool>, Path(id): Path<String>) ->
         .collect();
     let known: HashMap<_, _> = sqlx::query_as::<_, (String, Uuid, bool, bool)>(
         "SELECT openlibrary_id,id,coalesce(requested,false),coalesce(has_file,false)
-         FROM books WHERE openlibrary_id=ANY($1)",
+         FROM books WHERE kind='ebook' AND openlibrary_id=ANY($1)",
     )
     .bind(ids)
     .fetch_all(&pool)

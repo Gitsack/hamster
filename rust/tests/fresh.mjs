@@ -1,6 +1,7 @@
 // Exercise a clean installation with no Adonis process or external metadata.
 import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
+import { checkFormats } from './formats.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises'
@@ -102,6 +103,11 @@ try {
       ALTER TABLE movie_files DROP COLUMN version_label;
       ALTER TABLE episode_files DROP COLUMN version_label;
       DROP INDEX downloads_client_external_id_active_unique;
+      ALTER TABLE authors DROP COLUMN kind, DROP COLUMN external_id;
+      ALTER TABLE books DROP COLUMN kind, DROP COLUMN issue, DROP COLUMN narrator,
+        DROP COLUMN duration_minutes;
+      ALTER TABLE book_files DROP COLUMN part_number;
+      ALTER TABLE movies DROP COLUMN kind, DROP COLUMN artist_name, DROP COLUMN musicbrainz_id;
       DELETE FROM adonis_schema WHERE id > 61;
       INSERT INTO downloads (download_client_id, external_id, title, created_at)
         SELECT id, 'duplicate', 'fixture', now() FROM download_clients CROSS JOIN generate_series(1,2);
@@ -114,7 +120,7 @@ try {
     await fresh.query("DELETE FROM downloads WHERE external_id='duplicate'")
     run('--migrate', 0)
     run('--migrate', 0)
-    assert.equal(await count(), 65)
+    assert.equal(await count(), 66)
     await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
@@ -270,6 +276,7 @@ try {
   try {
     const viewer = await api('login', { email: memberEmail, password })
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
+    await checkFormats(api, base, fixtures, env, viewer)
   } finally {
     await fixtures.end()
   }

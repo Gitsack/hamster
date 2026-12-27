@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 hamster-formats = { path = "../formats" }
+hamster-titles = { path = "../titles" }
 regex = "1"
 hamster-integrations = { path = "../integrations" }
 axum.workspace = true

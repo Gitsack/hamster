@@ -19,7 +19,8 @@ The server uses your root `.env` and **enables writes** by default. Set `HAMSTER
 ## Features
 
 - Manage music, movies, TV shows, and books
-- Modern web interface built with React and Inertia.js
+- Anime, audiobooks, comics, manga, magazines and music videos (Rust 2.x)
+- Modern web interface built with React
 - PostgreSQL database for reliable data storage
 - Docker support for easy deployment
 

@@ -1,4 +1,4 @@
-import { BookOpen, Clapperboard, File, Music2, Tv, Inbox } from 'lucide-react'
+import { BookOpen, Clapperboard, File, Headphones, Music2, Tv, Inbox } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 export const types = [
@@ -6,6 +6,7 @@ export const types = [
   ['episode', 'tv', 'TV episodes', Tv],
   ['track', 'music', 'Tracks', Music2],
   ['book', 'books', 'Books', BookOpen],
+  ['audiobook', 'audiobooks', 'Audiobooks', Headphones],
 ] as const
 
 export function mediaKind(media?: string) {

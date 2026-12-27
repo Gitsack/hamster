@@ -4,7 +4,7 @@ WITH catalog(section,id,title,note,art,extra,tmdb) AS (
  UNION ALL SELECT 'books',b.id,b.title,a.name,b.cover_url,b.series_name,NULL FROM books b LEFT JOIN authors a ON a.id=b.author_id
  UNION ALL SELECT 'albums',b.id,b.title,a.name,b.image_url,NULL,NULL FROM albums b LEFT JOIN artists a ON a.id=b.artist_id
  UNION ALL SELECT 'artists',id,name,NULL,image_url,NULL,NULL FROM artists
- UNION ALL SELECT 'authors',id,name,NULL,image_url,NULL,NULL FROM authors
+ UNION ALL SELECT 'authors',id,name,CASE WHEN kind<>'author' THEN initcap(kind) END,image_url,NULL,NULL FROM authors
 ), hits AS (
  SELECT *,row_number() OVER(PARTITION BY section ORDER BY lower(title)=lower($1) DESC,
     strpos(lower(title),lower($1))=1 DESC,title,id) AS pos FROM catalog

@@ -108,6 +108,7 @@ enum Kind {
     Movie,
     Episode,
     Book,
+    Audiobook,
     Track,
 }
 
@@ -119,8 +120,33 @@ struct Spec {
     file: &'static str,
     extensions: &'static str,
     lock: &'static str,
+    /// Limits which entries of the table a new file can belong to.
+    filter: &'static str,
 }
+const AUDIOBOOK: &str = "m4b m4a mp3 flac aac ogg opus";
 impl Kind {
+    /// Lookups by an existing file record use the Book join for every format.
+    const ALL: [Self; 5] = [
+        Self::Movie,
+        Self::Episode,
+        Self::Book,
+        Self::Audiobook,
+        Self::Track,
+    ];
+    fn accepts(self, path: &Path) -> bool {
+        path.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                self.spec()
+                    .extensions
+                    .split_whitespace()
+                    .any(|e| e.eq_ignore_ascii_case(ext))
+            })
+    }
+    /// A registered book can hold text or audio.
+    fn holds(self, path: &Path) -> bool {
+        self.accepts(path) || (self == Self::Book && Self::Audiobook.accepts(path))
+    }
     fn spec(self) -> Spec {
         let video = "mp4 m4v mkv webm avi mov wmv ts m2ts mpg mpeg";
         match self {
@@ -132,6 +158,7 @@ impl Kind {
                 file: "movie",
                 extensions: video,
                 lock: "i,r",
+                filter: "true",
             },
             Self::Episode => Spec {
                 table: "episodes",
@@ -141,6 +168,7 @@ impl Kind {
                 file: "episode",
                 extensions: video,
                 lock: "i,p,r",
+                filter: "true",
             },
             Self::Book => Spec {
                 table: "books",
@@ -148,8 +176,14 @@ impl Kind {
                 join: "books i JOIN authors p ON p.id=i.author_id JOIN root_folders r ON r.id=p.root_folder_id",
                 media: "books",
                 file: "book",
-                extensions: "epub pdf mobi cbz cbr",
+                extensions: "epub pdf mobi azw3 cbz cbr cb7",
                 lock: "i,p,r",
+                filter: "i.kind<>'audiobook'",
+            },
+            Self::Audiobook => Spec {
+                extensions: AUDIOBOOK,
+                filter: "i.kind='audiobook'",
+                ..Self::Book.spec()
             },
             Self::Track => Spec {
                 table: "tracks",
@@ -159,6 +193,7 @@ impl Kind {
                 file: "track",
                 extensions: "mp3 flac m4a aac ogg opus wav",
                 lock: "i,p,a,r",
+                filter: "true",
             },
         }
     }
@@ -171,21 +206,41 @@ async fn find(
     id: Option<Uuid>,
     lock: bool,
 ) -> Result<Vec<Target>, Error> {
+    find_free(conn, kind, q, id, lock, None).await
+}
+/// With a part number, also return an audiobook that lacks only this part.
+async fn find_free(
+    conn: &mut PgConnection,
+    kind: Kind,
+    q: &str,
+    id: Option<Uuid>,
+    lock: bool,
+    part: Option<i32>,
+) -> Result<Vec<Target>, Error> {
     let s = kind.spec();
+    let free = match part {
+        Some(part) if kind == Kind::Audiobook => format!(
+            "NOT EXISTS(SELECT FROM book_files WHERE book_id=i.id AND coalesce(part_number,{part})={part})"
+        ),
+        _ => format!(
+            "NOT COALESCE(i.has_file,false) AND NOT EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id)",
+            f = s.file
+        ),
+    };
     let sql = format!(
         "SELECT i.id,{} AS label,r.path FROM {} WHERE (r.media_type=$1 OR r.media_type IS NULL)
-        AND NOT COALESCE(i.has_file,false) AND NOT EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id)
+        AND {} AND {free}
         AND ($2::uuid IS NULL OR i.id=$2) AND strpos(lower({}),lower($3))>0
         ORDER BY label,i.id LIMIT 50 {}",
         s.label,
         s.join,
+        s.filter,
         s.label,
         if lock {
             format!("FOR UPDATE OF {}", s.lock)
         } else {
             String::new()
-        },
-        f = s.file
+        }
     );
     sqlx::query_as(&sql)
         .bind(s.media)
@@ -247,6 +302,8 @@ struct Plan {
     target: Target,
     source: PathBuf,
     link_in_place: bool,
+    /// Set for one file of an audiobook in several parts.
+    part: Option<i32>,
     stamp: files::Stamp,
     created: Instant,
 }
@@ -266,17 +323,7 @@ async fn preview(
     let media = access(&user)?;
     let source = PathBuf::from(input.source);
     let link_in_place = input.link_in_place;
-    let ext = source
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    if !input
-        .kind
-        .spec()
-        .extensions
-        .split_whitespace()
-        .any(|e| e.eq_ignore_ascii_case(ext))
-    {
+    if !input.kind.accepts(&source) {
         return Err(fail(
             StatusCode::BAD_REQUEST,
             "Choose a supported file for this media type.",
@@ -334,6 +381,7 @@ async fn preview(
             source,
             stamp,
             link_in_place,
+            part: None,
             created: Instant::now(),
         },
     );
@@ -404,7 +452,11 @@ async fn save(
     download: Option<Uuid>,
 ) -> Reply {
     let id = plan.target.0;
-    if find(&mut tx, plan.kind, "", Some(id), true).await?.pop() != Some(plan.target.clone()) {
+    if find_free(&mut tx, plan.kind, "", Some(id), true, plan.part)
+        .await?
+        .pop()
+        != Some(plan.target.clone())
+    {
         return Err(stale());
     }
     let name = if let Some(copy) = &staged {
@@ -448,6 +500,10 @@ async fn save(
         Kind::Movie => ("", ""),
         Kind::Episode => (",tv_show_id", ",tv_show_id"),
         Kind::Book => (",format", ",lower(regexp_replace($2, '^.*[.]', ''))"),
+        Kind::Audiobook => (
+            ",format,part_number",
+            ",lower(regexp_replace($2, '^.*[.]', '')),$4",
+        ),
         Kind::Track => (",album_id", ",album_id"),
     };
     let insert = format!(
@@ -455,13 +511,14 @@ async fn save(
         f = s.file,
         table = s.table
     );
-    let file = sqlx::query_scalar::<_, Uuid>(&insert)
+    let mut query = sqlx::query_scalar::<_, Uuid>(&insert)
         .bind(id)
         .bind(&name)
-        .bind(plan.stamp.bytes)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
+        .bind(plan.stamp.bytes);
+    if plan.kind == Kind::Audiobook {
+        query = query.bind(plan.part)
+    }
+    let file = query.fetch_one(&mut *tx).await.map_err(db)?;
     let mut update = format!(
         "UPDATE {} SET has_file=true,requested=false,updated_at=now()",
         s.table

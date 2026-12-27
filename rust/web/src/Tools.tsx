@@ -17,6 +17,7 @@ import type { Page } from './navigation'
 export type { Page } from './navigation'
 import type { Api } from './api'
 import type { User, ItemDetail, Section } from './types'
+import { releaseQuery } from './kinds'
 import './tools.css'
 import { SettingsOverview, SettingsTabs, DiscoverySettings, settingsArea } from './Settings'
 
@@ -25,6 +26,7 @@ const Watchlist = lazy(() => import('./Watchlist'))
 const SaveItem = lazy(() => import('./Watchlist').then((m) => ({ default: m.SaveItem })))
 const Integrations = lazy(() => import('./Integrations'))
 const Lists = lazy(() => import('./Lists'))
+const EditionActions = lazy(() => import('./EditionActions'))
 const TvActions = lazy(() => import('./TvActions'))
 const PlaybackSettings = lazy(() => import('./PlaybackSettings'))
 const Naming = lazy(() => import('./Naming'))
@@ -338,7 +340,11 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
         {error && <p role="alert">{error}</p>}
         {loaded && manage && (
           <Suspense fallback={<p role="status">Loading actions…</p>}>
-            <Enrich {...props} />
+            {/* Open Library and TMDB only know authors, ebooks and films. */}
+            {(!item.kind || ['movie', 'ebook', 'author'].includes(item.kind)) && (
+              <Enrich {...props} />
+            )}
+            <EditionActions request={request} item={item} section={section} refresh={refresh} />
             {section === 'tvshows' && (
               <TvActions request={request} writable={writable} item={item} />
             )}
@@ -407,7 +413,7 @@ export function Tools({ context, item, section }: ItemProps) {
         <ReleaseDialog
           request={request}
           writable={writable}
-          initialQuery={[item.creator?.title, item.title, item.year].filter(Boolean).join(' ')}
+          initialQuery={releaseQuery(item)}
           target={{ section, id: item.id }}
           close={() => {
             setOpen(false)

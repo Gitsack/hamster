@@ -73,8 +73,15 @@ pub(super) fn canonical(kind: Kind, raw: &str) -> Result<String, Error> {
 
 async fn current(pool: &PgPool, kind: Kind, id: Uuid) -> Result<Option<String>, Error> {
     let (table, key) = columns(kind);
+    // These providers know nothing about comics, audiobooks or music videos.
+    let own = match kind {
+        Movies => " AND kind='movie'",
+        Books => " AND kind='ebook'",
+        Authors => " AND kind='author'",
+        _ => "",
+    };
     sqlx::query_scalar(&format!(
-        "SELECT nullif({key}::text,'') FROM {table} WHERE id=$1"
+        "SELECT nullif({key}::text,'') FROM {table} WHERE id=$1{own}"
     ))
     .bind(id)
     .fetch_optional(pool)
@@ -115,7 +122,7 @@ async fn update(
     }
     let raw = providers::metadata(&pool, kind, &source, false).await?;
     let groups = match (kind, opts.sync.unwrap_or(refresh)) {
-        (Tvshows, true) => providers::seasons(&pool, &source).await?,
+        (Tvshows, true) => providers::seasons(&pool, &source).await?.0,
         (Albums, true) => providers::tracks(&source).await?,
         _ => vec![],
     };
@@ -269,6 +276,9 @@ async fn apply(
         "UPDATE {table} SET {key}=$2::text::{cast},updated_at=now(),{extra}
         WHERE id=$1 AND nullif({key}::text,'') IS NOT DISTINCT FROM $4::text"
     );
+    if kind == Tvshows {
+        super::show::Details::parse(&raw).save(conn, id).await?;
+    }
     let changed = sqlx::query(&sql)
         .bind(id)
         .bind(source)

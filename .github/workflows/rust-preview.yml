@@ -39,7 +39,7 @@ jobs:
         with:
           ref: ${{ inputs.revision || github.sha }}
       - run: bash .github/scripts/test-release-target.sh
-      - run: apt-get update && apt-get install -y ffmpeg socat && sh rust/install-postgres-client.sh
+      - run: apt-get update && apt-get install -y ffmpeg libarchive-tools poppler-utils socat && sh rust/install-postgres-client.sh
       - run: echo "/usr/local/cargo/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
         with:

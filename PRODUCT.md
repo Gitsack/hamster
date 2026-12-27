@@ -37,7 +37,7 @@ Explicitly **not** the position: replacing Plex/Jellyfin/Emby as the playback la
 ## Operating Context
 
 - **Deployment:** Docker / `docker compose`, published as `ghcr.io/gitsack/hamster`. Media mounts at `/media/music`, `/media/movies`, `/media/tv`, `/media/books`; download client output at `/downloads`. Root folders are configured in the UI using container paths. Development also runs directly on the host via `npm run dev` — both runtimes must work.
-- **External services the operator wires up:** indexers via Prowlarr or raw Newznab; download clients (SABnzbd, NZBGet, qBittorrent, Deluge, Transmission); metadata from TMDB, MusicBrainz, OpenLibrary, CoverArt, Trakt, JustWatch; optional media-server refresh hooks into Plex, Emby, or Jellyfin; notifications and outbound webhooks.
+- **External services the operator wires up:** indexers via Prowlarr or raw Newznab; download clients (SABnzbd, NZBGet, qBittorrent, Deluge, Transmission); metadata from TMDB, MusicBrainz, OpenLibrary, CoverArt, MangaDex, ComicVine, Audible, Trakt, JustWatch; optional media-server refresh hooks into Plex, Emby, or Jellyfin; notifications and outbound webhooks.
 - **Recurring rituals:** run a library scan, review the activity queue, inspect history when something did not arrive, check the calendar for upcoming releases, adjust quality profiles, resolve unmatched files, clear a blacklisted release and retry.
 - **Failure is a normal state, not an edge case.** Downloads stall, imports fail, indexers rate-limit, DNS breaks behind a VPN sidecar. The interface's job during those moments is diagnosis: what was attempted, what came back, what to do next.
 
@@ -45,7 +45,8 @@ Explicitly **not** the position: replacing Plex/Jellyfin/Emby as the playback la
 
 **Confirmed capabilities**
 
-- Four media types with full hierarchies: Artist → Album → Track, Movie, TV Show → Season → Episode, Author → Book, each with a file model.
+- Four libraries with full hierarchies: Artist → Album → Track, Movie, TV Show → Season → Episode, Author → Book, each with a file model.
+- More formats inside those libraries: anime (TV), music videos (movies), audiobooks, comics, manga and magazines (books). Sports, games and software are out of scope.
 - Library management: root folders, scanning, matching, file naming and organization templates, unmatched-file resolution, metadata refresh, tags, quality profiles, custom formats, blacklisted releases.
 - Acquisition: indexer search and release selection, grabbing to a download client, queue monitoring, completed-download scanning, import, stuck-import recovery.
 - Requests and discovery, calendar of upcoming releases, dashboard, activity queue and history, system status and event log.
@@ -55,9 +56,9 @@ Explicitly **not** the position: replacing Plex/Jellyfin/Emby as the playback la
 
 **Technical constraints**
 
-- AdonisJS 6 + Inertia.js + React 19, PostgreSQL via Lucid ORM, Tailwind v4 with shadcn/ui components and Hugeicons.
-- API surface under `/api/v1`; pages are Inertia-rendered and receive server-side props.
-- Every change must work under both `npm run dev` on the host and inside the Docker Compose stack.
+- Rust (axum, sqlx) serving a React 19 + Vite client from `rust/`, with PostgreSQL. The AdonisJS app in the repository root is legacy (1.x).
+- API surface under `/api/v1`; the client is a single-page app with hash routes.
+- Every change must work under both `make dev` on the host and inside the Docker Compose stack.
 - GPL-3.0.
 
 **Durable design constraints the user made binding**

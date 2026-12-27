@@ -36,7 +36,7 @@ async fn offline_search_download_and_upload() {
         prowlarr: false,
         cfg: json!({"baseUrl":base,"apiKey":"private"}),
     };
-    let mut hits = src.search("A & B").await.unwrap();
+    let mut hits = src.search("A & B", Default::default()).await.unwrap();
     let hit = hits.pop().unwrap();
     assert_eq!(hit.title, "A & B");
     assert_eq!(hit.size, Some(123));
@@ -247,6 +247,7 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
         "downloads",
         "movies",
         "tv_shows",
+        "seasons",
         "episodes",
         "episode_files",
         "book_files",

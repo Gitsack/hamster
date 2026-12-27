@@ -27,6 +27,7 @@ import Releases from './Search'
 import { Sheet, type Pager } from './Sheet'
 import { DetailHero } from './DetailHero'
 import { ReleaseDialog } from './ReleaseDialog'
+import EditionCatalog, { type EditionKind } from './EditionCatalog'
 import './discover.css'
 
 type Props = {
@@ -82,8 +83,23 @@ const labels = {
   books: 'Books',
   authors: 'Authors',
   tracks: 'Tracks',
+  musicvideos: 'Music videos',
+  audiobooks: 'Audiobooks',
+  comics: 'Comics',
+  manga: 'Manga',
+  magazines: 'Magazines',
 }
-type Mode = Section | 'tracks' | 'direct'
+// Kinds that share a library with films or books.
+const editions: Record<Extra, { kind: EditionKind; section: Section }> = {
+  musicvideos: { kind: 'musicvideo', section: 'movies' },
+  audiobooks: { kind: 'audiobook', section: 'books' },
+  comics: { kind: 'comic', section: 'books' },
+  manga: { kind: 'manga', section: 'books' },
+  magazines: { kind: 'magazine', section: 'books' },
+}
+const isExtra = (kind: string): kind is Extra => Object.hasOwn(editions, kind)
+type Extra = 'musicvideos' | 'audiobooks' | 'comics' | 'manga' | 'magazines'
+type Mode = Section | Extra | 'tracks' | 'direct'
 const media = {
   movies: 'movies',
   tvshows: 'tv',
@@ -92,14 +108,23 @@ const media = {
   tracks: 'music',
   books: 'books',
   authors: 'books',
+  musicvideos: 'movies',
+  audiobooks: 'books',
+  comics: 'books',
+  manga: 'books',
+  magazines: 'books',
   direct: 'direct',
 } as const
 const providers = { movies: 'TMDB', tv: 'TMDB', music: 'MusicBrainz', books: 'Open Library' }
 const tabs = [
-  { title: 'Movies', icon: Film, options: ['movies'] },
+  { title: 'Movies', icon: Film, options: ['movies', 'musicvideos'] },
   { title: 'TV shows', icon: Tv, options: ['tvshows'] },
   { title: 'Music', icon: Music2, options: ['artists', 'albums', 'tracks'] },
-  { title: 'Books', icon: BookOpen, options: ['books', 'authors'] },
+  {
+    title: 'Books',
+    icon: BookOpen,
+    options: ['books', 'authors', 'audiobooks', 'comics', 'manga', 'magazines'],
+  },
   { title: 'Direct', icon: Globe, options: ['direct'] },
 ] as const
 
@@ -107,7 +132,10 @@ export default function Discover({ enabled, ...props }: Props) {
   const [route, query] = location.hash.split('?')
   const selected = route.split('/').at(-1) as Mode
   const allowed = (kind: Mode) =>
-    kind === 'direct' || (enabled ?? sections).includes(kind === 'tracks' ? 'albums' : kind)
+    kind === 'direct' ||
+    (enabled ?? sections).includes(
+      kind === 'tracks' ? 'albums' : isExtra(kind) ? editions[kind].section : kind
+    )
   function setSelected(option: Mode) {
     location.hash = '/tools/discover/' + option
   }
@@ -169,6 +197,14 @@ export default function Discover({ enabled, ...props }: Props) {
             setTerm(name.slice(0, 128))
             setSelected('albums')
           }}
+        />
+      ) : isExtra(kind) ? (
+        <EditionCatalog
+          key={kind}
+          {...fields}
+          kind={editions[kind].kind}
+          writable={props.writable}
+          refresh={props.refresh}
         />
       ) : (
         <Catalog key={kind} {...props} {...fields} kind={kind} />

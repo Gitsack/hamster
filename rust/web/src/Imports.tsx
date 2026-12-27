@@ -30,6 +30,7 @@ type Pending = {
   outputPath: string
   relativePath?: string
   albumId?: string
+  bookId?: string
   tvShowId?: string
   downloadClient?: string
   mediaType?: string
@@ -85,7 +86,8 @@ export default function Imports({ request, writable }: Props) {
 
 type BrowseProps = Props & { choose: (item: Source) => void }
 function suggestKind(path: string) {
-  if (/\.(epub|pdf|mobi|cbz|cbr)$/i.test(path)) return 'book'
+  if (/\.(epub|pdf|mobi|azw3|cbz|cbr|cb7)$/i.test(path)) return 'book'
+  if (/\.m4b$/i.test(path) || /audiobook|hörbuch|hoerbuch/i.test(path)) return 'audiobook'
   if (/\.(mp3|flac|m4a|aac|ogg|opus|wav)$/i.test(path)) return 'track'
   if (/s\d{1,3}e\d{1,4}/i.test(path)) return 'episode'
   return 'movie'
@@ -325,11 +327,13 @@ function Downloads({ request, writable, choose }: BrowseProps) {
                       selected !== row.id && (
                         <>
                           {row.relativePath &&
-                            !/\.(mp4|m4v|mkv|webm|avi|mov|wmv|ts|m2ts|mpg|mpeg|mp3|flac|m4a|aac|ogg|opus|wav)$/i.test(
+                            !/\.(mp4|m4v|mkv|webm|avi|mov|wmv|ts|m2ts|mpg|mpeg|mp3|flac|m4a|m4b|aac|ogg|opus|wav|epub|pdf|mobi|azw3|cbz|cbr|cb7)$/i.test(
                               row.relativePath
                             ) &&
                             (row.mediaType === 'tv' ||
                               row.mediaType === 'music' ||
+                              row.mediaType === 'audiobooks' ||
+                              row.mediaType === 'books' ||
                               row.albumId ||
                               row.tvShowId) && (
                               <button
@@ -337,10 +341,17 @@ function Downloads({ request, writable, choose }: BrowseProps) {
                                   setPack({
                                     folder: row.relativePath?.replace(/\/+$/, ''),
                                     kind:
-                                      row.albumId || row.mediaType === 'music'
-                                        ? 'track'
-                                        : 'episode',
-                                    collection: row.albumId || row.tvShowId,
+                                      row.mediaType === 'audiobooks'
+                                        ? 'audiobook'
+                                        : row.mediaType === 'books'
+                                          ? 'book'
+                                          : row.albumId || row.mediaType === 'music'
+                                            ? 'track'
+                                            : 'episode',
+                                    collection:
+                                      row.mediaType === 'audiobooks'
+                                        ? row.bookId
+                                        : row.albumId || row.tvShowId,
                                   })
                                 }
                               >

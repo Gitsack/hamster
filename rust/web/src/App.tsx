@@ -54,6 +54,7 @@ import {
 } from './LibraryControls'
 import { filterFields, matchesFilters, type Filters } from './libraryFilters'
 import Tracks from './Tracks'
+import { activeKind, detailTitle, isSeries, kindChoices, kindLabels } from './kinds'
 
 type Navigation = Pick<Props, 'section' | 'navigate'>
 
@@ -273,10 +274,12 @@ function Login({ login, error }: Pick<Props, 'login' | 'error'>) {
 }
 
 function Poster({ movie, section }: { movie: LibraryItem; section: Section }) {
-  const Icon = sections[section].icon
+  // A comic or magazine series has a cover, not a portrait.
+  const art = isSeries(movie.kind) ? 'books' : section
+  const Icon = sections[art].icon
   const [failed, setFailed] = useState('')
   return (
-    <span className="poster" data-art={section} aria-hidden="true">
+    <span className="poster" data-art={art} aria-hidden="true">
       {movie.posterUrl && movie.posterUrl !== failed ? (
         <img
           alt=""
@@ -347,7 +350,18 @@ function Related({ item, navigate, section }: Navigation & { item: ItemDetail })
     const haystack = searchWords([row.title, row.meta, row.group].join(' '))
     return words.every((word) => haystack.includes(word))
   })
-  const title = section === 'albums' ? 'Tracks' : section === 'artists' ? 'Albums' : 'Books'
+  const title =
+    section === 'albums'
+      ? 'Tracks'
+      : section === 'artists'
+        ? 'Albums'
+        : section === 'books'
+          ? 'Parts'
+          : item.kind === 'manga'
+            ? 'Volumes'
+            : isSeries(item.kind)
+              ? 'Issues'
+              : 'Books'
   return (
     <section className="work-list" aria-label={title}>
       <div className="work-heading">
@@ -514,6 +528,7 @@ function Details({
       >
         <DetailHero
           section={section}
+          art={isSeries(data.kind) ? 'books' : section}
           title={data.title}
           image={data.posterUrl}
           subtitle={
@@ -861,6 +876,7 @@ const groups = {
 type View = {
   query: string
   genre: string
+  kind?: string
   filters: Filters
   group: keyof typeof groups
   limit: number
@@ -869,7 +885,7 @@ type View = {
 type Views = Partial<Record<Section, View>>
 
 function Collection({
-  movies,
+  movies: all,
   section,
   navigate,
   views,
@@ -885,6 +901,13 @@ function Collection({
   const saved = views[section]
   const [query, setQuery] = useState(saved?.query ?? '')
   const [genre, setGenre] = useState(saved?.genre ?? '')
+  const [kind, setKind] = useState(saved?.kind)
+  const kinds = useMemo(() => kindChoices(all), [all])
+  const shown = activeKind(kinds, kind)
+  const movies = useMemo(
+    () => (shown ? all.filter((item) => (item.kind ?? shown) === shown) : all),
+    [all, shown]
+  )
   const [filters, setFilters] = useState<Filters>(saved?.filters ?? {})
   const [expanded, setExpanded] = useState(false)
   const fields = useMemo(() => filterFields(section, movies, filters), [section, movies, filters])
@@ -902,7 +925,8 @@ function Collection({
   const [list, setList] = useState(() => preference('view') === 'list')
   const [limit, setLimit] = useState(saved?.limit ?? 60)
   const { label, icon: Icon } = sections[section]
-  const noun = section === 'tvshows' ? 'TV shows' : label.toLowerCase()
+  const noun =
+    section === 'tvshows' ? 'TV shows' : (shown ? kindLabels[shown] : label).toLowerCase()
   const creator = isCreator(section)
   useLayoutEffect(() => {
     window.scrollTo(0, views[section]?.scroll ?? 0)
@@ -911,8 +935,8 @@ function Collection({
     }
   }, [section, views])
   useLayoutEffect(() => {
-    views[section] = { query, genre, filters, group, limit, scroll: window.scrollY }
-  }, [section, views, query, genre, filters, group, limit])
+    views[section] = { query, genre, kind, filters, group, limit, scroll: window.scrollY }
+  }, [section, views, query, genre, kind, filters, group, limit])
   const genres = useMemo(
     () => Array.from(new Set(movies.flatMap((m) => m.genres))).sort(),
     [movies]
@@ -1054,6 +1078,26 @@ function Collection({
           </div>
         </div>
       </div>
+      {kinds.length > 0 && (
+        <div className="subtabs library-kinds" role="group" aria-label="Media type">
+          {kinds.map((choice) => (
+            <button
+              key={choice.kind}
+              aria-pressed={choice.kind === shown}
+              onClick={() => {
+                setKind(choice.kind)
+                setFilters({})
+                setGenre('')
+                setGroup('All')
+                setLimit(60)
+              }}
+            >
+              {choice.label}
+              <span>{choice.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <LibraryRefinements
         fields={fields}
         filters={filters}
@@ -1330,7 +1374,7 @@ export default function App({
                     location.replace('#/' + section + '/' + encodeURIComponent(items[next].id)),
                 }
           }
-          title={sections[section].singular + ' details'}
+          title={detailTitle(section, selected, sections[section].singular)}
           close={() => navigate(section)}
         >
           <Details

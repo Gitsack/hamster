@@ -134,12 +134,7 @@ fn inspect(media: &Path, record: &Record, section: &str) -> Result<files::Stamp,
     let local_root = files::local(&record.root);
     if !local_root.starts_with(files::local(media))
         || files::local(&record.root.join(parent)) != local_root.join(parent)
-        || !path.extension().is_some_and(|ext| {
-            kind.spec()
-                .extensions
-                .split_whitespace()
-                .any(|s| ext.eq_ignore_ascii_case(s))
-        })
+        || !kind.holds(path)
     {
         return Err(disk_error());
     }

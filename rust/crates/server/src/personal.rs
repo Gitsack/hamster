@@ -86,8 +86,10 @@ async fn bookmark(
     if mark.user_id != user.id {
         return Err(StatusCode::FORBIDDEN);
     }
-    if !matches!(mark.kind.as_str(), "movie" | "episode" | "stream")
-        || !(0.0..=604800.).contains(&mark.start)
+    if !matches!(
+        mark.kind.as_str(),
+        "movie" | "episode" | "stream" | "audiobook"
+    ) || !(0.0..=604800.).contains(&mark.start)
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -95,6 +97,7 @@ async fn bookmark(
         let exists = match mark.kind.as_str() {
             "movie" => "SELECT EXISTS(SELECT FROM movie_files WHERE id=$1)",
             "episode" => "SELECT EXISTS(SELECT FROM episode_files WHERE id=$1)",
+            "audiobook" => "SELECT EXISTS(SELECT FROM book_files WHERE id=$1)",
             _ => "SELECT EXISTS(SELECT FROM track_files WHERE id=$1)",
         };
         if !sqlx::query_scalar::<_, bool>(exists)
