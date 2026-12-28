@@ -50,3 +50,28 @@ test('creator filters use owned releases, independent of monitoring', () => {
     ['owned', 'artwork']
   )
 })
+
+test('music opens on available albums unless a choice was saved', async () => {
+  const { defaultGroup, savedView } = await import('./src/libraryFilters.ts')
+  const full = asItem('albums', { id: 'a', trackCount: 2, fileCount: 2 })
+  const partial = asItem('albums', { id: 'b', trackCount: 2, fileCount: 1 })
+  const wanted = asItem('albums', { id: 'c', trackCount: 2, fileCount: 0 })
+  assert.equal(defaultGroup('albums', [wanted, full]), 'Available')
+  assert.equal(defaultGroup('albums', [wanted, partial]), 'All')
+  assert.equal(defaultGroup('movies', [asItem('movies', { id: 'm', hasFile: true })]), 'All')
+  const groups = ['All', 'Available', 'Missing']
+  assert.deepEqual(
+    savedView(
+      JSON.stringify({ group: 'Missing', filters: { decade: '1990', bogus: 'x', rating: 7 } }),
+      groups
+    ),
+    { group: 'Missing', filters: { decade: '1990' } }
+  )
+  assert.deepEqual(savedView(JSON.stringify({ group: 'Deleted' }), groups), {
+    group: undefined,
+    filters: {},
+  })
+  assert.deepEqual(savedView('{broken', groups), { filters: {} })
+  assert.deepEqual(savedView(null, groups), { filters: {} })
+  assert.deepEqual(savedView('null', groups), { group: undefined, filters: {} })
+})

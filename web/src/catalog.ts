@@ -246,7 +246,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
         meta: isSeries(work.kind)
           ? work.releaseDate?.slice(0, 10)
           : join(
-              work.kind === 'audiobook' && kindNames.audiobook,
+              work.kind === 'audiobook' ? kindNames.audiobook : null,
               work.releaseDate?.slice(0, 4) ?? work.year,
               series(work)
             ),

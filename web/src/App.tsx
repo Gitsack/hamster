@@ -44,7 +44,8 @@ import { pages, toolSlug, type Page } from './navigation'
 import { useSetup } from './SetupChecklist'
 import './sidebar.css'
 import './tabs.css'
-import { Playback, MediaActions } from './Player'
+import { Playback, MediaActions, PlayCollection } from './Player'
+import { asDetail, type RecordData } from './catalog'
 
 import {
   sections,
@@ -54,7 +55,13 @@ import {
   LibraryRefinements,
   PickForMe,
 } from './LibraryControls'
-import { filterFields, matchesFilters, type Filters } from './libraryFilters'
+import {
+  defaultGroup,
+  filterFields,
+  matchesFilters,
+  savedView,
+  type Filters,
+} from './libraryFilters'
 import Tracks from './Tracks'
 import { activeKind, detailTitle, isSeries, kindChoices, kindLabels } from './kinds'
 import { artworkBox, artworkUrl } from './artwork'
@@ -173,7 +180,13 @@ function LibraryNav({
           <span>
             {name || user.email}
             <small>
-              {user.localAccess ? 'Local access' : name ? user.email : user.isAdmin ? 'Administrator' : 'Member'}
+              {user.localAccess
+                ? 'Local access'
+                : name
+                  ? user.email
+                  : user.isAdmin
+                    ? 'Administrator'
+                    : 'Member'}
             </small>
           </span>
         </a>
@@ -629,6 +642,24 @@ function Details({
           controls={(trailer) => (
             <>
               {item && <MediaActions item={item} />}
+              {item && request && section === 'artists' && item.rows?.some((r) => r.available) && (
+                <PlayCollection
+                  title={item.title}
+                  load={() =>
+                    Promise.all(
+                      item.rows!.flatMap((row) =>
+                        row.available && row.target
+                          ? [
+                              request<RecordData>(
+                                'albums/' + encodeURIComponent(row.target.id)
+                              ).then((album) => asDetail('albums', album)),
+                            ]
+                          : []
+                      )
+                    )
+                  }
+                />
+              )}
               {trailer}
               {item && actions?.(item, section)}
             </>
@@ -999,6 +1030,8 @@ function Collection({
 }) {
   const transfers = useTransfers(section, context)
   const saved = views[section]
+  const storageKey = 'library.view.' + section
+  const [stored] = useState(() => savedView(preference(storageKey), Object.keys(groups)))
   const [query, setQuery] = useState(saved?.query ?? '')
   const [genre, setGenre] = useState(saved?.genre ?? '')
   const [kind, setKind] = useState(saved?.kind)
@@ -1008,11 +1041,16 @@ function Collection({
     () => (shown ? all.filter((item) => (item.kind ?? shown) === shown) : all),
     [all, shown]
   )
-  const [filters, setFilters] = useState<Filters>(saved?.filters ?? {})
+  const [filters, setFilters] = useState<Filters>(saved?.filters ?? stored.filters)
   const [expanded, setExpanded] = useState(false)
   const fields = useMemo(() => filterFields(section, movies, filters), [section, movies, filters])
   const active = Object.values(filters).filter(Boolean).length
-  const [group, setGroup] = useState<keyof typeof groups>(saved?.group ?? 'All')
+  const [group, setGroup] = useState(
+    () => (saved?.group ?? stored.group ?? defaultGroup(section, all)) as keyof typeof groups
+  )
+  useEffect(() => {
+    preference(storageKey, JSON.stringify({ group, filters }))
+  }, [storageKey, group, filters])
   const [files, setFiles] = useState(
     () => section === 'books' && preference('library.books') === 'files'
   )

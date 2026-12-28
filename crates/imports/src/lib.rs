@@ -6,6 +6,7 @@ pub use automatic::run;
 mod files;
 mod links;
 mod packs;
+mod regroup;
 mod removal;
 mod routes;
 mod scan;
@@ -104,6 +105,7 @@ pub fn router() -> Router<PgPool> {
         .merge(routes::router())
         .merge(links::router())
         .merge(packs::router())
+        .merge(regroup::router())
         .merge(removal::router())
         .route("/files/cleanup-completed", post(cleanup::handle))
         .route("/imports/roots", get(scan::roots))

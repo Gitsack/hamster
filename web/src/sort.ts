@@ -10,7 +10,16 @@ export const views: Record<Section, string> = {
   books: 'books',
   authors: 'authors',
 }
-const title = (item: LibraryItem) => item.sortName || item.title
+// Shared with the server's SQL sorts (crates/music/src/files.sql, crates/watchlist/src/missing.sql):
+// leading punctuation and an English article do not decide where a title files.
+export function sortKey(text: string) {
+  const key = text
+    .trim()
+    .replace(/^[\s\p{P}\p{S}]+/u, '')
+    .replace(/^(the|an|a)\s+(?=\S)/i, '')
+  return key || text
+}
+const title = (item: LibraryItem) => sortKey(item.sortName || item.title)
 const added = (item: LibraryItem) => Date.parse(item.addedAt) || null
 const year = (item: LibraryItem) => item.year
 const years = ['movies', 'tv', 'albums', 'books', 'books-files']
@@ -32,8 +41,8 @@ const rules: Record<string, Rule> = {
   'Episode Count': { value: (m) => m.episodeCount, descending: true, views: ['tv'] },
   'Album Count': { value: (m) => m.albumCount, descending: true, views: ['music'] },
   'Book Count': { value: (m) => m.bookCount, descending: true, views: ['authors'] },
-  'Artist': { value: (m) => m.subtitle, views: ['albums'] },
-  'Author': { value: (m) => m.subtitle, views: ['books', 'books-files'] },
+  'Artist': { value: (m) => m.subtitle && sortKey(m.subtitle), views: ['albums'] },
+  'Author': { value: (m) => m.subtitle && sortKey(m.subtitle), views: ['books', 'books-files'] },
   'File Size': { value: (m) => Number(m.file?.size), descending: true, views: ['books-files'] },
 }
 export function sortOptions(view: string) {
@@ -65,7 +74,7 @@ export function sorted(items: LibraryItem[], sort: string, files = false) {
         : typeof x === 'number' && typeof y === 'number'
           ? x - y
           : collator.compare(String(x), String(y))
-      return (descending ? -diff : diff) || collator.compare(a.title, b.title)
+      return (descending ? -diff : diff) || collator.compare(title(a), title(b))
     })
     .map((entry) => entry.item)
 }

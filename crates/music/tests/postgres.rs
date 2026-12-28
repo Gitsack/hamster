@@ -107,3 +107,92 @@ async fn music_catalog() -> Result<(), sqlx::Error> {
     assert_eq!(json!(owned[0].4), list[0]["id"]);
     tx.rollback().await
 }
+
+// Most imports set track_files.track_id but leave tracks.track_file_id empty. The album
+// sheet must still offer those tracks for playback.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated Hamster test database"]
+async fn album_tracks_linked_from_the_file_side_are_playable() -> Result<(), sqlx::Error> {
+    let mut db = PgConnection::connect(&std::env::var("TEST_DATABASE_URL").unwrap()).await?;
+    let mut tx = db.begin().await?;
+    sqlx::raw_sql(
+        r#"
+    SET LOCAL search_path TO pg_temp, pg_catalog;
+    CREATE TEMP TABLE artists (LIKE public.artists INCLUDING DEFAULTS);
+    CREATE TEMP TABLE albums (LIKE public.albums INCLUDING DEFAULTS);
+    CREATE TEMP TABLE tracks (LIKE public.tracks INCLUDING DEFAULTS);
+    CREATE TEMP TABLE track_files (LIKE public.track_files INCLUDING DEFAULTS);
+    CREATE TEMP TABLE quality_profiles (LIKE public.quality_profiles INCLUDING DEFAULTS);
+    CREATE TEMP TABLE root_folders (LIKE public.root_folders INCLUDING DEFAULTS);
+    INSERT INTO artists(name, monitored, created_at) VALUES ('Artist',false,now());
+    INSERT INTO albums(artist_id,title,created_at) SELECT id,'Record',now() FROM artists;
+    INSERT INTO tracks(album_id,title,track_number,has_file,created_at)
+        SELECT id,'Intro',1,true,now() FROM albums;
+    INSERT INTO track_files(album_id,track_id,relative_path,size_bytes,created_at)
+        SELECT album_id,id,'01.flac',700,now() FROM tracks;
+    INSERT INTO tracks(album_id,title,track_number,created_at)
+        SELECT id,'Outro',2,now() FROM albums;
+    "#,
+    )
+    .execute(&mut *tx)
+    .await?;
+    let album: Uuid = sqlx::query_scalar("SELECT id FROM albums")
+        .fetch_one(&mut *tx)
+        .await?;
+    let detail = sqlx::query_scalar::<_, Value>(include_str!("../src/albums.sql"))
+        .bind(None::<Uuid>)
+        .bind(album)
+        .bind(false)
+        .fetch_one(&mut *tx)
+        .await?;
+    assert_eq!(
+        detail["tracks"][0]["trackFileId"],
+        detail["trackFiles"][0]["id"]
+    );
+    assert_eq!(detail["tracks"][1]["trackFileId"], Value::Null);
+    tx.rollback().await
+}
+
+// The track list sorts on the server; titles file under their first word.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated Hamster test database"]
+async fn server_sorted_lists_ignore_leading_punctuation_and_articles() -> Result<(), sqlx::Error> {
+    let mut db = PgConnection::connect(&std::env::var("TEST_DATABASE_URL").unwrap()).await?;
+    let mut tx = db.begin().await?;
+    sqlx::raw_sql(r#"
+    SET LOCAL search_path TO pg_temp, pg_catalog;
+    CREATE TEMP TABLE artists (LIKE public.artists INCLUDING DEFAULTS);
+    CREATE TEMP TABLE albums (LIKE public.albums INCLUDING DEFAULTS);
+    CREATE TEMP TABLE tracks (LIKE public.tracks INCLUDING DEFAULTS);
+    CREATE TEMP TABLE track_files (LIKE public.track_files INCLUDING DEFAULTS);
+    INSERT INTO artists(name, monitored, created_at) VALUES ('Artist',false,now());
+    INSERT INTO albums(artist_id,title,created_at)
+        SELECT id,t,now() FROM artists,
+        unnest(ARRAY['...Baby One More Time','The Wall','"Heroes"','Abbey Road','A Night at the Opera','Theory']) t;
+    INSERT INTO track_files(album_id,relative_path,size_bytes,created_at)
+        SELECT id,title||'.flac',1,now() FROM albums;
+    INSERT INTO tracks(album_id,title,track_number,has_file,track_file_id,created_at)
+        SELECT album_id,regexp_replace(relative_path,'\.flac$',''),1,true,id,now() FROM track_files;
+    "#).execute(&mut *tx).await?;
+    let expected = [
+        "Abbey Road",
+        "...Baby One More Time",
+        "\"Heroes\"",
+        "A Night at the Opera",
+        "Theory",
+        "The Wall",
+    ];
+    for (sort, key) in [("Name (A–Z)", "title"), ("Album", "album")] {
+        let rows = sqlx::query_scalar::<_, Value>(include_str!("../src/files.sql"))
+            .bind(None::<Uuid>)
+            .bind("")
+            .bind(None::<i64>)
+            .bind(0i64)
+            .bind(sort)
+            .fetch_all(&mut *tx)
+            .await?;
+        let titles: Vec<_> = rows.iter().map(|row| row[key].as_str().unwrap()).collect();
+        assert_eq!(titles, expected, "{sort}");
+    }
+    tx.rollback().await
+}
