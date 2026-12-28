@@ -922,6 +922,7 @@ dependencies = [
  "hamster-recommendations",
  "hamster-scanner",
  "hamster-search",
+ "hamster-storage",
  "hamster-system",
  "hamster-tags",
  "hamster-tv",

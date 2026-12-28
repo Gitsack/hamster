@@ -367,4 +367,80 @@ mod relocate_tests {
         assert!(relocate::copy_for_test(&mut file, &meta, &target, "Film.mkv").is_err());
         assert_eq!(fs::read(new.join("Film.mkv")).unwrap(), b"film");
     }
+    /// Hidden entries in a folder, such as staged copies.
+    fn hidden(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with('.'))
+            .collect()
+    }
+
+    #[test]
+    fn refuses_a_cross_disk_copy_that_does_not_fit_before_touching_anything() {
+        let (dir, old, new) = setup();
+        let mut plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        // A temporary directory is one device, so hard links need no space.
+        assert!(!plan.cross_device && plan.fits());
+        plan.cross_device = true;
+        plan.free = plan.bytes() + relocate::RESERVE - 1;
+        assert!(!plan.fits());
+        assert_eq!(
+            relocate::place(&plan).unwrap_err().kind(),
+            std::io::ErrorKind::StorageFull
+        );
+        assert_eq!(fs::read_dir(&new).unwrap().count(), 0, "nothing created");
+        for path in FILES {
+            assert!(old.join(path).exists());
+        }
+        plan.free += 1;
+        assert!(plan.fits());
+        assert_eq!(relocate::place(&plan).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_crash_during_a_copy_leaves_no_partial_file_under_the_real_name() {
+        let (dir, old, new) = setup();
+        let source = old.join(FILES[0]);
+        let mut file = fs::File::open(&source).unwrap();
+        let meta = file.metadata().unwrap();
+        fs::create_dir(new.join("Film (2020)")).unwrap();
+        let target = fs::File::open(new.join("Film (2020)")).unwrap();
+        // The process dies after writing the copy, before giving it its name.
+        let staged = relocate::stage_for_test(&mut file, &meta, &target).unwrap();
+        assert!(staged.starts_with(".hamster-move-") && staged.ends_with(".part"));
+        assert!(!new.join(FILES[0]).exists());
+        assert_eq!(fs::read(&source).unwrap(), b"film");
+        // After a restart the move is retried, not blocked by a conflict.
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert_eq!(plan.count(Status::Move), 2);
+        assert!(relocate::cleanup(relocate::place(&plan).unwrap()).is_empty());
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        // A finished copy leaves no staged file behind.
+        let mut file = fs::File::open(new.join(FILES[0])).unwrap();
+        let meta = file.metadata().unwrap();
+        relocate::copy_for_test(&mut file, &meta, &target, "Copy.mkv").unwrap();
+        assert_eq!(hidden(&new.join("Film (2020)")), vec![staged]);
+    }
+
+    #[test]
+    fn a_crash_before_the_commit_keeps_both_copies_and_a_retry_finishes() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        // Placed, then the process dies: no rollback, no cleanup, no commit.
+        drop(relocate::place(&plan).unwrap());
+        for path in FILES {
+            assert!(old.join(path).exists(), "original kept: {path}");
+            assert!(new.join(path).exists(), "copy kept: {path}");
+        }
+        // The retry finds the earlier links and removes only the old names.
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert_eq!(plan.count(Status::Present), 2);
+        let placed = relocate::place(&plan).unwrap();
+        assert_eq!(placed.len(), 0);
+        assert!(relocate::cleanup(placed).is_empty());
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"trailer");
+        assert!(!old.join("Film (2020)").exists());
+    }
 }

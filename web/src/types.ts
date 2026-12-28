@@ -129,6 +129,11 @@ export type TitleSettings = {
     present?: number
     missing?: number
     conflicts?: string[]
+    /** The folders are on different disks, so the files are copied first. */
+    copy?: boolean
+    /** Free bytes in the new folder. */
+    free?: number
+    /** Offline folder, missing space or another reason moving is refused. */
     unavailable?: string
   }
 }

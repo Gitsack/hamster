@@ -236,6 +236,12 @@ function OwnerForm({ request, item, section, close, refresh, busy, setBusy }: Fo
           <p>{count(move.present, 'file')} already in the new folder stay as they are.</p>
         )}
         {!!move.missing && <p>{count(move.missing, 'file')} could not be found on disk.</p>}
+        {move.copy && !move.unavailable && !!move.files && (
+          <p>
+            The new folder is on another disk, so the files are copied first and the originals
+            removed once the copy is saved. {fileSize(move.free ?? 0)} free.
+          </p>
+        )}
         {(move.unavailable || !!move.conflicts?.length) && (
           <div className="edit-warning">
             <TriangleAlert />

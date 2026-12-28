@@ -119,7 +119,50 @@ fn db(e: sqlx::Error) -> Error {
     tracing::error!(%e, "title settings query failed");
     fail(StatusCode::INTERNAL_SERVER_ERROR, "Library update failed.")
 }
+fn offline(text: String) -> Error {
+    fail(StatusCode::SERVICE_UNAVAILABLE, &text)
+}
+fn short(plan: &relocate::Plan) -> String {
+    format!(
+        "Not enough free space in the new folder: the files need {} MiB plus {} MiB headroom, {} MiB are free. Nothing was moved.",
+        plan.bytes().div_ceil(1 << 20),
+        relocate::RESERVE >> 20,
+        plan.free >> 20
+    )
+}
+/// Whether either library folder is offline, as in the library-away mode:
+/// a stalled share, a missing folder or an empty mount point.
+async fn storage(conn: &mut PgConnection, from: &str, to: &str) -> Result<Option<String>, Error> {
+    for (which, root) in [("current", from), ("new", to)] {
+        if let Err(problem) = hamster_storage::ready(&mut *conn, root).await.map_err(db)? {
+            return Ok(Some(format!(
+                "The {which} library folder {root} is offline. {problem} Nothing was moved."
+            )));
+        }
+    }
+    Ok(None)
+}
+/// Inspect the files with the storage time limit, so a stalled share fails fast.
+async fn inspect(
+    media: PathBuf,
+    from: &str,
+    to: &str,
+    paths: Vec<String>,
+) -> Result<std::io::Result<relocate::Plan>, String> {
+    let (f, t) = (PathBuf::from(from), PathBuf::from(to));
+    hamster_storage::run(from, move || relocate::plan(&media, &f, &t, &paths))
+        .await
+        .map_err(|problem| {
+            format!("The library folder {from} is offline. {problem} Nothing was moved.")
+        })
+}
 fn disk(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        return fail(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "Not enough free space in the new folder. Nothing was moved.",
+        );
+    }
     if e.kind() == std::io::ErrorKind::AlreadyExists {
         return fail(
             StatusCode::CONFLICT,
@@ -295,18 +338,24 @@ pub(crate) async fn read(
         preview["unavailable"] = json!(reason);
     } else if let (Some(media), Some(from)) = (media, now.path.clone()) {
         let shared = shared(&mut conn, id, [&from, &to], &paths).await?;
-        let (f, t) = (PathBuf::from(&from), PathBuf::from(&to));
-        let plan = tokio::task::spawn_blocking(move || relocate::plan(&media, &f, &t, &paths))
-            .await
-            .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Preview failed."))?;
+        let plan = match storage(&mut conn, &from, &to).await? {
+            Some(problem) => Err(problem),
+            None => inspect(media, &from, &to, paths).await,
+        };
         match plan {
-            Ok(plan) => {
+            Err(problem) => preview["unavailable"] = json!(problem),
+            Ok(Ok(plan)) => {
                 let s = summary(&plan, &shared);
                 for key in ["files", "bytes", "present", "missing", "conflicts"] {
                     preview[key] = s[key].clone();
                 }
+                preview["copy"] = json!(plan.cross_device);
+                preview["free"] = json!(plan.free);
+                if !plan.fits() {
+                    preview["unavailable"] = json!(short(&plan));
+                }
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 tracing::warn!(%e, "move preview failed");
                 preview["unavailable"] = json!(
                     "Cannot inspect the files. Check that both folders are reachable and below the media root."
@@ -404,29 +453,32 @@ pub(crate) async fn apply(
                 .map(|(p, _)| p)
                 .collect();
             let shared = shared(&mut tx, id, [&from, &to], &paths).await?;
-            let (f, t) = (PathBuf::from(&from), PathBuf::from(&to));
-            let result = tokio::task::spawn_blocking(move || {
-                let plan = relocate::plan(&media, &f, &t, &paths)?;
-                if !shared.is_empty() || !plan.conflicts().is_empty() {
-                    return Ok(Err(summary(&plan, &shared)));
-                }
-                relocate::place(&plan).map(Ok)
-            })
-            .await
-            .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Moving files failed."))?
-            .map_err(disk)?;
-            match result {
-                Ok(placed) => placement = Some(placed),
-                Err(summary) => {
-                    return Err((
-                        StatusCode::CONFLICT,
-                        Json(json!({
-                            "error": "Some files already exist in the new folder or belong to another title. Nothing was moved.",
-                            "conflicts": summary["conflicts"],
-                        })),
-                    ));
-                }
+            // Refuse up front while either folder is offline or too full.
+            if let Some(problem) = storage(&mut tx, &from, &to).await? {
+                return Err(offline(problem));
             }
+            let plan = inspect(media, &from, &to, paths)
+                .await
+                .map_err(offline)?
+                .map_err(disk)?;
+            if !shared.is_empty() || !plan.conflicts().is_empty() {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "Some files already exist in the new folder or belong to another title. Nothing was moved.",
+                        "conflicts": summary(&plan, &shared)["conflicts"],
+                    })),
+                ));
+            }
+            if !plan.fits() {
+                return Err(fail(StatusCode::INSUFFICIENT_STORAGE, &short(&plan)));
+            }
+            // No time limit: copying a season across disks takes as long as it takes.
+            let placed = tokio::task::spawn_blocking(move || relocate::place(&plan))
+                .await
+                .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Moving files failed."))?
+                .map_err(disk)?;
+            placement = Some(placed);
         }
     }
     // From here on, undo placed files if the database update fails.

@@ -430,3 +430,56 @@ async fn creators_and_shows_list_their_files() {
     assert!(since.is_some());
     f.cleanup(&[artist, author]).await;
 }
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn offline_folders_refuse_moves_up_front() {
+    let f = fixture().await;
+    let id = movie(&f, "Away").await;
+    let media = Some(f.media.clone());
+    let attempt = || {
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"rootFolderId": f.new, "moveFiles": true})),
+            media.clone(),
+        )
+    };
+
+    // The NAS is away: its mount point is empty although files are registered.
+    let away = f.media.join("parked");
+    fs::rename(f.media.join("movies/Away"), &away).unwrap();
+    let (_, preview) = status(read(&f.pool, Kind::Movie, id, Some(f.new), media.clone()).await);
+    let reason = preview["move"]["unavailable"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains("current library folder") && reason.contains("not mounted"),
+        "{preview}"
+    );
+    let (code, body) = status(attempt().await);
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+    assert_eq!(fs::read_dir(f.media.join("archive")).unwrap().count(), 0);
+    fs::rename(&away, f.media.join("movies/Away")).unwrap();
+
+    // The new folder is missing or unreadable.
+    fs::rename(f.media.join("archive"), &away).unwrap();
+    let (_, preview) = status(read(&f.pool, Kind::Movie, id, Some(f.new), media.clone()).await);
+    let reason = preview["move"]["unavailable"].as_str().unwrap_or_default();
+    assert!(reason.contains("new library folder"), "{preview}");
+    let (code, body) = status(attempt().await);
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+    assert!(f.media.join("movies/Away/Film.mkv").exists());
+    assert!(!f.media.join("archive").exists());
+    fs::rename(&away, f.media.join("archive")).unwrap();
+
+    // Both back: the same move goes through, on one device without a copy.
+    let (_, preview) = status(read(&f.pool, Kind::Movie, id, Some(f.new), media.clone()).await);
+    assert_eq!(preview["move"]["copy"], false, "{preview}");
+    assert!(preview["move"]["unavailable"].is_null(), "{preview}");
+    let (code, body) = status(attempt().await);
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(f.media.join("archive/Away/Film.mkv").exists());
+    f.cleanup(&[]).await;
+}
