@@ -13,12 +13,13 @@ import {
   ChevronDown,
   Trash2,
 } from 'lucide-react'
-import type { Page } from './navigation'
+import type { Route } from './navigation'
 export type { Page } from './navigation'
 import type { Api } from './api'
 import type { User, ItemDetail, Section } from './types'
 import { releaseQuery } from './kinds'
 import './tools.css'
+import { NotFound } from './NotFound'
 import { SettingsOverview, SettingsTabs, DiscoverySettings, settingsArea } from './Settings'
 
 const Missing = lazy(() => import('./Missing'))
@@ -81,7 +82,7 @@ function ClientSettings({ context }: { context: Context }) {
   )
 }
 
-export function ToolPage({ context, page }: { context: Context; page: Page }) {
+export function ToolPage({ context, page }: { context: Context; page: Route }) {
   const { request, writable, user } = context
   const params = new URLSearchParams(location.hash.split('?')[1])
   const discoverKey =
@@ -161,6 +162,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
           {page === 'Tags' && user.isAdmin && (
             <Tags request={request} writable={writable} user={user} open={open} />
           )}
+          {page === 'Not found' && <NotFound />}
           {user.isAdmin && (
             <>
               {page === 'Settings' && <SettingsOverview context={context} />}
@@ -360,7 +362,8 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
             {item.monitored ? 'Unfollow' : 'Follow'}
           </button>
         )}
-        {manage && !creator && (
+        {/* Nothing left to request once every file is on disk. */}
+        {manage && !creator && (item.requested || item.partial || !item.hasFile) && (
           <button disabled={busy} aria-pressed={item.requested} onClick={() => change('requested')}>
             <LibraryBig />
             {item.requested ? 'Clear library request' : 'Request for library'}

@@ -30,6 +30,7 @@ import {
 } from 'lucide-react'
 import type { Api } from './api'
 import { useActivityCounts, type Counts } from './DownloadSummary'
+import { formatDate } from './formatDate'
 import { CatalogCover } from './CatalogCover'
 import {
   type Entry,
@@ -166,18 +167,6 @@ const states: Record<string, [string, LucideIcon, string]> = {
   info: ['In library', CircleCheck, 'dim'],
   warning: ['Skipped', ArrowRight, 'amber'],
 }
-function timeLabel(value: string) {
-  const d = new Date(value)
-  const minutes = Math.floor((Date.now() - d.valueOf()) / 60000)
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return minutes + 'm ago'
-  if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago'
-  return d.toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
-  })
-}
 function dayLabel(value?: string) {
   if (!value) return 'Earlier'
   const day = new Date(value),
@@ -251,10 +240,10 @@ function EntryRow({
   const importIssue = row.stuck || status === 'import_failed'
   const output = admin && (failed || status === 'importing') && row.outputPath
   const stamp = date && (
-    <time dateTime={date} title={new Date(date).toLocaleString()}>
+    <time dateTime={date} title={formatDate(date, 'long')}>
       {row.eventType
         ? new Date(date).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-        : (active ? (row.startedAt ? 'Started ' : 'Queued ') : '') + timeLabel(date)}
+        : (active ? (row.startedAt ? 'Started ' : 'Queued ') : '') + formatDate(date, 'relative')}
     </time>
   )
   return (

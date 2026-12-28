@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Pencil, Trash2 } from 'lucide-react'
 import type { Api } from './api'
+import { TimeAgo } from './TimeAgo'
 import './lists.css'
 
 type Config = {
@@ -204,7 +205,9 @@ export default function Lists({ request, writable }: Props) {
                   {!row.enabled ? 'Disabled' : row.autoAdd ? 'Adds on sync' : 'Preview only'}
                 </p>
                 {row.lastSyncedAt && (
-                  <small>Last synced {new Date(row.lastSyncedAt).toLocaleString()}</small>
+                  <small>
+                    Last synced <TimeAgo date={row.lastSyncedAt} />
+                  </small>
                 )}
                 {writable && row.enabled && (
                   <div className="il-actions">

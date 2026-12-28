@@ -10,7 +10,7 @@
   overflow-wrap: anywhere;
 }
 .naming {
-  max-width: 680px;
+  max-width: var(--column-width);
   margin-inline: auto;
 }
 .naming label,

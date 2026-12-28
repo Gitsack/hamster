@@ -14,6 +14,9 @@
   --green: light-dark(#127549, #70d5a5);
   --amber: light-dark(#96560b, #f0bd69);
   --red: light-dark(#be253f, #ff91a3);
+  /* Browse screens fill the page. Forms and settings keep a readable column. */
+  --page-width: 1480px;
+  --column-width: 860px;
   --mono: ui-monospace, 'SFMono-Regular', Consolas, monospace;
   color: var(--ink);
   background: var(--bg);
@@ -126,7 +129,7 @@ p {
   margin-left: 8px;
 }
 .wrap {
-  width: min(100% - clamp(32px, 8vw, 144px), 1480px);
+  width: min(100% - clamp(32px, 8vw, 144px), var(--page-width));
   margin: auto;
 }
 header {
@@ -286,8 +289,6 @@ dd {
   color: var(--dim);
   align-items: center;
   justify-content: center;
-  flex-direction: column;
-  gap: 12px;
 }
 .poster::after {
   content: '';
@@ -301,17 +302,6 @@ dd {
   height: auto;
   opacity: 0.6;
   stroke-width: 1.2;
-}
-.poster span {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: center;
-  width: 82%;
-  font-weight: 600;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 .poster img {
   position: absolute;
@@ -377,6 +367,28 @@ dd {
   border-radius: 50%;
   background: var(--tray);
   color: var(--dim);
+}
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 7px;
+  background: var(--primary);
+  color: var(--primary-text);
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip-link:not(:focus) {
+  transform: translateY(-200%);
+}
+main:focus {
+  outline: 0;
+}
+.empty h1 {
+  margin: 14px 0 6px;
+  font-size: 20px;
 }
 .empty h2 {
   margin: 10px 0;
@@ -468,6 +480,9 @@ dialog {
   color: var(--ink);
   padding: 0;
   overscroll-behavior: contain;
+}
+dialog:has(> .sheet-body > .detail-pending) {
+  width: min(100%, 720px);
 }
 dialog::backdrop {
   background: #07070b70;

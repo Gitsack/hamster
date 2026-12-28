@@ -67,6 +67,8 @@ export const pages = {
   'Account': SlidersHorizontal,
 }
 export type Page = keyof typeof pages
+/** What the address bar can point at. Not found is a screen, but never a destination. */
+export type Route = Page | 'Not found'
 const publicPages: Page[] = [
   'Overview',
   'Missing',

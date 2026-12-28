@@ -17,6 +17,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { Api } from './api'
+import { formatDate } from './formatDate'
+import { clientNames } from './labels'
 import type { User } from './types'
 import { useActivityCounts } from './DownloadSummary'
 import './system.css'
@@ -58,9 +60,7 @@ const tabs = [
 ]
 
 function stamp(date: string | number | null) {
-  return date == null
-    ? 'Date unknown'
-    : new Date(date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+  return formatDate(date, 'long') || 'Date unknown'
 }
 
 function size(bytes: number) {
@@ -443,7 +443,7 @@ export default function System({ request, user, writable }: Props) {
             <div key={i} className="sys-row">
               <div>
                 <strong>{client.name}</strong>
-                <p>{client.type}</p>
+                <p>{clientNames[client.type] ?? client.type}</p>
               </div>
               <Status ok={false} good="" bad="Unreachable" />
             </div>

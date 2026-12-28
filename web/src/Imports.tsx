@@ -1,4 +1,5 @@
 import PackImport, { type FolderSelection } from './PackImport'
+import { formatDate } from './formatDate'
 import DownloadCleanup from './DownloadCleanup'
 import { SyncAvailability } from './MediaFiles'
 import { useState } from 'react'
@@ -317,9 +318,7 @@ function Downloads({ request, writable, choose }: BrowseProps) {
                     meta={
                       <>
                         <span>{row.downloadClient}</span>
-                        {row.completedAt && (
-                          <span>{new Date(row.completedAt).toLocaleString()}</span>
-                        )}
+                        {row.completedAt && <span>{formatDate(row.completedAt, 'long')}</span>}
                       </>
                     }
                     actions={

@@ -5,11 +5,11 @@ import { SettingsFinder } from './SettingsFinder'
 import { settingsStatus, type Health, type Overview } from './settingsStatus'
 import './settings.css'
 import { CircleAlert, RefreshCw, ChevronRight } from 'lucide-react'
-import { pages, toolSlug, type Page } from './navigation'
+import { pages, toolSlug, type Page, type Route } from './navigation'
 import type { Context } from './Tools'
 import { Services } from './Related'
 
-export const labels: Partial<Record<Page, string>> = {
+export const labels: Partial<Record<Route, string>> = {
   Overview: 'Dashboard',
   Discover: 'Search',
   Releases: 'Direct search',
@@ -18,8 +18,9 @@ export const labels: Partial<Record<Page, string>> = {
   Users: 'Users & access',
   Formats: 'Custom formats',
   Lists: 'Import lists',
+  'Not found': 'Page not found',
 }
-export const titleFor = (page: Page) => labels[page] ?? page
+export const titleFor = (page: Route) => labels[page] ?? page
 type Area = { page: Page; description: string; tabs?: Page[] }
 export const settingsGroups: { name: string; items: Area[] }[] = [
   {
@@ -73,12 +74,12 @@ export const settingsGroups: { name: string; items: Area[] }[] = [
     items: [{ page: 'Account', description: 'Display name, sorting, password and API keys' }],
   },
 ]
-export function settingsArea(page?: Page) {
+export function settingsArea(page?: Route) {
   return (
     page &&
     settingsGroups
       .flatMap((g) => g.items)
-      .find((item) => item.page === page || item.tabs?.includes(page))
+      .find((item) => item.page === page || item.tabs?.some((tab) => tab === page))
   )
 }
 export function SettingsOverview({ context }: { context: Context }) {
@@ -165,7 +166,7 @@ export function SettingsOverview({ context }: { context: Context }) {
   )
 }
 
-export function SettingsTabs({ page }: { page: Page }) {
+export function SettingsTabs({ page }: { page: Route }) {
   const area = settingsArea(page)
   if (!area?.tabs) return null
   return (

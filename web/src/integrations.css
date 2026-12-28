@@ -1,5 +1,5 @@
 .integration-view {
-  width: min(100%, 860px);
+  width: min(100%, var(--column-width));
   margin-inline: auto;
 }
 .integration-view nav,

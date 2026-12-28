@@ -1,5 +1,5 @@
 .versions-view {
-  width: min(100%, 800px);
+  width: min(100%, var(--column-width));
   margin: auto;
 }
 .versions-view > p {

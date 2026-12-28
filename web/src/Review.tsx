@@ -11,6 +11,8 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import type { Api } from './api'
+import { enumLabel } from './labels'
+import { formatDate } from './formatDate'
 import { ImportEmpty, ImportRow, mediaKind, fileSize } from './ImportRows'
 import { ImportForm } from './Imports'
 import './imports.css'
@@ -231,11 +233,11 @@ export default function Review({ request, writable }: { request: Api; writable: 
                   blocked ? (
                     <>
                       <span>{row.indexer}</span>
-                      {row.type && <span>{row.type.replaceAll('_', ' ')}</span>}
+                      {row.type && <span>{enumLabel(row.type)}</span>}
                       {expiry && (
                         <span>
                           {expiry.getTime() > Date.now() ? 'Expires ' : 'Expired '}
-                          {expiry.toLocaleString()}
+                          {formatDate(row.expiresAt, 'long')}
                         </span>
                       )}
                     </>

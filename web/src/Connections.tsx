@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
+import { TimeAgo } from './TimeAgo'
 import './connections.css'
 
 const endpoint = 'settings/accounts/simkl'
@@ -127,9 +128,13 @@ export default function Connections({ request, writable }: Props) {
         <div>
           <strong>Connected as {data.account.username}</strong>
           <p>
-            {data.checkedAt
-              ? 'Watchlist refreshed ' + new Date(data.checkedAt).toLocaleString()
-              : 'No watchlist cached yet.'}
+            {data.checkedAt ? (
+              <>
+                Watchlist refreshed <TimeAgo date={data.checkedAt} />
+              </>
+            ) : (
+              'No watchlist cached yet.'
+            )}
           </p>
           {writable && (
             <div className="simkl-actions">

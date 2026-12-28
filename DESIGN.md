@@ -377,6 +377,8 @@ Centred stack with 48px of vertical air: a Tray Ash circle holding a 24px icon, 
 - **Do** keep the status badge as the control — hover swaps icon and label in place and turns Alarm Red to signal the consequence.
 - **Do** let artwork be the loudest element in the frame; the chrome around a poster grid should be almost colourless.
 - **Do** check every screen at 375px and 1440px before calling it done.
+- **Do** use the shared vocabulary: dates through `formatDate` (short, long or relative), stored values through `enumLabel`, and "Follow / Following" for monitoring.
+- **Do** size screens with `--page-width` (browse) or `--column-width` (forms and settings), never a width of their own.
 
 ### Don't:
 

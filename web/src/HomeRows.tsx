@@ -2,6 +2,8 @@ import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, ArrowDown, Bell, SlidersHorizontal, ChevronRight } from 'lucide-react'
 import { ContinuePlaying } from './Player'
+import { formatDate } from './formatDate'
+import { countdown } from './releaseDay'
 import { DetailStrip } from './DetailStrip'
 import { CatalogCover } from './CatalogCover'
 import { CoverPreview } from './TrailerButton'
@@ -153,11 +155,7 @@ function Upcoming({ context: { request, enabled } }: { context: Context }) {
           key={item.uid}
           item={item}
           request={request}
-          note={new Date(item.startDate + 'T12:00:00').toLocaleDateString(undefined, {
-            month: 'short',
-            day: 'numeric',
-            weekday: 'short',
-          })}
+          note={countdown(item.startDate) ?? formatDate(item.startDate)}
         />
       ))}
     </DetailStrip>

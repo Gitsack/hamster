@@ -1,3 +1,5 @@
+import { formatDate } from './formatDate.ts'
+import { enumLabel } from './labels.ts'
 import type { Section, LibraryItem, ItemDetail, DetailRow } from './types'
 import { isSeries, issueLabel, kindNames } from './kinds.ts'
 import { readable } from './reader.ts'
@@ -200,7 +202,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
   const rows: DetailRow[] = []
   if (section === 'tvshows') {
     fact('Network', data.network)
-    fact('Status', data.status)
+    fact('Status', enumLabel(data.status))
     for (const season of data.seasons ?? []) {
       for (const ep of season.episodes ?? [])
         rows.push({
@@ -212,7 +214,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
           requested: ep.requested,
           title: ep.title || 'Episode ' + ep.episodeNumber,
           group: season.seasonNumber === 0 ? 'Specials' : 'Season ' + season.seasonNumber,
-          meta: join(ep.airDate?.slice(0, 10), ep.runtime ? ep.runtime + ' min' : null),
+          meta: join(formatDate(ep.airDate?.slice(0, 10)), ep.runtime ? ep.runtime + ' min' : null),
           artwork: ep.stillUrl,
           overview: ep.overview,
           downloading: ep.downloading,
@@ -222,7 +224,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     }
   }
   if (section === 'albums') {
-    fact('Release', data.albumType)
+    fact('Release', enumLabel(data.albumType))
     const files = new Map(data.trackFiles?.map((f) => [f.id, f]))
     for (const track of data.tracks ?? []) {
       rows.push({
@@ -241,7 +243,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
   if (section === 'authors' || section === 'artists') {
     const music = section === 'artists'
     if (music) {
-      fact('Type', data.artistType)
+      fact('Type', enumLabel(data.artistType))
       fact('Country', data.country)
     }
     for (const work of (music ? data.albums : data.books) ?? []) {
@@ -249,7 +251,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
         title: work.title,
         artwork: work.imageUrl || work.coverUrl,
         meta: isSeries(work.kind)
-          ? work.releaseDate?.slice(0, 10)
+          ? formatDate(work.releaseDate?.slice(0, 10))
           : join(
               work.kind === 'audiobook' ? kindNames.audiobook : null,
               work.releaseDate?.slice(0, 4) ?? work.year,
@@ -278,10 +280,10 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     fact('Pages', data.pageCount)
     fact('ISBN', data.isbn13 || data.isbn)
   }
-  if (section === 'movies') fact('Status', data.status)
+  if (section === 'movies') fact('Status', enumLabel(data.status))
   if (section === 'movies' || section === 'tvshows') {
     const date = data.firstAired || data.releaseDate
-    if (date) fact(section === 'movies' ? 'Released' : 'First aired', date.slice(0, 10))
+    if (date) fact(section === 'movies' ? 'Released' : 'First aired', formatDate(date.slice(0, 10)))
   }
   fact(
     'Quality profile',

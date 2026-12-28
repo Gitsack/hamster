@@ -1,5 +1,5 @@
 import type { Context } from './Tools'
-import { pages, type Page } from './navigation'
+import { pages, type Page, type Route } from './navigation'
 import { LibraryBig, Menu } from 'lucide-react'
 import { SettingsFinder } from './SettingsFinder'
 
@@ -11,9 +11,10 @@ const tabs = {
 } satisfies Record<string, Page[]>
 
 /** Which tab a page belongs to. Library routes have no page; anything else is under More. */
-function tabFor(page?: Page) {
+function tabFor(page?: Route) {
   if (!page) return 'library'
-  return Object.entries(tabs).find(([, list]) => (list as Page[]).includes(page))?.[0] ?? 'more'
+  if (page === 'Not found') return
+  return Object.entries(tabs).find(([, list]) => (list as Route[]).includes(page))?.[0] ?? 'more'
 }
 
 /** Phone navigation. More opens the full navigation drawer. */
@@ -23,7 +24,7 @@ export function TabBar({
   context,
   more,
 }: {
-  page?: Page
+  page?: Route
   library: string
   context?: Context
   more: () => void

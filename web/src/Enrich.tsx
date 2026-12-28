@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, RefreshCw, Search, X } from 'lucide-react'
 import type { ItemDetail, Section } from './types'
+import { enumLabel } from './labels'
+import { formatDate } from './formatDate'
 import type { Api } from './api'
 import './enrich.css'
 
@@ -240,7 +242,7 @@ function Editor({ request, item, section, refresh, close }: Props & { close: () 
                 {entry.title}
               </span>
               <small>
-                {[entry.type, entry.releaseDate, entry.inLibrary ? 'In library' : '']
+                {[enumLabel(entry.type), formatDate(entry.releaseDate), entry.inLibrary ? 'In library' : '']
                   .filter(Boolean)
                   .join(' · ')}
               </small>

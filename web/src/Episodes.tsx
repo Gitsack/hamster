@@ -229,7 +229,7 @@ export default function Episodes({
     if (!searching) return true
     if (query.toUpperCase() === code(row)) return true
     if (/^s\d+e\d{2,}$/i.test(query)) return false
-    const text = [row.title, code(row), row.group, row.meta].join(' ').toLowerCase()
+    const text = [row.title, code(row), row.group, row.meta, row.airDate].join(' ').toLowerCase()
     return words.every((word) => text.includes(word))
   })
   function show(row: DetailRow) {
