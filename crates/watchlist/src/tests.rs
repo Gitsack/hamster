@@ -177,6 +177,7 @@ async fn private_requests_and_shared_missing_titles() -> Result<(), sqlx::Error>
     }
     assert_eq!(approve(true).await.unwrap().status(), 409);
     approval::check_video_approval(&pool, admin).await?;
+    approval::check_library_approval(&pool, admin).await?;
     pool.close().await;
     Ok(())
 }
