@@ -96,25 +96,35 @@ impl Provider {
     /// API root without a trailing slash. Debug builds accept an override
     /// such as `HAMSTER_TMDB_URL` so end-to-end tests can use a local mock.
     pub fn base(self) -> String {
-        let (variable, url) = match self {
-            Self::MusicBrainz => ("HAMSTER_MUSICBRAINZ_URL", "https://musicbrainz.org/ws/2"),
-            Self::Tmdb => ("HAMSTER_TMDB_URL", "https://api.themoviedb.org/3"),
-            Self::OpenLibrary => ("HAMSTER_OPENLIBRARY_URL", "https://openlibrary.org"),
-            Self::MangaDex => ("HAMSTER_MANGADEX_URL", "https://api.mangadex.org"),
-            Self::ComicVine => (
-                "HAMSTER_COMICVINE_URL",
-                "https://comicvine.gamespot.com/api",
-            ),
-            Self::Audible => ("", ""),
-        };
-        if cfg!(debug_assertions)
-            && !variable.is_empty()
-            && let Ok(custom) = std::env::var(variable)
-            && !custom.trim().is_empty()
-        {
-            return custom.trim().trim_end_matches('/').to_owned();
+        // Compiled out of release builds, which always use the real service.
+        #[cfg(debug_assertions)]
+        if let Some(custom) = self.mock_base() {
+            return custom;
         }
-        url.to_owned()
+        match self {
+            Self::MusicBrainz => "https://musicbrainz.org/ws/2",
+            Self::Tmdb => "https://api.themoviedb.org/3",
+            Self::OpenLibrary => "https://openlibrary.org",
+            Self::MangaDex => "https://api.mangadex.org",
+            Self::ComicVine => "https://comicvine.gamespot.com/api",
+            Self::Audible => "",
+        }
+        .to_owned()
+    }
+
+    #[cfg(debug_assertions)]
+    fn mock_base(self) -> Option<String> {
+        let variable = match self {
+            Self::MusicBrainz => "HAMSTER_MUSICBRAINZ_URL",
+            Self::Tmdb => "HAMSTER_TMDB_URL",
+            Self::OpenLibrary => "HAMSTER_OPENLIBRARY_URL",
+            Self::MangaDex => "HAMSTER_MANGADEX_URL",
+            Self::ComicVine => "HAMSTER_COMICVINE_URL",
+            Self::Audible => return None,
+        };
+        let custom = std::env::var(variable).ok()?;
+        let custom = custom.trim().trim_end_matches('/');
+        (!custom.is_empty()).then(|| custom.to_owned())
     }
 
     /// The provider answered, but not with the data the caller expected.
