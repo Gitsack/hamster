@@ -564,6 +564,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "hamster-auth",
+ "hamster-storage",
  "rustix",
  "serde",
  "serde_json",
@@ -801,6 +802,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "hamster-auth",
+ "hamster-storage",
  "rustix",
  "serde",
  "serde_json",
@@ -922,6 +924,7 @@ dependencies = [
  "hamster-recommendations",
  "hamster-scanner",
  "hamster-search",
+ "hamster-storage",
  "hamster-system",
  "hamster-tags",
  "hamster-tv",
@@ -946,6 +949,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1025,6 +1029,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "hamster-playback",
+ "hamster-storage",
  "hamster-transcode",
  "rustix",
  "serde",

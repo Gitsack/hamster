@@ -18,6 +18,16 @@ type Reply = Result<Json<Value>, Error>;
 fn bad(message: &str) -> Error {
     (StatusCode::BAD_REQUEST, Json(json!({"error":message})))
 }
+/// A move into or out of this library folder is running: its path must stay.
+fn moving(r: Resource, id: Option<Uuid>) -> Result<(), Error> {
+    if matches!(r, Resource::Folder) && id.is_some_and(hamster_storage::moving::root_busy) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error": hamster_storage::moving::ROOT_BUSY})),
+        ));
+    }
+    Ok(())
+}
 fn conflict() -> Error {
     (
         StatusCode::CONFLICT,
@@ -179,6 +189,7 @@ fn media(body: &Value) -> Result<Option<&str>, Error> {
     }
 }
 async fn save(pool: PgPool, r: Resource, id: Option<Uuid>, body: Value) -> Reply {
+    moving(r, id)?;
     let name = body["name"]
         .as_str()
         .map(str::trim)
@@ -292,6 +303,7 @@ async fn remove(
     Extension(r): Extension<Resource>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, Error> {
+    moving(r, Some(id))?;
     let mut tx = pool.begin().await.map_err(db)?;
     lock(&mut tx, r, id).await?;
     ensure_unused(&mut tx, r, id).await?;
@@ -424,6 +436,27 @@ async fn update_settings(State(pool): State<PgPool>, Json(g): Json<General>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_library_folder_a_move_uses_cannot_change() {
+        // Refused before any database work, so a pool that never connects will do.
+        let pool = PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+        let root = Uuid::new_v4();
+        let moving = hamster_storage::moving::begin("movies", Uuid::new_v4()).unwrap();
+        moving.hold(&[root]);
+        let edit = json!({"name": "Archive", "path": "/media/elsewhere"});
+        let (status, Json(error)) = save(pool.clone(), Folder, Some(root), edit)
+            .await
+            .unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["error"], hamster_storage::moving::ROOT_BUSY);
+        let (status, _) = remove(State(pool), Extension(Folder), Path(root))
+            .await
+            .unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT);
+        drop(moving);
+        assert!(!hamster_storage::moving::root_busy(root));
+    }
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
     async fn settings_crud() -> Result<(), sqlx::Error> {

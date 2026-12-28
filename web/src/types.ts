@@ -110,3 +110,29 @@ export type Props = {
   roots: () => Promise<{ id: string; name: string }[]>
   scan: (id: string, lookup: boolean) => Promise<ScanPreview>
 }
+/** GET /{movies,tvshows,artists,authors}/{id}/settings */
+export type TitleSettings = {
+  qualityProfileId: string | null
+  rootFolderId: string | null
+  rootFolderPath: string | null
+  monitored: boolean
+  mediaType: string
+  files: number
+  bytes: number
+  /** Present with ?rootFolderId= for a different folder. */
+  move?: {
+    rootFolderId: string
+    from: string | null
+    to: string
+    files?: number
+    bytes?: number
+    missing?: number
+    conflicts?: string[]
+    /** The folders are on different disks, so the files are copied first. */
+    copy?: boolean
+    /** Free bytes in the new folder. */
+    free?: number
+    /** Offline folder, missing space or another reason moving is refused. */
+    unavailable?: string
+  }
+}

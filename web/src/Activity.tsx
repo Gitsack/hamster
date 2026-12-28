@@ -53,7 +53,7 @@ type Page = { data: Entry[]; meta?: { lastPage: number; currentPage: number; tot
 type Tab = 'Queue' | 'Importing' | 'Failed' | 'Completed' | 'History'
 const tabs: Tab[] = ['Queue', 'Importing', 'Failed', 'Completed', 'History']
 
-const eventFilters = [
+export const eventFilters = [
   { id: 'all', label: 'All events', events: '' },
   { id: 'grabbed', label: 'Grabbed', events: 'grabbed' },
   { id: 'downloaded', label: 'Downloaded', events: 'download_completed' },
@@ -65,7 +65,7 @@ const eventFilters = [
   { id: 'renamed', label: 'Renamed', events: 'renamed' },
 ]
 const activityPath = '#/tools/activity'
-const historyPath = activityPath + '/history'
+export const historyPath = activityPath + '/history'
 const queueViews = ['Queue', 'Importing', 'Failed', 'Completed'] as const
 function queueHref(view: (typeof queueViews)[number]) {
   return view === 'Queue' ? activityPath : activityPath + '/' + view.toLowerCase()
@@ -167,7 +167,7 @@ const states: Record<string, [string, LucideIcon, string]> = {
   info: ['In library', CircleCheck, 'dim'],
   warning: ['Skipped', ArrowRight, 'amber'],
 }
-function dayLabel(value?: string) {
+export function dayLabel(value?: string) {
   if (!value) return 'Earlier'
   const day = new Date(value),
     now = new Date()
@@ -181,7 +181,7 @@ function dayLabel(value?: string) {
     year: 'numeric',
   })
 }
-function EntryRow({
+export function EntryRow({
   row,
   admin,
   scoped,
@@ -751,7 +751,11 @@ export default function Activity({ request, writable, user }: Props) {
       <button type="submit">Search</button>
     </form>
   )
-  const focus = scope && mediaTarget(entries[0]?.media)
+  // Artist and author rows point at one album or book, not the scope itself.
+  const focus =
+    scope && scope.key !== 'artistId' && scope.key !== 'authorId'
+      ? mediaTarget(entries[0]?.media)
+      : undefined
   const focusTitle = scope?.key === 'tvShowId' ? entries[0]?.media?.tvShowTitle : focus?.title
   const imports = fullQueue && stats?.importing ? (importing.data?.data ?? []) : []
   const stalled = imports.filter((i) => i.stuck)

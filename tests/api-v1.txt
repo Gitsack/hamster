@@ -220,6 +220,14 @@ POST /movies/:id/rename
 POST /tvshows/:id/rename
 POST /artists/:id/rename
 POST /authors/:id/rename
+GET /movies/:id/settings
+PUT /movies/:id/settings
+GET /tvshows/:id/settings
+PUT /tvshows/:id/settings
+GET /artists/:id/settings
+PUT /artists/:id/settings
+GET /authors/:id/settings
+PUT /authors/:id/settings
 GET /notifications/history
 GET /system/info
 GET /system/health-summary

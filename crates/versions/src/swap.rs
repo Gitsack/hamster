@@ -13,6 +13,26 @@ pub(super) struct Confirm {
     pub path: String,
     pub confirm: String,
 }
+/// Refuse while the version's title moves to another library folder.
+async fn moving(pool: &PgPool, version: Uuid) -> Result<(), Error> {
+    let owner = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+        "SELECT movie_id,tv_show_id FROM media_versions WHERE id=$1",
+    )
+    .bind(version)
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    let busy = match owner {
+        Some((Some(movie), _)) => hamster_storage::moving::busy("movies", movie),
+        Some((None, Some(show))) => hamster_storage::moving::busy("tv_shows", show),
+        _ => false,
+    };
+    if busy {
+        return Err(error(StatusCode::CONFLICT, hamster_storage::moving::BUSY));
+    }
+    Ok(())
+}
+
 fn conflict() -> Error {
     error(
         StatusCode::CONFLICT,
@@ -44,6 +64,7 @@ pub(super) async fn unlink(
     if id != body.version_id || body.confirm != "unlink" {
         return Err(bad("Confirm unlinking this copy."));
     }
+    moving(&pool, id).await?;
     let result=sqlx::query("DELETE FROM media_versions WHERE id=$1 AND status='ready' AND relative_path=$2
         AND encoder IS DISTINCT FROM 'rust-original' AND NOT keep_only AND staged_source_path IS NULL")
         .bind(id).bind(body.path).execute(&pool).await.map_err(db)?;
@@ -70,6 +91,7 @@ async fn inspect(root: &str, path: &str, size: i64) -> Result<(u64, u64, f64), E
 }
 
 async fn swap(pool: PgPool, show: Option<Uuid>, body: Confirm) -> Reply {
+    moving(&pool, body.version_id).await?;
     let _slot = ENCODER.try_acquire().map_err(|_| conflict())?;
     let mut tx = pool.begin().await.map_err(db)?;
     let id = body.version_id;

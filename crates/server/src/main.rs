@@ -4,6 +4,7 @@ mod library;
 mod personal;
 mod review;
 mod storage;
+mod title_settings;
 mod upgrade;
 mod watched;
 use axum::{
@@ -112,6 +113,7 @@ fn app(
                 .merge(hamster_editions::admin_router())
                 .merge(hamster_search::router())
                 .merge(library::router())
+                .merge(title_settings::router())
                 .merge(review::router())
                 .merge(storage::router())
                 .merge(hamster_versions::router())

@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 axum.workspace = true
 hamster-auth.workspace = true
+hamster-storage = { path = "../storage" }
 rustix = { version = "1", features = ["fs", "time"] }
 serde.workspace = true
 serde_json.workspace = true

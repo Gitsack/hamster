@@ -1,4 +1,4 @@
-import type { Target } from './types'
+import type { Section, Target } from './types'
 
 export type Entry = {
   id: string
@@ -33,6 +33,8 @@ export type Entry = {
     episodeNumber?: number
     episodeTitle?: string
     episodeId?: string
+    artistId?: string
+    authorId?: string
   }
   startedAt?: string
   createdAt?: string
@@ -92,6 +94,8 @@ const scopes = {
   movieId: 'Movie',
   albumId: 'Album',
   bookId: 'Book',
+  artistId: 'Artist',
+  authorId: 'Author',
 }
 
 // Queue rows carry the episode ID at the top level, history nests it in media.
@@ -99,8 +103,35 @@ const scopes = {
 export function historyScope(query: URLSearchParams) {
   for (const [key, label] of Object.entries(scopes)) {
     const id = query.get(key)
-    if (id && mediaId.test(id)) return { key, label, param: key + '=' + id }
+    if (!id || !mediaId.test(id)) continue
+    const season = key === 'tvShowId' ? seasonParam(query.get('seasonNumber')) : undefined
+    if (season != null)
+      return {
+        key,
+        label: season ? 'Season ' + season : 'Specials',
+        param: key + '=' + id + '&seasonNumber=' + season,
+      }
+    return { key, label, param: key + '=' + id }
   }
+}
+
+function seasonParam(value: string | null) {
+  return value && /^\d{1,4}$/.test(value) ? Number(value) : undefined
+}
+
+export type HistoryPick = { season?: number; episodeId?: string; workId?: string }
+
+// The details sheet narrows a title's history: a season or episode of a show,
+// one album of an artist, one book of an author.
+export function titleHistoryParam(section: Section, id: string, pick: HistoryPick = {}) {
+  if (section === 'tvshows') {
+    if (pick.episodeId) return 'episodeId=' + pick.episodeId
+    return 'tvShowId=' + id + (pick.season != null ? '&seasonNumber=' + pick.season : '')
+  }
+  if (section === 'artists') return pick.workId ? 'albumId=' + pick.workId : 'artistId=' + id
+  if (section === 'authors') return pick.workId ? 'bookId=' + pick.workId : 'authorId=' + id
+  const key = { movies: 'movieId', albums: 'albumId', books: 'bookId' }[section]
+  return key + '=' + id
 }
 
 export function historyFilter(row: Entry) {

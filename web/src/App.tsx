@@ -95,6 +95,8 @@ addEventListener('hashchange', () => (moved = true))
 
 type Navigation = Pick<Props, 'section' | 'navigate'>
 
+const TitleHistory = lazy(() => import('./TitleHistory'))
+
 function isCreator(section: Section) {
   return section === 'authors' || section === 'artists'
 }
@@ -752,6 +754,16 @@ function Details({
         </Suspense>
       )}
       {context && item && <ItemFiles context={context} item={item} section={section} />}
+      {context && item && (
+        <Suspense fallback={null}>
+          <TitleHistory
+            request={context.request}
+            user={context.user}
+            item={item}
+            section={section}
+          />
+        </Suspense>
+      )}
       {request && item?.tmdbId && (section === 'movies' || section === 'tvshows') && (
         <SimilarTitles
           admin={!!context?.user.isAdmin}

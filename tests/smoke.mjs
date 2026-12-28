@@ -236,6 +236,15 @@ async function check() {
   await request('/login', 401, null, { email, password: 'wrong' })
   const member = await request('/login', 200, null, { email: reader, password })
   await request('/settings/overview', 403, member.token)
+  // Edit on a title's details: members can neither read nor change its library settings.
+  await request('/movies/' + id + '/settings', 403, member.token)
+  const edit = await fetch('http://' + bind + '/api/v1/movies/' + id + '/settings', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + member.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ monitored: true }),
+    signal: AbortSignal.timeout(15000),
+  })
+  assert.equal(edit.status, 403, 'PUT /movies/{id}/settings returned ' + edit.status)
   await request('/scan-roots', 403, member.token)
   await request('/scan-preview', 403, member.token, { rootFolderId: id })
   await request('/storage', 403, member.token)
