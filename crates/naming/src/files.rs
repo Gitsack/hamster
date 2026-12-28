@@ -1,9 +1,13 @@
-use rustix::fs::{AtFlags, Mode, OFlags, linkat, openat, statat, unlinkat};
+use rustix::{
+    fs::{AtFlags, Mode, OFlags, linkat, openat, statat, unlinkat},
+    time::{ClockId, clock_gettime},
+};
 use std::{
     fs::File,
     io,
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
+    time::Duration,
 };
 
 fn invalid() -> io::Error {
@@ -47,6 +51,24 @@ fn regular(dir: &File, name: &str) -> io::Result<std::fs::Metadata> {
     Ok(meta)
 }
 
+// The kernel stamps ctime from a coarse clock that advances once per tick (1 to
+// 10 ms). A second change within the tick keeps the same ctime, so a stamp is
+// only good once that clock has passed it. Read the clock before the file: any
+// change after this returns then gets a later ctime.
+fn settled(dir: &File, name: &str) -> io::Result<std::fs::Metadata> {
+    // Bounded for files being written right now and for network file systems
+    // whose server clock runs ahead.
+    for _ in 0..20 {
+        let now = clock_gettime(ClockId::RealtimeCoarse);
+        let meta = regular(dir, name)?;
+        if (meta.ctime(), meta.ctime_nsec()) < (now.tv_sec, now.tv_nsec) {
+            return Ok(meta);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    regular(dir, name)
+}
+
 pub fn inspect(media: &Path, root: &Path, path: &str, new: &str) -> io::Result<Pair> {
     if !media.is_absolute()
         || media.parent().is_none()
@@ -69,7 +91,7 @@ pub fn inspect(media: &Path, root: &Path, path: &str, new: &str) -> io::Result<P
     let parent_path = root.join(Path::new(path).parent().ok_or_else(invalid)?);
     let dir = directory(&parent_path)?;
     let parent = dir.metadata()?;
-    let source = regular(&dir, old)?;
+    let source = settled(&dir, old)?;
     if new != old {
         match statat(&dir, new, AtFlags::SYMLINK_NOFOLLOW) {
             Err(rustix::io::Errno::NOENT) => (),
