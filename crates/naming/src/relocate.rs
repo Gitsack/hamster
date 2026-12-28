@@ -146,6 +146,22 @@ thread_local! {
     pub(crate) static STAT_ERROR: std::cell::Cell<Option<Errno>> = const { std::cell::Cell::new(None) };
     /// Test stand-in for mergerfs and NFS, which reject a rename that may not replace.
     pub(crate) static NO_NOREPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Errors for the next unlinks of the rename fallback, as NFS can report
+    /// them: `false` when the unlink did not happen, `true` when it did.
+    pub(crate) static UNLINK_ERRORS: std::cell::RefCell<std::collections::VecDeque<Option<bool>>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+/// The unlink in the rename fallback. Tests can make it report an error.
+fn unlink_old(dir: &File, name: &str) -> Result<(), Errno> {
+    #[cfg(test)]
+    if let Some(Some(happened)) = UNLINK_ERRORS.with_borrow_mut(|e| e.pop_front()) {
+        if happened {
+            unlinkat(dir, name, AtFlags::empty())?;
+        }
+        return Err(Errno::IO);
+    }
+    unlinkat(dir, name, AtFlags::empty())
 }
 
 /// statat for the visibility checks. Tests can inject an error.
@@ -647,7 +663,7 @@ fn rename_aside(dir: &File, root: &Path, path: &str, from: &str, to: &str) -> io
         Ok(()) => (),
         Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
             link_at(dir, from, dir, to)?;
-            if let Err(e) = unlinkat(dir, from, AtFlags::empty()) {
+            if let Err(e) = unlink_old(dir, from) {
                 let _ = unlinkat(dir, to, AtFlags::empty());
                 return Err(e.into());
             }
