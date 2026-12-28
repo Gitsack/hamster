@@ -8,6 +8,7 @@ publish = false
 rustix = { version = "1", features = ["fs"] }
 axum.workspace = true
 hamster-auth.workspace = true
+hamster-storage = { path = "../storage" }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

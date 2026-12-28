@@ -1033,3 +1033,73 @@ async fn a_file_imported_again_under_the_same_name_during_the_copy_cancels_the_m
     );
     f.cleanup(&[]).await;
 }
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn a_library_folder_path_changed_during_the_copy_cancels_the_move() {
+    let f = fixture().await;
+    let id = movie(&f, "Repointed").await;
+    let moving = {
+        let (pool, media, new) = (f.pool.clone(), f.media.clone(), f.new);
+        tokio::spawn(async move {
+            status(
+                apply_with(
+                    &pool,
+                    Kind::Movie,
+                    id,
+                    change(json!({"rootFolderId": new, "moveFiles": true})),
+                    Some(media),
+                    std::time::Duration::from_secs(5),
+                    slow_but_moving,
+                )
+                .await,
+            )
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    // Admins are refused now. The database could still be changed by hand.
+    assert!(hamster_storage::moving::root_busy(f.new));
+    fs::create_dir_all(f.media.join("archive2")).unwrap();
+    sqlx::query("UPDATE root_folders SET path=$2 WHERE id=$1")
+        .bind(f.new)
+        .bind(f.media.join("archive2").to_str())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (code, body) = moving.await.unwrap();
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+    assert_eq!(
+        fs::read(f.media.join("movies/Repointed/Film.mkv")).unwrap(),
+        b"film"
+    );
+    assert!(!f.media.join("archive/Repointed").exists());
+    assert!(!hamster_storage::moving::root_busy(f.new));
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn the_preview_counts_copies_an_interrupted_move_left() {
+    let f = fixture().await;
+    let id = movie(&f, "Interrupted").await;
+    // A complete copy of the film from an earlier attempt.
+    let (from, to) = (
+        f.media.join("movies/Interrupted/Film.mkv"),
+        f.media.join("archive/Interrupted/Film.mkv"),
+    );
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::copy(&from, &to).unwrap();
+    let modified = fs::metadata(&from).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&to)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let (_, preview) =
+        status(read(&f.pool, Kind::Movie, id, Some(f.new), Some(f.media.clone())).await);
+    assert_eq!(preview["move"]["resumed"], 1, "{preview}");
+    assert_eq!(preview["move"]["files"], 1, "{preview}");
+    f.cleanup(&[]).await;
+}

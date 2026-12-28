@@ -169,22 +169,46 @@ pub async fn ready(conn: &mut PgConnection, root: &str) -> sqlx::Result<Result<(
 /// leave the copy behind, and two moves would undo each other's files.
 pub mod moving {
     use std::{
-        collections::HashSet,
+        collections::{HashMap, HashSet},
         sync::{Arc, LazyLock, Mutex},
     };
     use uuid::Uuid;
 
     /// Shown when a title's files are busy.
     pub const BUSY: &str = "This title's files are being moved to another library folder. Try again when that has finished.";
+    /// Shown when a library folder is busy.
+    pub const ROOT_BUSY: &str = "Files are moving into or out of this library folder. Change or remove it when that has finished.";
 
     static MOVING: LazyLock<Mutex<HashSet<(&'static str, Uuid)>>> = LazyLock::new(Default::default);
+    /// Library folders that moves use, with the number of moves using each.
+    static ROOTS: LazyLock<Mutex<HashMap<Uuid, usize>>> = LazyLock::new(Default::default);
 
     /// Held while a title's files move. `owner` is its table: movies,
     /// tv_shows, artists or authors.
-    pub struct Moving(&'static str, Uuid);
+    pub struct Moving(&'static str, Uuid, Mutex<Vec<Uuid>>);
+    impl Moving {
+        /// Keep these library folders from being changed until the move ends.
+        pub fn hold(&self, roots: &[Uuid]) {
+            let mut held = self.2.lock().unwrap();
+            let mut all = ROOTS.lock().unwrap();
+            for root in roots {
+                *all.entry(*root).or_default() += 1;
+                held.push(*root);
+            }
+        }
+    }
     impl Drop for Moving {
         fn drop(&mut self) {
             MOVING.lock().unwrap().remove(&(self.0, self.1));
+            let mut all = ROOTS.lock().unwrap();
+            for root in self.2.lock().unwrap().drain(..) {
+                if let Some(n) = all.get_mut(&root) {
+                    *n -= 1;
+                    if *n == 0 {
+                        all.remove(&root);
+                    }
+                }
+            }
         }
     }
 
@@ -194,7 +218,7 @@ pub mod moving {
             .lock()
             .unwrap()
             .insert((owner, id))
-            .then(|| Arc::new(Moving(owner, id)))
+            .then(|| Arc::new(Moving(owner, id, Mutex::default())))
     }
 
     /// Whether this title's files are moving.
@@ -204,6 +228,11 @@ pub mod moving {
             .unwrap()
             .iter()
             .any(|(o, i)| *o == owner && *i == id)
+    }
+
+    /// Whether a move uses this library folder.
+    pub fn root_busy(id: Uuid) -> bool {
+        ROOTS.lock().unwrap().contains_key(&id)
     }
 }
 

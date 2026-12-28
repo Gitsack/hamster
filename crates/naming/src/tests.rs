@@ -818,7 +818,9 @@ mod relocate_tests {
         let retry = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
         assert!(retry.conflicts().is_empty());
         assert_eq!(retry.count(Status::Leftover), 2);
-        let placed = without_hard_links(|| relocate::place(&retry)).unwrap();
+        // Across disks, linking inside the new folder works, which proves each
+        // leftover is a file of its own. (Without any hard links it is refused.)
+        let placed = relocate::place(&retry).unwrap();
         assert_eq!(placed.swept(), [stale.display().to_string()]);
         assert!(relocate::cleanup(placed).is_empty());
         assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
@@ -848,6 +850,142 @@ mod relocate_tests {
         assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"FILM");
         assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
         assert!(!new.join(FILES[1]).exists());
+    }
+
+    /// Another view's entry of the same file: a separate inode with the same
+    /// size and modification time, as a FUSE pool or an overlay reports it.
+    fn view_of(original: &Path, view: &Path) {
+        fs::create_dir_all(view.parent().unwrap()).unwrap();
+        fs::copy(original, view).unwrap();
+        let modified = fs::metadata(original).unwrap().modified().unwrap();
+        fs::File::options()
+            .write(true)
+            .open(view)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+
+    /// Plan and place a move whose new folder already shows the files.
+    fn refused(dir: &Path, old: &Path, new: &Path) {
+        let result = relocate::plan(dir, old, new, &paths(&FILES))
+            .and_then(|plan| relocate::place(&plan).map(relocate::cleanup));
+        let err = result.unwrap_err();
+        assert!(relocate::is_same_folder(&err), "{err}");
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(old.join(FILES[1])).unwrap(), b"trailer");
+    }
+
+    #[test]
+    fn moving_from_a_disk_into_a_pool_that_contains_it_keeps_the_file() {
+        let (dir, old, new) = setup();
+        // /media/disk1/movies into /media/pool/movies, a mergerfs pool over
+        // disk1 and disk2. A probe created in the pool lands on disk2.
+        for path in FILES {
+            view_of(&old.join(path), &new.join(path));
+        }
+        let _pool = Pool::new(&new, &old);
+        refused(&dir.0, &old, &new);
+    }
+
+    #[test]
+    fn moving_between_pools_that_share_a_disk_keeps_the_file() {
+        let (dir, old, new) = setup();
+        // /media/poolA/movies into /media/poolB/movies, both over disk X.
+        let disk = dir.0.join("disk");
+        for path in FILES {
+            view_of(&old.join(path), &disk.join(path));
+            view_of(&old.join(path), &new.join(path));
+        }
+        let _a = Pool::new(&old, &disk);
+        let _b = Pool::new(&new, &disk);
+        refused(&dir.0, &old, &new);
+    }
+
+    #[test]
+    fn moving_from_an_overlay_lower_folder_into_its_merged_view_keeps_the_file() {
+        let (dir, old, new) = setup();
+        // overlayfs: the merged view shows the lower folder's files.
+        for path in FILES {
+            view_of(&old.join(path), &new.join(path));
+        }
+        let _overlay = Pool::new(&new, &old);
+        refused(&dir.0, &old, &new);
+    }
+
+    #[test]
+    fn a_new_folder_that_cannot_be_written_to_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, old, new) = setup();
+        // A read-only second view of the same disk.
+        for path in FILES {
+            view_of(&old.join(path), &new.join(path));
+        }
+        let _view = Pool::new(&new, &old);
+        let lock = |mode| {
+            for folder in [
+                new.clone(),
+                new.join("Film (2020)"),
+                new.join("Film (2020)/Extras"),
+            ] {
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        lock(0o555);
+        if fs::write(new.join("probe"), b"").is_ok() {
+            lock(0o755);
+            eprintln!("running as root: permissions are not enforced, skipped");
+            return;
+        }
+        let result = std::panic::catch_unwind(|| refused(&dir.0, &old, &new));
+        lock(0o755);
+        result.unwrap();
+    }
+
+    #[test]
+    fn cleanup_restores_an_original_the_copy_turns_out_to_depend_on() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = without_hard_links(|| relocate::place(&plan)).unwrap();
+        // Discovered only now: the new folder is a view of the old storage.
+        let _pool = Pool::new(&new, &old);
+        let mut kept = relocate::cleanup(placed);
+        kept.sort();
+        let mut all = paths(&FILES);
+        all.sort();
+        assert_eq!(kept, all);
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(hidden(&old.join("Film (2020)")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn rollback_keeps_a_new_name_the_original_turns_out_to_depend_on() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = without_hard_links(|| relocate::place(&plan)).unwrap();
+        let _pool = Pool::new(&old, &new);
+        assert_eq!(relocate::rollback(placed).len(), 2);
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+    }
+
+    #[test]
+    fn without_hard_links_a_copy_never_replaces_an_existing_name() {
+        let (_dir, old, new) = setup();
+        let source = old.join(FILES[0]);
+        let mut file = fs::File::open(&source).unwrap();
+        let meta = file.metadata().unwrap();
+        let target = fs::File::open(&new).unwrap();
+        fs::write(new.join("Film.mkv"), b"mine").unwrap();
+        let result =
+            without_hard_links(|| relocate::copy_for_test(&mut file, &meta, &target, "Film.mkv"));
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(new.join("Film.mkv")).unwrap(), b"mine");
+        assert_eq!(hidden(&new), Vec::<String>::new());
     }
 
     #[test]

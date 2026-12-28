@@ -169,7 +169,7 @@ async fn inspect(
         format!("The library folder {from} is offline. {problem} Nothing was moved.")
     })
 }
-const SAME_FOLDER: &str = "The new folder is the same directory as the current one, for example one share mounted twice. Nothing was moved. Choose Keep files where they are.";
+const SAME_FOLDER: &str = "Hamster cannot prove that the new folder is separate storage: it may be the same disk seen twice, a pool or overlay that contains the current folder, or a folder Hamster cannot write to. Nothing was moved. Choose Keep files where they are if the files are already there.";
 fn disk(e: std::io::Error) -> Error {
     if relocate::is_same_folder(&e) {
         return invalid(SAME_FOLDER);
@@ -430,7 +430,14 @@ pub(crate) async fn read(
             Err(problem) => preview["unavailable"] = json!(problem),
             Ok(Ok(plan)) => {
                 let s = summary(&plan, &shared);
-                for key in ["files", "bytes", "present", "missing", "conflicts"] {
+                for key in [
+                    "files",
+                    "bytes",
+                    "present",
+                    "missing",
+                    "resumed",
+                    "conflicts",
+                ] {
                     preview[key] = s[key].clone();
                 }
                 preview["copy"] = json!(plan.cross_device);
@@ -628,6 +635,15 @@ async fn prepare(
         invalid("This title has no library folder yet. Keep the files where they are.")
     })?;
     busy_encoding(&mut conn, kind, id).await?;
+    // Neither folder may change its path until this move has ended.
+    if let Some(busy) = &busy {
+        busy.hold(
+            &[now.root, Some(target)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+        );
+    }
     let records = records(&mut conn, kind, id).await?;
     let mut paths: Vec<String> = records.iter().map(|r| r.path.clone()).collect();
     paths.dedup();
@@ -765,11 +781,32 @@ async fn commit(
             .into_iter()
             .flatten()
             .collect();
-        sqlx::query("SELECT id FROM root_folders WHERE id=ANY($1) ORDER BY id FOR KEY SHARE")
-            .bind(&roots)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
+        // FOR SHARE, not KEY SHARE: their paths must not change until the commit.
+        let paths: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id,path FROM root_folders WHERE id=ANY($1) ORDER BY id FOR SHARE",
+        )
+        .bind(&roots)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db)?;
+        if let Some(moved) = moved {
+            let path_of = |root: Option<Uuid>| {
+                paths
+                    .iter()
+                    .find(|(id, _)| Some(*id) == root)
+                    .map(|(_, p)| p.as_str())
+            };
+            // The files went to `to`. A library folder pointed elsewhere
+            // meanwhile would leave the records naming the wrong place.
+            if path_of(moved.root) != Some(moved.from.as_str())
+                || path_of(change.root_folder_id) != Some(moved.to.as_str())
+            {
+                return Err(fail(
+                    StatusCode::CONFLICT,
+                    "A library folder's path changed while the files were being moved. Nothing was changed. Try again.",
+                ));
+            }
+        }
         let now = current(&mut tx, kind, id, true).await?;
         if let Some(profile) = change.quality_profile_id {
             let ok = sqlx::query_scalar::<_, bool>(

@@ -17,7 +17,10 @@
 //! both folders, yet unlinking the old name would delete the only copy, so
 //! directories are compared by device and inode, never by path.
 use rustix::{
-    fs::{AtFlags, Mode, OFlags, fstatvfs, linkat, mkdirat, openat, statat, unlinkat},
+    fs::{
+        AtFlags, Mode, OFlags, RenameFlags, fstatvfs, linkat, mkdirat, openat, renameat_with,
+        statat, unlinkat,
+    },
     io::Errno,
 };
 use std::{
@@ -187,6 +190,8 @@ fn shows_through(from: &Path, old_dir: &File, to: &Path, parents: &[&str], name:
 }
 
 /// Probe with a hidden file in the new folder whether the old folder shows it.
+/// A folder that takes no probe cannot be told apart from the old one, so it
+/// counts as the same: a read-only second view of a disk looks just like that.
 fn pooled(from: &Path, old: &File, to: &Path, new: &File) -> bool {
     let probe = format!(".hamster-probe-{}.part", Uuid::new_v4());
     let created = openat(
@@ -195,9 +200,8 @@ fn pooled(from: &Path, old: &File, to: &Path, new: &File) -> bool {
         OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o600),
     );
-    // A folder we cannot write to cannot take the files either; moving reports that.
     if created.is_err() {
-        return false;
+        return true;
     }
     let seen = shows_through(from, old, to, &[], &probe);
     let _ = unlinkat(new, &probe, AtFlags::empty());
@@ -605,14 +609,35 @@ fn stage(
 
 /// Give a staged copy its real name. linkat never replaces an existing entry.
 /// The caller syncs the folder, and removes the name again if that fails.
+/// FAT, exFAT and many shares have no hard links: those get a rename that
+/// refuses to replace instead. Without either, the copy is not placed.
 fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
-    let linked = link_at(dir, temp, dir, name);
+    let placed = match link_at(dir, temp, dir, name) {
+        Err(Errno::PERM | Errno::NOTSUP | Errno::MLINK | Errno::NOSYS) => {
+            renameat_with(dir, temp, dir, name, RenameFlags::NOREPLACE)
+        }
+        linked => linked,
+    };
     discard(dir, temp);
-    match linked {
+    match placed {
         Ok(()) => Ok(()),
         Err(Errno::EXIST) => Err(io::ErrorKind::AlreadyExists.into()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Rename without replacing, mirrored in the test pools.
+fn rename_aside(dir: &File, root: &Path, path: &str, from: &str, to: &str) -> io::Result<()> {
+    renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE)?;
+    #[cfg(test)]
+    {
+        let here = root.join(path);
+        let parent = here.parent().unwrap_or(root);
+        mirror(&parent.join(from), Some(&parent.join(to)));
+    }
+    #[cfg(not(test))]
+    let _ = (root, path);
+    Ok(())
 }
 
 /// Remove a staged copy and forget it.
@@ -739,6 +764,7 @@ fn resume(
     if Identity::of(&meta) != expected || copy.len() != meta.len() {
         return Err(changed());
     }
+    distinct(plan, &parents, name)?;
     let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
     loop {
         control.check()?;
@@ -758,6 +784,36 @@ fn resume(
         target: Identity::of(&copy),
         copied: true,
     })
+}
+
+/// Prove that the new folder's `name` is a separate file from the old one's,
+/// not the same storage seen through a pool or overlay, which can report its
+/// own device and inode. A hard link to it lands where the file really lives:
+/// if that name shows up beside the original, both are one file. Without a
+/// hard link there is no proof, and the file is not trusted.
+fn distinct(plan: &Plan, parents: &[&str], name: &str) -> io::Result<()> {
+    let old = find_dir(&open_dir(&plan.from)?, parents)?.ok_or_else(changed)?;
+    let new = find_dir(&open_dir(&plan.to)?, parents)?.ok_or_else(changed)?;
+    let probe = format!(".hamster-probe-{}.part", Uuid::new_v4());
+    if link_at(&new, name, &new, &probe).is_err() {
+        return Err(same_folder());
+    }
+    let seen = statat(&old, &probe, AtFlags::SYMLINK_NOFOLLOW).is_ok();
+    #[cfg(test)]
+    let seen = seen || {
+        let mut here = plan.to.clone();
+        here.extend(parents);
+        let mut there = plan.from.clone();
+        there.extend(parents);
+        twins(&here.join(name))
+            .iter()
+            .any(|twin| twin.parent() == Some(there.as_path()))
+    };
+    let _ = unlinkat(&new, &probe, AtFlags::empty());
+    if seen {
+        return Err(same_folder());
+    }
+    Ok(())
 }
 
 /// Put every movable file at its destination, or change nothing.
@@ -865,9 +921,19 @@ fn adopt(plan: &Plan, item: &Item) -> Option<Placed> {
     })
 }
 
-/// `exact` also compares the modification time: an original that was edited
-/// after it was copied must stay, since the copy holds the old content.
-fn remove_entry(root: &Path, path: &str, expected: &Identity, exact: bool) -> io::Result<()> {
+/// Remove `path` below `root`, but only once it is proven not to take the
+/// other copy along: the name is first renamed aside, then the copy that
+/// stays (`keep` below `other`) must still be there, be the same file and be
+/// readable. A pool, overlay or any other view that ties the two together
+/// fails that check, and the name is restored. Never unlink on doubt.
+fn remove_verified(
+    root: &Path,
+    path: &str,
+    expected: &Identity,
+    exact: bool,
+    other: &Path,
+    keep: &Identity,
+) -> io::Result<()> {
     let (parents, name) = split(path)?;
     let dir = find_dir(&open_dir(root)?, &parents)?.ok_or_else(changed)?;
     let (_, meta) = regular(&dir, name)?.ok_or_else(changed)?;
@@ -878,10 +944,46 @@ fn remove_entry(root: &Path, path: &str, expected: &Identity, exact: bool) -> io
     {
         return Err(changed());
     }
-    unlinkat(&dir, name, AtFlags::empty())?;
+    let aside = format!(".hamster-check-{}.part", Uuid::new_v4());
+    rename_aside(&dir, root, path, name, &aside)?;
+    let still =
+        matches!(regular(&dir, &aside), Ok(Some((_, m))) if Identity::of(&m).same_file(expected));
+    if !still || !readable(other, path, keep) {
+        if rename_aside(&dir, root, path, &aside, name).is_err() {
+            tracing::error!(path, aside, "could not restore a file after a failed check");
+        }
+        return Err(changed());
+    }
+    unlinkat(&dir, aside.as_str(), AtFlags::empty())?;
     #[cfg(test)]
-    mirror(&root.join(path), None);
+    {
+        let mut here = root.to_owned();
+        here.extend(&parents);
+        mirror(&here.join(&aside), None);
+    }
     dir.sync_all()
+}
+
+/// Whether `path` below `root` is `expected` and its data can be read.
+fn readable(root: &Path, path: &str, expected: &Identity) -> bool {
+    let Ok((parents, name)) = split(path) else {
+        return false;
+    };
+    let Ok(Some(dir)) = open_dir(root).and_then(|r| find_dir(&r, &parents)) else {
+        return false;
+    };
+    let Ok(Some((mut file, meta))) = regular(&dir, name) else {
+        return false;
+    };
+    if !Identity::of(&meta).same_file(expected) || meta.len() != expected.size {
+        return false;
+    }
+    // Both ends: a view that kept the name but lost the data fails here.
+    let mut buffer = vec![0; 64 * 1024];
+    let tail = meta.len().saturating_sub(buffer.len() as u64);
+    use std::io::Seek;
+    let head = file.read(&mut buffer).is_ok();
+    head && file.seek(io::SeekFrom::Start(tail)).is_ok() && file.read(&mut buffer).is_ok()
 }
 
 /// Whether `path` below `root` is still the file `expected` names.
@@ -904,7 +1006,15 @@ pub fn rollback(placement: Placement) -> Vec<String> {
     let mut kept = vec![];
     for placed in placement.placed.iter().rev() {
         if !holds(&placement.from, &placed.path, &placed.source)
-            || remove_entry(&placement.to, &placed.path, &placed.target, false).is_err()
+            || remove_verified(
+                &placement.to,
+                &placed.path,
+                &placed.target,
+                false,
+                &placement.from,
+                &placed.source,
+            )
+            .is_err()
         {
             kept.push(placed.path.clone());
         }
@@ -949,11 +1059,19 @@ pub fn cleanup(placement: Placement) -> Vec<String> {
             continue;
         }
         // A hard link must still be the placed file. A copy's original must be unchanged.
-        let ok = if placed.copied {
-            remove_entry(&placement.from, &placed.path, &placed.source, true)
+        let (expected, exact) = if placed.copied {
+            (&placed.source, true)
         } else {
-            remove_entry(&placement.from, &placed.path, &placed.target, false)
+            (&placed.target, false)
         };
+        let ok = remove_verified(
+            &placement.from,
+            &placed.path,
+            expected,
+            exact,
+            &placement.to,
+            &placed.target,
+        );
         if ok.is_err() {
             kept.push(placed.path.clone());
         }
