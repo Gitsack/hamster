@@ -69,6 +69,20 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
             .execute(&mut *tx)
             .await?;
     }
+    // Additive lookup indexes. Only take the table locks when one is missing.
+    if migrate
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT to_regclass('public.book_files_book_id_index') IS NULL
+                OR to_regclass('public.episode_files_episode_id_index') IS NULL
+                OR to_regclass('public.track_files_track_id_index') IS NULL",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::raw_sql(include_str!("failure-indexes.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(())
 }

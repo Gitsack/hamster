@@ -24,7 +24,7 @@ pub(super) struct Archive {
 const ARCHIVE: &str = concat!(
     include_str!("classified.sql"),
     "
-UPDATE downloads d SET nzb_info=CASE WHEN $3 THEN d.nzb_info-'archivedFailure'
+UPDATE downloads d SET nzb_info=CASE WHEN $3 THEN d.nzb_info-'archivedFailure'-'archiveBatch'
  ELSE coalesce(d.nzb_info,'{}'::jsonb)||'{\"archivedFailure\":true}'::jsonb END
 FROM classified c WHERE c.id=d.id AND d.id=ANY($1) AND d.status='failed' AND c.status='failed'
 AND (d.nzb_info IS NULL OR jsonb_typeof(d.nzb_info)='object')
@@ -54,6 +54,83 @@ pub(super) async fn archive(
         .map_err(database)?
         .rows_affected();
     Ok(Json(json!({"count":count,"restored":req.restore})))
+}
+
+/// Archives every routine failure, or restores archived ones, in one request.
+/// Attention failures are never bulk archived: each one needs a decision.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ArchiveAll {
+    #[serde(default)]
+    pub restore: bool,
+    /// Count the matches without changing anything.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Same search as the Failed view.
+    pub q: Option<String>,
+    pub older_than_days: Option<i32>,
+    /// Ignore failures created after a preview, in epoch milliseconds.
+    pub before: Option<f64>,
+    /// Restore exactly the failures one bulk archive changed.
+    pub batch: Option<Uuid>,
+}
+const ARCHIVE_ALL: &str = concat!(
+    include_str!("classified.sql"),
+    include_str!("filtered.sql"),
+    "
+, target AS (
+ SELECT id FROM filtered
+ WHERE ($3::int IS NULL OR coalesce(completed_at,updated_at,created_at) < now()-make_interval(days=>$3))
+ AND ($4::float8 IS NULL OR created_at <= to_timestamp($4/1000))
+ AND ($5::uuid IS NULL OR nzb_info->>'archiveBatch'=$5::text)
+), changed AS (
+ UPDATE downloads d SET nzb_info=CASE WHEN $7 THEN d.nzb_info-'archivedFailure'-'archiveBatch'
+  ELSE coalesce(d.nzb_info,'{}'::jsonb)||jsonb_build_object('archivedFailure',true,'archiveBatch',$8::text) END
+ FROM target t WHERE d.id=t.id AND NOT $9 AND d.status='failed'
+ AND (d.nzb_info IS NULL OR jsonb_typeof(d.nzb_info)='object')
+ RETURNING d.id
+)
+SELECT CASE WHEN $9 THEN (SELECT count(*) FROM target) ELSE (SELECT count(*) FROM changed) END,
+ ceil(extract(epoch FROM clock_timestamp())*1000)::float8"
+);
+pub(super) async fn archive_all(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Json(req): Json<ArchiveAll>,
+) -> Reply {
+    admin(user)?;
+    let days = req.older_than_days;
+    if days.is_some_and(|d| !(1..=36500).contains(&d))
+        || req.before.is_some_and(|b| !b.is_finite() || b < 0.)
+        || (req.batch.is_some() && !req.restore)
+    {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Use 1 to 36500 days, a valid preview time and a batch only to restore",
+        ));
+    }
+    let batch = (!req.restore && !req.dry_run).then(Uuid::new_v4);
+    let q = req.q.as_deref().map(str::trim).unwrap_or("");
+    let (count, before): (i64, f64) = sqlx::query_as(ARCHIVE_ALL)
+        .bind(["failed"])
+        .bind(if req.restore { "archived" } else { "routine" })
+        .bind(days)
+        .bind(req.before)
+        .bind(req.batch)
+        .bind(q.chars().take(120).collect::<String>())
+        .bind(req.restore)
+        .bind(batch.map(|b| b.to_string()))
+        .bind(req.dry_run)
+        .fetch_one(&pool)
+        .await
+        .map_err(database)?;
+    Ok(Json(json!({
+        "count": count,
+        "dryRun": req.dry_run,
+        "restored": req.restore,
+        "batch": batch,
+        "before": before,
+    })))
 }
 
 #[derive(Deserialize)]

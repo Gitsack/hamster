@@ -763,6 +763,14 @@ a.activity-note:hover {
     flex: 1;
     min-width: 0;
   }
+  /* Two bulk actions share their own row so the filter stays readable. */
+  .failure-controls:has(> button + button) select {
+    flex-basis: 100%;
+  }
+  .failure-controls:has(> button + button) > button {
+    flex: 1 1 0;
+    justify-content: center;
+  }
   .failure-controls input {
     font-size: 16px;
   }

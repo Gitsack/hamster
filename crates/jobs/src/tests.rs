@@ -319,3 +319,152 @@ async fn poll_rpc_clients_and_reject_bulk_commands() {
     }
     server.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
+async fn bulk_archive_routine_failures_in_one_request() {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE downloads (LIKE public.downloads INCLUDING DEFAULTS);
+        CREATE TEMP TABLE download_clients (LIKE public.download_clients INCLUDING DEFAULTS);
+        CREATE TEMP TABLE unmatched_files(status TEXT);
+        -- A retry loop: more rows than one page or one id-based archive request.
+        INSERT INTO downloads(title,status,error_message,created_at,completed_at)
+          SELECT 'Star.Trek.S01E01.1080p','failed','Download timed out',now(),now()
+          FROM generate_series(1,250);
+        INSERT INTO downloads(title,status,error_message,created_at,completed_at) VALUES
+          ('Old.Release','failed','missing articles',now()-interval '40 days',now()-interval '40 days'),
+          ('Needs.Look','failed','Unknown indexer response',now(),now()),
+          ('Needs.Look.Too','failed','Unknown indexer response',now(),now()),
+          ('Done','completed',NULL,now(),now());",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = || State(pool.clone());
+    let admin = |is_admin| {
+        Extension(User {
+            id: Uuid::nil(),
+            full_name: None,
+            email: String::new(),
+            is_admin,
+        })
+    };
+    let bulk =
+        |req: maintenance::ArchiveAll| maintenance::archive_all(state(), admin(true), Json(req));
+    let stats = counts(state()).await.unwrap().0;
+    assert_eq!(
+        (stats["failed"].as_i64(), stats["failedRoutine"].as_i64()),
+        (Some(2), Some(251))
+    );
+
+    let forbidden = maintenance::archive_all(state(), admin(false), Json(Default::default()));
+    assert_eq!(forbidden.await.unwrap_err().0, StatusCode::FORBIDDEN);
+    for bad in [
+        maintenance::ArchiveAll {
+            older_than_days: Some(0),
+            ..Default::default()
+        },
+        maintenance::ArchiveAll {
+            batch: Some(Uuid::new_v4()),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(bulk(bad).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+    }
+
+    // Previews change nothing and honour the Failed view's search and an age limit.
+    let preview = |q: Option<&str>, older_than_days| {
+        bulk(maintenance::ArchiveAll {
+            dry_run: true,
+            q: q.map(Into::into),
+            older_than_days,
+            ..Default::default()
+        })
+    };
+    let all = preview(None, None).await.unwrap().0;
+    assert_eq!(
+        (all["count"].as_i64(), &all["batch"]),
+        (Some(251), &Value::Null)
+    );
+    assert_eq!(
+        preview(Some(" old.REL "), None).await.unwrap().0["count"],
+        1
+    );
+    assert_eq!(preview(None, Some(30)).await.unwrap().0["count"], 1);
+    assert_eq!(counts(state()).await.unwrap().0["archived"], 0);
+
+    // A failure that arrives after the preview is left for the next decision.
+    sqlx::query("INSERT INTO downloads(title,status,error_message,created_at) VALUES('Late','failed','timed out',now()+interval '1 second')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let done = bulk(maintenance::ArchiveAll {
+        before: all["before"].as_f64(),
+        ..Default::default()
+    })
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(done["count"], 251);
+    let batch: Uuid = serde_json::from_value(done["batch"].clone()).unwrap();
+    let stats = counts(state()).await.unwrap().0;
+    // Attention failures are never bulk archived.
+    assert_eq!(
+        (
+            stats["failed"].as_i64(),
+            stats["failedRoutine"].as_i64(),
+            stats["archived"].as_i64()
+        ),
+        (Some(2), Some(1), Some(251))
+    );
+
+    // Undo restores exactly that batch, not failures archived one at a time.
+    let attention: Uuid = sqlx::query_scalar("SELECT id FROM downloads WHERE title='Needs.Look'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let single = maintenance::archive(
+        state(),
+        admin(true),
+        Query(Filter::default()),
+        Json(maintenance::Archive {
+            ids: vec![attention],
+            restore: false,
+        }),
+    );
+    assert_eq!(single.await.unwrap().0["count"], 1);
+    let undo = bulk(maintenance::ArchiveAll {
+        restore: true,
+        batch: Some(batch),
+        ..Default::default()
+    });
+    assert_eq!(undo.await.unwrap().0["count"], 251);
+    let stats = counts(state()).await.unwrap().0;
+    assert_eq!(
+        (
+            stats["failed"].as_i64(),
+            stats["failedRoutine"].as_i64(),
+            stats["archived"].as_i64()
+        ),
+        (Some(1), Some(252), Some(1))
+    );
+    let leftover: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM downloads WHERE nzb_info ? 'archiveBatch'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(leftover, 0);
+
+    // Restoring everything archived is one request too.
+    let restore = bulk(maintenance::ArchiveAll {
+        restore: true,
+        ..Default::default()
+    });
+    assert_eq!(restore.await.unwrap().0["count"], 1);
+    assert_eq!(counts(state()).await.unwrap().0["archived"], 0);
+}

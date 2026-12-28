@@ -21,6 +21,7 @@ pub fn router() -> Router<PgPool> {
         .route("/queue", get(queue))
         .route("/queue/debug", get(maintenance::debug))
         .route("/queue/clear-failed", post(maintenance::archive))
+        .route("/queue/archive-failures", post(maintenance::archive_all))
         .route("/queue/deduplicate", post(maintenance::deduplicate))
         .route("/queue/completed", get(completed))
         .route("/queue/failed", get(failed))
@@ -86,7 +87,11 @@ impl Filter {
     }
 }
 const ACTIVE: &[&str] = &["queued", "downloading", "paused"];
-const ROWS: &str = concat!(include_str!("classified.sql"), include_str!("queue.sql"));
+const ROWS: &str = concat!(
+    include_str!("classified.sql"),
+    include_str!("filtered.sql"),
+    include_str!("queue.sql")
+);
 const COUNTS: &str = concat!(
     include_str!("classified.sql"),
     "
@@ -100,7 +105,8 @@ SELECT json_build_object(
  'importing',count(*) FILTER(WHERE status='importing'),
  'stuckImporting',count(*) FILTER(WHERE stuck),
  'unmatchedPending',(SELECT count(*) FROM unmatched_files WHERE status='pending')
-) FROM classified"
+-- The fence classifies each download once instead of once per FILTER.
+) FROM (SELECT status,severity,archived,stuck FROM classified OFFSET 0) c"
 );
 async fn list(pool: &PgPool, statuses: &[&str], filter: Option<&Filter>) -> Reply {
     let severity = match filter.and_then(|f| f.severity.as_deref()) {

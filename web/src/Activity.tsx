@@ -526,7 +526,7 @@ export default function Activity({ request, writable, user }: Props) {
   const [notice, setNotice] = useState('')
   const [pendingSearch, setPendingSearch] = useState(false)
   useEffect(() => setPendingSearch(false), [term, tab])
-  const [undo, setUndo] = useState<{ ids: string[]; restore: boolean }>()
+  const [undo, setUndo] = useState<{ ids: string[]; restore: boolean } | { batch: string }>()
   const [result, setResult] = useState('')
   const [progress, setProgress] = useState('')
   const stop = useRef(false)
@@ -661,6 +661,50 @@ export default function Activity({ request, writable, user }: Props) {
       )
     })
   }
+  // One request for every match, not just this page. Routine only: failures that
+  // need attention are archived one decision at a time.
+  function archiveAll(restore: boolean) {
+    if (!manage) return
+    type Bulk = { count: number; batch?: string; before: number }
+    const scope = { restore, ...(term ? { q: term } : {}) }
+    void run(async () => {
+      const preview = await request<Bulk>('queue/archive-failures', { ...scope, dryRun: true })
+      const kind = restore ? 'archived' : 'routine'
+      const matching = term ? ' matching “' + term + '”' : ''
+      if (!preview.count) return setResult('No ' + kind + ' failures' + matching + '.')
+      const amount = preview.count.toLocaleString() + ' ' + kind + ' failure'
+      const noun = amount + (preview.count === 1 ? '' : 's') + matching
+      if (
+        !confirm(
+          restore
+            ? 'Restore all ' + noun + '? They return to the Failed list.'
+            : 'Archive all ' +
+                noun +
+                '? Failures that need attention stay. Undo, or restore them from Archived. No files will change.'
+        )
+      )
+        return
+      const done = await request<Bulk>('queue/archive-failures', {
+        ...scope,
+        before: preview.before,
+      })
+      if (done.batch && done.count) setUndo({ batch: done.batch })
+      setResult(
+        (restore ? 'Restored ' : 'Archived ') +
+          done.count.toLocaleString() +
+          (done.count === 1 ? ' failure.' : ' failures.')
+      )
+    })
+  }
+  function undoAll(batch: string) {
+    void run(async () => {
+      const { count } = await request<{ count: number }>('queue/archive-failures', {
+        restore: true,
+        batch,
+      })
+      setResult('Restored ' + count.toLocaleString() + (count === 1 ? ' failure.' : ' failures.'))
+    })
+  }
   const render = (row: Entry) => (
     <EntryRow
       key={row.id}
@@ -727,7 +771,8 @@ export default function Activity({ request, writable, user }: Props) {
   const queueBadges = {
     Queue: stats?.active,
     Importing: stats?.importing,
-    Failed: stats ? stats.failed + stats.failedRoutine : undefined,
+    // Only failures that need a decision. Routine ones stay one select away.
+    Failed: stats?.failed,
     Completed: undefined,
   }
   const error =
@@ -875,7 +920,12 @@ export default function Activity({ request, writable, user }: Props) {
           ) : (
             <div className="transfer-actions">
               {undo && manage && (
-                <button disabled={busy} onClick={() => archive(undo.ids, undo.restore, true)}>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    'batch' in undo ? undoAll(undo.batch) : archive(undo.ids, undo.restore, true)
+                  }
+                >
                   Undo
                 </button>
               )}
@@ -961,11 +1011,15 @@ export default function Activity({ request, writable, user }: Props) {
             onChange={(e) => update('severity', e.target.value)}
           >
             <option value="all">
-              All failures ({stats ? stats.failed + stats.failedRoutine : '…'})
+              All failures ({stats ? (stats.failed + stats.failedRoutine).toLocaleString() : '…'})
             </option>
-            <option value="attention">Needs attention ({stats?.failed ?? '…'})</option>
-            <option value="routine">Routine ({stats?.failedRoutine ?? '…'})</option>
-            <option value="archived">Archived ({stats?.archived ?? '…'})</option>
+            <option value="attention">
+              Needs attention ({stats?.failed.toLocaleString() ?? '…'})
+            </option>
+            <option value="routine">
+              Routine ({stats?.failedRoutine.toLocaleString() ?? '…'})
+            </option>
+            <option value="archived">Archived ({stats?.archived.toLocaleString() ?? '…'})</option>
           </select>
           {searchForm}
           {manage && entries.length > 0 && (
@@ -977,6 +1031,23 @@ export default function Activity({ request, writable, user }: Props) {
               {archived ? 'Restore' : 'Archive'} {entries.length}
             </button>
           )}
+          {manage &&
+            (archived ? !!stats?.archived : severity !== 'attention' && !!stats?.failedRoutine) && (
+              <button
+                disabled={busy || pendingSearch}
+                title={
+                  archived
+                    ? 'Restore every archived failure' + (term ? ' matching the search' : '')
+                    : 'Archive every routine failure' +
+                      (term ? ' matching the search' : '') +
+                      ' on all pages'
+                }
+                onClick={() => archiveAll(archived)}
+              >
+                {archived ? <ArchiveRestore /> : <Archive />}
+                {archived ? 'Restore all' : 'Archive all routine'}
+              </button>
+            )}
         </div>
       )}
       {rows.isPending && (
@@ -1017,7 +1088,8 @@ export default function Activity({ request, writable, user }: Props) {
         <a className="activity-note" href={queueHref('Failed') + '?severity=routine'}>
           <Archive />
           <div>
-            {stats.failedRoutine} routine {stats.failedRoutine === 1 ? 'failure' : 'failures'}
+            {stats.failedRoutine.toLocaleString()} routine{' '}
+            {stats.failedRoutine === 1 ? 'failure' : 'failures'}
             <p>Skipped or already in the library</p>
           </div>
           <ArrowRight />
