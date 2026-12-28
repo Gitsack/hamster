@@ -154,6 +154,11 @@ async fn run(
         .iter()
         .filter_map(|row| row["title"].as_str())
         .collect();
+    // The browser only ever receives the chosen token. The rest just take up room.
+    let tokens: HashSet<Uuid> = results
+        .iter()
+        .filter_map(|row| row["token"].as_str()?.parse().ok())
+        .collect();
     let blocked = unavailable(&mut *pool.acquire().await.map_err(db)?, scope, &names).await?;
     let clients = data["clients"].as_array().ok_or_else(stale)?;
     let mut skipped = std::collections::BTreeMap::new();
@@ -198,6 +203,7 @@ async fn run(
             .find(|t| t.token == token && t.user == user.id && t.scope == Some(scope))
             .ok_or_else(stale)?;
         ticket.plan = Some(plan);
+        tickets.retain(|t| t.token == token || !tokens.contains(&t.token));
         drop(tickets);
         return Ok((
             StatusCode::OK,
@@ -206,6 +212,10 @@ async fn run(
             ),
         ));
     }
+    CACHE
+        .lock()
+        .map_err(|_| stale())?
+        .retain(|t| !tokens.contains(&t.token));
     Ok((
         StatusCode::OK,
         Json(

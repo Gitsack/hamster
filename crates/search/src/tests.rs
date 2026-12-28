@@ -58,6 +58,7 @@ async fn offline_search_download_and_upload() {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
 async fn roundtrip() -> Result<(), sqlx::Error> {
+    let _serial = SERIAL.lock().await;
     let (base, task) = server().await;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -227,9 +228,61 @@ async fn client_receipts_from_local_servers() {
     task.abort();
 }
 
+/// Age a chosen match by ten minutes, then run plain searches until the cache
+/// has overflowed. Only the match may survive its search and the flood.
+fn outlast_other_results(owner: Uuid, token: &Value) {
+    let token: Uuid = serde_json::from_value(token.clone()).unwrap();
+    let ago = |minutes: u64| Instant::now() - Duration::from_secs(minutes * 60);
+    let flood = User {
+        id: Uuid::new_v4(),
+        full_name: None,
+        email: String::new(),
+        is_admin: true,
+    };
+    let mut plain = Vec::new();
+    {
+        let mut tickets = CACHE.lock().unwrap();
+        // This test also lists releases on their own, so look at the last search.
+        let last = tickets.back_mut().unwrap();
+        assert_eq!((last.token, last.user), (token, owner));
+        last.created = ago(10);
+    }
+    for _ in 0..TICKETS / 500 + 1 {
+        let hits = (0..500)
+            .map(|n| provider::Hit {
+                title: format!("Other {n}"),
+                size: None,
+                provider: String::new(),
+                url: Some("http://127.0.0.1/file".parse().unwrap()),
+                torrent: false,
+            })
+            .collect();
+        let groups = vec![(0, Uuid::nil(), String::new(), Ok(hits))];
+        let Json(data) = finish_search(flood.clone(), None, vec![], 1, groups).unwrap();
+        for row in data["results"].as_array().unwrap() {
+            plain.push(serde_json::from_value::<Uuid>(row["token"].clone()).unwrap());
+        }
+    }
+    assert!(plain.len() > TICKETS);
+    let mut tickets = CACHE.lock().unwrap();
+    assert_eq!(tickets.len(), TICKETS);
+    assert!(tickets.iter().any(|t| t.token == token));
+    assert!(tickets.iter().all(|t| t.token != plain[0]));
+    // Plain results still expire after five minutes, and matches after an hour.
+    let result = tickets.back_mut().unwrap();
+    result.created = ago(6);
+    assert!(!result.live());
+    let chosen = tickets.iter_mut().find(|t| t.token == token).unwrap();
+    chosen.created = ago(61);
+    assert!(!chosen.live());
+    chosen.created = ago(10);
+    tickets.retain(|t| t.user != flood.id);
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
 async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Result<(), sqlx::Error> {
+    let _serial = SERIAL.lock().await;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
@@ -297,6 +350,7 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
         is_admin: true,
         full_name: None,
     };
+    let owner = user.id;
     let app = router().layer(Extension(user)).with_state(pool.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -586,6 +640,9 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
     .unwrap();
     assert_eq!(plan["found"], true);
     assert_eq!(plan["release"]["title"], "North.S01E01.1080p.WEB");
+    // A long bulk run: later searches overflow the cache, and the first match is
+    // confirmed well after plain results expired.
+    outlast_other_results(owner, &plan["confirmToken"]);
     assert_eq!(
         best(path, json!({"confirmToken":plan["confirmToken"]}))
             .await

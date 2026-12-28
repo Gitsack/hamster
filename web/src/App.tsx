@@ -2,6 +2,8 @@ import { preference } from './preferences'
 import { sorted, views as viewNames } from './sort'
 import { skipToken, useQuery } from '@tanstack/react-query'
 import { StreamingBadges } from './StreamingBadges'
+import { BulkBar } from './BulkEdit'
+import { toggleRange } from './selection'
 import { DownloadIndicator } from './DownloadSummary'
 import { CoverAction } from './CoverAction'
 import { CatalogCover } from './CatalogCover'
@@ -11,6 +13,7 @@ import {
   LibraryBig,
   ArrowLeft,
   Plus,
+  Check,
   CheckCircle2,
   ChevronDown,
   CircleDashed,
@@ -19,6 +22,7 @@ import {
   FolderSearch,
   LayoutGrid,
   SlidersHorizontal,
+  SquareCheck,
   List,
   LogIn,
   LogOut,
@@ -890,10 +894,15 @@ function LibraryCard({
   navigate,
   transfer,
   watch,
+  picked,
+  pick,
   context,
 }: Navigation & {
   movie: LibraryItem
   watch?: WatchState
+  picked?: boolean
+  /** Set while selecting. The card then toggles instead of opening. */
+  pick?: (id: string, range: boolean) => void
   sort: string
   files: boolean
   transfer?: Transfer
@@ -916,8 +925,14 @@ function LibraryCard({
   const extra = sortDetail(movie, sort, files)
   return (
     <div className="library-entry">
-      <button className="movie" aria-haspopup="dialog" onClick={() => navigate(section, movie.id)}>
+      <button
+        className="movie"
+        aria-haspopup={pick ? undefined : 'dialog'}
+        aria-pressed={pick ? !!picked : undefined}
+        onClick={(event) => (pick ? pick(movie.id, event.shiftKey) : navigate(section, movie.id))}
+      >
         <Poster movie={movie} section={section} />
+        {pick && <span className="library-check">{picked && <Check />}</span>}
         <span className="library-caption">
           <strong title={movie.title}>{movie.title}</strong>
           <span className="library-subtitle">{subtitle || '—'}</span>
@@ -965,7 +980,7 @@ function LibraryCard({
           <Availability movie={movie} />
         )}
       </button>
-      {context && (
+      {context && !pick && (
         <div className="cover-actions">
           <CoverAction
             item={movie}
@@ -1146,6 +1161,33 @@ function Collection({
     [matches, group, sort, files, transfers, watch]
   )
   useLayoutEffect(() => onItems(visible), [visible, onItems])
+  const manage = !!context?.writable && context.user.isAdmin
+  const [selecting, setSelecting] = useState(false)
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  const anchor = useRef<string>(undefined)
+  const selectButton = useRef<HTMLButtonElement>(null)
+  // A filter also hides titles from bulk actions, so nothing out of sight changes.
+  const selected = useMemo(() => visible.filter((item) => picked.has(item.id)), [visible, picked])
+  function endSelection() {
+    setSelecting(false)
+    setPicked(new Set())
+    anchor.current = undefined
+    selectButton.current?.focus({ preventScroll: true })
+  }
+  useEffect(() => {
+    if (!selecting) return
+    const escape = (event: KeyboardEvent) => {
+      if (
+        event.key === 'Escape' &&
+        !event.defaultPrevented &&
+        !document.querySelector('dialog[open], :popover-open') &&
+        !(event.target instanceof HTMLElement && event.target.matches('input, select'))
+      )
+        endSelection()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [selecting])
   const tabs = useMemo(() => {
     const keys: Group[] = creator
       ? ['All', 'Monitored', 'Unmonitored']
@@ -1198,6 +1240,19 @@ function Collection({
           >
             <SlidersHorizontal />
             Filters{active ? ' (' + active + ')' : ''}
+          </button>
+        )}
+        {manage && !!movies.length && (
+          <button
+            ref={selectButton}
+            className="library-select"
+            aria-label="Select"
+            title="Select several titles"
+            aria-pressed={selecting}
+            onClick={() => (selecting ? endSelection() : setSelecting(true))}
+          >
+            <SquareCheck />
+            <span>Select</span>
           </button>
         )}
         <div className="controls">
@@ -1307,7 +1362,11 @@ function Collection({
       </p>
       {visible.length ? (
         <>
-          <div data-section={section} className={list ? 'list' : 'grid'}>
+          <div
+            data-section={section}
+            data-selecting={selecting || undefined}
+            className={list ? 'list' : 'grid'}
+          >
             {visible.slice(0, limit).map((movie) => (
               <LibraryCard
                 key={movie.id}
@@ -1318,6 +1377,17 @@ function Collection({
                 navigate={navigate}
                 transfer={transfers.get(movie.id)}
                 watch={watch?.get(movie.id)}
+                picked={picked.has(movie.id)}
+                pick={
+                  selecting
+                    ? (id, range) => {
+                        const order = visible.slice(0, limit).map((item) => item.id)
+                        const from = range ? anchor.current : undefined
+                        setPicked((ids) => toggleRange(ids, order, id, from))
+                        anchor.current = id
+                      }
+                    : undefined
+                }
                 context={context}
               />
             ))}
@@ -1338,6 +1408,17 @@ function Collection({
             context && <LibraryEmpty context={context} section={section} noun={noun} />
           )}
         </div>
+      )}
+      {selecting && manage && (
+        <BulkBar
+          context={context}
+          section={section}
+          selected={selected}
+          total={visible.length}
+          selectAll={() => setPicked(new Set([...picked, ...visible.map((item) => item.id)]))}
+          clear={() => setPicked(new Set())}
+          done={endSelection}
+        />
       )}
     </div>
   )

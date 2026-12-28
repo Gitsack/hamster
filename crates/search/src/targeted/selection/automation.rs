@@ -669,9 +669,7 @@ async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
         .lock()
         .map_err(|_| stale())?
         .iter()
-        .find(|t| {
-            t.token == token && t.user == user.id && t.created.elapsed() < Duration::from_secs(300)
-        })
+        .find(|t| t.token == token && t.user == user.id && t.live())
         .and_then(|t| t.plan.as_ref()?.automation.clone())
         .ok_or_else(stale)?;
     // Persist intent before network I/O. A crash or uncertain handoff must never
@@ -793,8 +791,7 @@ mod tests {
 /// the guard: checks share a database lock, a queue and the current run.
 #[cfg(test)]
 async fn temporary_library() -> Result<(PgPool, impl Drop), sqlx::Error> {
-    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let serial = SERIAL.lock().await;
+    let serial = crate::SERIAL.lock().await;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&std::env::var("TEST_DATABASE_URL").unwrap())

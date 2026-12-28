@@ -121,9 +121,8 @@ mod tests {
                 .is_err()
         );
     }
-    #[tokio::test]
-    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
-    async fn tag_and_bulk_changes() -> Result<(), sqlx::Error> {
+    /// Empty copies of the library tables, visible to one connection.
+    async fn temporary_library() -> Result<PgPool, sqlx::Error> {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
@@ -143,6 +142,152 @@ mod tests {
             CREATE TEMP TABLE quality_profiles (LIKE public.quality_profiles INCLUDING DEFAULTS);
             INSERT INTO movies(title,created_at) VALUES('Sample',now());
             INSERT INTO quality_profiles(name,cutoff,created_at,media_type) VALUES('Standard',1,now(),'movies')").execute(&pool).await?;
+        Ok(pool)
+    }
+
+    /// The library grid offers these actions. Nobody but an administrator may use them.
+    #[tokio::test]
+    async fn members_cannot_change_several_titles() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+        // Nothing listens here, so a request that gets past the check fails differently.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://localhost:1/none")
+            .unwrap();
+        let send = |path: String, body: Value, is_admin| {
+            let user = User {
+                id: Uuid::new_v4(),
+                email: String::new(),
+                full_name: None,
+                is_admin,
+            };
+            router()
+                .layer(Extension(user))
+                .with_state(pool.clone())
+                .oneshot(
+                    Request::post(path)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+        };
+        let ids = [Uuid::new_v4()];
+        let mut requests = Vec::new();
+        for kind in ["movies", "tvshows", "artists", "authors"] {
+            requests.push((
+                format!("/{kind}/bulk"),
+                json!({"ids":ids,"action":"monitor"}),
+            ));
+        }
+        for kind in ["albums", "books"] {
+            requests.push((
+                format!("/{kind}/bulk"),
+                json!({"ids":ids,"action":"request"}),
+            ));
+        }
+        for action in ["bulk-assign", "bulk-unassign"] {
+            requests.push((
+                format!("/tags/{}/{action}", Uuid::new_v4()),
+                json!({"mediaType":"movie","mediaIds":ids}),
+            ));
+        }
+        for (path, body) in requests {
+            let status = async |is_admin| {
+                send(path.clone(), body.clone(), is_admin)
+                    .await
+                    .unwrap()
+                    .status()
+            };
+            assert_eq!(status(false).await, StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(
+                status(true).await,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn each_library_accepts_only_its_own_actions() -> Result<(), sqlx::Error> {
+        let pool = temporary_library().await?;
+        sqlx::raw_sql(
+            "INSERT INTO movies(title,created_at) VALUES('Other',now());
+            INSERT INTO tv_shows(title,created_at) VALUES('A',now()),('B',now());
+            INSERT INTO artists(name,created_at) VALUES('A',now()),('B',now());
+            INSERT INTO authors(name,created_at) VALUES('A',now()),('B',now());
+            INSERT INTO albums(title,artist_id,created_at) SELECT name,id,now() FROM artists;
+            INSERT INTO books(title,author_id,created_at) SELECT name,id,now() FROM authors;
+            INSERT INTO quality_profiles(name,cutoff,created_at,media_type)
+              VALUES('TV',1,now(),'tv'),('Music',1,now(),'music'),('Books',1,now(),'books')",
+        )
+        .execute(&pool)
+        .await?;
+        for kind in [Movie, Tvshow, Artist, Author, Album, Book] {
+            let table = kind.table();
+            let ids: Vec<Uuid> = sqlx::query_scalar(&format!("SELECT id FROM {table}"))
+                .fetch_all(&pool)
+                .await?;
+            let profile = async |matching: bool| {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM quality_profiles WHERE (media_type=$1)=$2 LIMIT 1",
+                )
+                .bind(kind.media())
+                .bind(matching)
+                .fetch_one(&pool)
+                .await
+            };
+            let run = async |action, quality_profile_id| {
+                edit(
+                    State(pool.clone()),
+                    Extension(kind),
+                    Json(Edit {
+                        ids: ids.clone(),
+                        action,
+                        quality_profile_id,
+                    }),
+                )
+                .await
+                .map(|Json(reply)| reply["processed"].clone())
+                .map_err(|(status, _)| status)
+            };
+            let count = async |condition: &str| {
+                sqlx::query_scalar::<_, i64>(&format!(
+                    "SELECT count(*) FROM {table} WHERE {condition}"
+                ))
+                .fetch_one(&pool)
+                .await
+            };
+            let refused = Err(StatusCode::UNPROCESSABLE_ENTITY);
+            if matches!(kind, Album | Book) {
+                assert_eq!(run(Action::Request, None).await, Ok(json!(2)));
+                assert_eq!(count("requested").await?, 2);
+                assert_eq!(run(Action::Unrequest, None).await, Ok(json!(2)));
+                assert_eq!(count("requested").await?, 0);
+                assert_eq!(run(Action::Monitor, None).await, refused);
+                let id = Some(profile(true).await?);
+                assert_eq!(run(Action::UpdateQualityProfile, id).await, refused);
+                continue;
+            }
+            assert_eq!(run(Action::Monitor, None).await, Ok(json!(2)));
+            assert_eq!(count("monitored").await?, 2);
+            assert_eq!(run(Action::Unmonitor, None).await, Ok(json!(2)));
+            assert_eq!(count("monitored").await?, 0);
+            let wrong = Some(profile(false).await?);
+            assert_eq!(run(Action::UpdateQualityProfile, wrong).await, refused);
+            assert_eq!(count("quality_profile_id IS NOT NULL").await?, 0);
+            let id = Some(profile(true).await?);
+            assert_eq!(run(Action::UpdateQualityProfile, id).await, Ok(json!(2)));
+            assert_eq!(count("quality_profile_id IS NOT NULL").await?, 2);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn tag_and_bulk_changes() -> Result<(), sqlx::Error> {
+        let pool = temporary_library().await?;
         let id: Uuid = sqlx::query_scalar("SELECT id FROM movies")
             .fetch_one(&pool)
             .await?;
