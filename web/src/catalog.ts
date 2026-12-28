@@ -1,5 +1,6 @@
 import type { Section, LibraryItem, ItemDetail, DetailRow } from './types'
 import { isSeries, issueLabel, kindNames } from './kinds.ts'
+import { readable } from './reader.ts'
 
 // Keep the existing API names at the boundary. The collection and detail views
 // both use the same presentation model, including on direct links.
@@ -16,6 +17,7 @@ type Release = {
   seriesName?: string | null
   seriesPosition?: number | string | null
   kind?: string
+  file?: Pick<FileInfo, 'id' | 'path'> | null
 }
 type Episode = {
   id?: string
@@ -103,6 +105,9 @@ function series(value: Pick<Release, 'seriesName' | 'seriesPosition'>) {
     : undefined
 }
 const pad = (n: number) => String(n).padStart(2, '0')
+function readerFile(file: Release['file']) {
+  return file && readable(file.path) ? file.id : undefined
+}
 function lengthLabel(ms?: number | null) {
   if (!ms) return
   const seconds = Math.round(ms / 1000)
@@ -252,6 +257,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
             ),
         requested: work.requested,
         available: work.hasFile ?? (work.fileCount != null ? work.fileCount > 0 : undefined),
+        readerFile: work.kind === 'audiobook' ? undefined : readerFile(work.file),
         target: { section: music ? 'albums' : 'books', id: work.id },
       })
     }
@@ -304,7 +310,10 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
                 )
               : parts.length
                 ? {}
-                : playable('book', (data.bookFile ?? data.file)?.id)),
+                : {
+                    ...playable('book', (data.bookFile ?? data.file)?.id),
+                    readerFile: readerFile(data.bookFile ?? data.file),
+                  }),
           }
         : {}),
     overview: detail.overview ?? base.overview,

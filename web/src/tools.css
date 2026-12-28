@@ -109,12 +109,14 @@ dialog.workspace[open] {
 }
 @container (max-width: 265px) {
   .detail-controls .detail-trailer-button,
+  .detail-controls .media-buttons > .primary ~ .download,
   .detail-controls .item-actions > .find-releases {
     width: 36px;
     flex: none;
     padding: 0;
   }
   .detail-controls .detail-trailer-button span,
+  .detail-controls .media-buttons > .primary ~ .download span,
   .detail-controls .item-actions > .find-releases span {
     display: none;
   }

@@ -476,6 +476,9 @@
   fill: white;
   color: white;
 }
+.resume-title > .lucide-book-open {
+  fill: none;
+}
 .resume-title:hover > svg {
   background: var(--accent);
 }

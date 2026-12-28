@@ -26,6 +26,7 @@ import {
   type RefObject,
 } from 'react'
 import {
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Download,
@@ -57,7 +58,7 @@ type Queue = { tracks: Track[]; index: number; resume?: Bookmark }
 type Bookmark = { src: string; start: number; transcode: boolean; updated: number }
 const retention = 30 * 24 * 60 * 60 * 1000
 const validPath = (src: string) =>
-  /^\/api\/v1\/playback\/(stream|movie|episode|audiobook)\/[a-zA-Z0-9_-]+$/.test(src)
+  /^\/api\/v1\/playback\/(stream|movie|episode|audiobook|book)\/[a-zA-Z0-9_-]+$/.test(src)
 /** Artwork that is safe to keep: a known provider or our own cover, without a query. */
 const savedArt = (art: unknown) =>
   typeof art === 'string' &&
@@ -180,7 +181,9 @@ function historyFor(
       recent = recent.slice(0, 50)
       // A file that breaks off early is over, but it was not watched.
       publish(src, finished && !watched ? 0 : start, transcode, total || undefined)
-      if (finished && saved && saved.index === saved.tracks.length - 1) saved = undefined
+      // Finishing a book must not drop a queue of music.
+      if (finished && saved?.tracks.at(-1)?.src === src && saved.index === saved.tracks.length - 1)
+        saved = undefined
       save()
     },
   }
@@ -198,6 +201,8 @@ export function usePlaybackHistory() {
 const Commands = createContext<{
   journal: Journal
   findPosition: (src: string) => Bookmark | undefined
+  /** False while the server's positions are still on their way. */
+  positionsReady: boolean
   play: (queue: Queue) => void
   append?: (track: Track) => void
 } | null>(null)
@@ -249,7 +254,7 @@ export function Playback({
     })
   })
   const [restore, setRestore] = useState(journal.saved)
-  const { data: positions } = useQuery({
+  const { data: positions, isError: unknownPositions } = useQuery({
     queryKey: ['resume', userId],
     enabled: !!sync && !!(closeDetails || restore),
     queryFn: ({ signal }) => sync!<Position[]>('user/resume', undefined, signal),
@@ -290,7 +295,15 @@ export function Playback({
     )
   }
   return (
-    <Commands.Provider value={{ play, journal, findPosition, append: queue ? append : undefined }}>
+    <Commands.Provider
+      value={{
+        play,
+        journal,
+        findPosition,
+        positionsReady: !sync || !!positions || unknownPositions,
+        append: queue ? append : undefined,
+      }}
+    >
       <div inert={!minimized && queue?.tracks[queue.index]?.kind === 'video'}>{children}</div>
       {restore && (
         <Restore
@@ -383,7 +396,7 @@ export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow 
   const track = trackFor(item, row)
   const download = row ? row.downloadUrl : !track && item.downloadUrl
   const playAll = !row && !track && item.rows?.some((r) => r.media)
-  if (!track && !download && !playAll) return null
+  if (!track && !download && !playAll && !item.readerFile) return null
   const bookmark = track && commands.findPosition(track.src)
   function play(resume?: Bookmark) {
     if (!row && track) return commands.play({ tracks: [track], index: 0, resume })
@@ -396,6 +409,9 @@ export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow 
   const label = playAll ? 'Play all' : restart ? 'Play from beginning' : 'Play'
   return (
     <div className={row ? 'row-buttons' : 'media-buttons'}>
+      {!row && item.readerFile && (
+        <ReadButton book={item.id} file={item.readerFile} title={title} />
+      )}
       {(track || playAll) && (
         <button
           className={row || restart ? 'icon' : 'primary'}
@@ -498,6 +514,57 @@ export function PlayCollection({
       )}
     </div>
   )
+}
+
+const readerPath = (file: string) => '/api/v1/playback/book/' + encodeURIComponent(file)
+/** The reader has an address of its own, so Back closes it and a link opens it. */
+export const readerRoute = (book: string) => '#/books/' + encodeURIComponent(book) + '?read'
+
+export function ReadButton({
+  book,
+  file,
+  title,
+  row,
+}: {
+  book: string
+  file: string
+  title: string
+  row?: boolean
+}) {
+  const page = useContext(Commands)!.findPosition(readerPath(file))?.start
+  const label = page ? 'Continue' : 'Read'
+  return (
+    <button
+      className={row ? 'icon' : 'primary'}
+      aria-label={label + ' ' + title + (page ? ' at page ' + page : '')}
+      title={page ? 'Continue at page ' + page : 'Read'}
+      onClick={() => (location.hash = readerRoute(book))}
+    >
+      <BookOpen />
+      {!row && (
+        <span>
+          {label}
+          {page && <span className="resume-time"> page {page}</span>}
+        </span>
+      )}
+    </button>
+  )
+}
+
+/** Where the user stopped in a book, kept with the playback positions. */
+export function useBookmark(file: string) {
+  const { journal, findPosition, positionsReady } = useContext(Commands)!
+  const src = readerPath(file)
+  return {
+    ready: positionsReady,
+    page: findPosition(src)?.start,
+    // The first and the last page leave nothing to continue.
+    save: (page: number, total: number) => {
+      // Reading on after removing the bookmark by hand sets it again.
+      journal.played(src)
+      journal.mark(src, page, false, 0, page <= 1 || page >= total)
+    },
+  }
 }
 
 type Session = {
@@ -1118,7 +1185,9 @@ function Transport({
 export type Position = {
   id: string
   itemId?: string | null
-  kind: 'stream' | 'movie' | 'episode' | 'audiobook'
+  kind: 'stream' | 'movie' | 'episode' | 'audiobook' | 'book'
+  /** The title a file belongs to. Set for books. */
+  item?: string | null
   title: string
   subtitle?: string
   art?: string
@@ -1155,12 +1224,17 @@ export function ContinuePlaying({ context }: { context: Context }) {
           const src = playbackPath(i)
           const local = commands.journal.find(src)
           const resume = newer(src, i, local)
+          const place = i.kind === 'book' ? 'page ' + resume.start : clock(resume.start)
           return (
             <li key={src} className="home-continue">
               <button
                 className="resume-title"
-                aria-label={'Resume ' + i.title + ' at ' + clock(resume.start)}
-                onClick={() =>
+                aria-label={'Resume ' + i.title + ' at ' + place}
+                onClick={() => {
+                  if (i.kind === 'book') {
+                    if (i.item) location.hash = readerRoute(i.item)
+                    return
+                  }
                   commands.play({
                     index: 0,
                     tracks: [
@@ -1175,16 +1249,16 @@ export function ContinuePlaying({ context }: { context: Context }) {
                     ],
                     resume,
                   })
-                }
+                }}
               >
                 <CatalogCover section={i.section} src={i.art} />
-                <Play />
+                {i.kind === 'book' ? <BookOpen /> : <Play />}
                 {i.duration && i.duration > 0 ? (
                   <progress max={i.duration} value={resume.start} />
                 ) : null}
                 <strong>{i.title}</strong>
                 <small>
-                  {clock(resume.start)} · {i.subtitle || 'Resume'}
+                  {i.kind === 'book' ? 'Page ' + resume.start : place} · {i.subtitle || 'Resume'}
                 </small>
               </button>
               <button

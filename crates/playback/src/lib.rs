@@ -5,6 +5,7 @@ mod cover;
 pub mod file;
 mod hls;
 mod music;
+pub mod pages;
 mod settings;
 mod subtitles;
 
@@ -33,6 +34,8 @@ pub fn router() -> Router<PgPool> {
         .route("/playback/album/{id}/playlist", get(music::playlist))
         .route("/playback/artwork/{id}", get(music::artwork))
         .route("/playback/artwork/{section}/{id}", get(cover::serve))
+        .route("/playback/book/{id}/pages", get(pages::count))
+        .route("/playback/book/{id}/pages/{number}", get(pages::page))
         .route("/files/{kind}/{id}/download", get(download))
 }
 

@@ -1,6 +1,11 @@
 import type { ReactNode } from 'react'
 export type Media = { src: string; kind: 'audio' | 'video'; duration?: number }
-type Playable = { media?: Media; downloadUrl?: string }
+type Playable = {
+  media?: Media
+  downloadUrl?: string
+  /** File the in-browser reader can open. */
+  readerFile?: string
+}
 export const sections = ['movies', 'tvshows', 'albums', 'artists', 'books', 'authors'] as const
 export type Section = (typeof sections)[number]
 export type Target = { section: Section; id: string }

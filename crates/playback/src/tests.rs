@@ -214,6 +214,194 @@ fn picks_the_first_page_of_an_archive() {
 }
 
 #[test]
+fn sorts_pages_in_reading_order() {
+    let names = "ch 2/1.jpg\nch 10/1.jpg\nch 1/10.jpg\nch 1/2.jpg\nch 1/001.png\nnotes.txt\n";
+    assert_eq!(
+        cover::sorted(names),
+        [
+            "ch 1/001.png",
+            "ch 1/2.jpg",
+            "ch 1/10.jpg",
+            "ch 2/1.jpg",
+            "ch 10/1.jpg"
+        ]
+    );
+}
+
+#[test]
+fn asks_bsdtar_for_exactly_the_listed_name() {
+    use std::os::unix::ffi::OsStrExt;
+    let escaped = |name| pages::pattern(name).as_bytes().to_vec();
+    assert_eq!(escaped("a/01 [x]*?.jpg"), b"a/01 \\[x\\]\\*\\?.jpg");
+    // Names in an old code page are listed as octal bytes, a backslash as two.
+    assert_eq!(escaped(r"caf\202 \\1.jpg"), b"caf\x82 \\\\1.jpg");
+}
+
+#[test]
+fn only_images_leave_an_archive() {
+    assert_eq!(pages::image_type(b"\xff\xd8\xff"), Some("image/jpeg"));
+    assert_eq!(pages::image_type(b"RIFF1234WEBPVP8 "), Some("image/webp"));
+    assert_eq!(pages::image_type(b"<svg onload=alert(1)>"), None);
+    assert_eq!(pages::image_type(b""), None);
+}
+
+/// A PDF with the given number of blank pages. Poppler rebuilds the missing index.
+fn pdf(count: usize) -> String {
+    let kids: String = (0..count).map(|n| format!("{} 0 R ", n + 3)).collect();
+    let pages: String = (0..count)
+        .map(|n| {
+            let id = n + 3;
+            format!("{id} 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]>>\nendobj\n")
+        })
+        .collect();
+    format!(
+        "%PDF-1.4\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n\
+         2 0 obj\n<</Type/Pages/Count {count}/Kids[{kids}]>>\nendobj\n{pages}\
+         trailer\n<</Root 1 0 R>>\n%%EOF\n"
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated Hamster test database"]
+async fn serves_the_pages_of_books() -> Result<(), sqlx::Error> {
+    let dir = tempfile::tempdir().unwrap();
+    let db = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    sqlx::raw_sql(
+        "SET search_path TO pg_temp, pg_catalog;
+        CREATE TEMP TABLE root_folders AS SELECT * FROM public.root_folders WITH NO DATA;
+        CREATE TEMP TABLE authors AS SELECT * FROM public.authors WITH NO DATA;
+        CREATE TEMP TABLE books AS SELECT * FROM public.books WITH NO DATA;
+        CREATE TEMP TABLE book_files AS SELECT * FROM public.book_files WITH NO DATA;",
+    )
+    .execute(&db)
+    .await?;
+    let id = Uuid::new_v4();
+    let root = dir.path().join("library");
+    std::fs::create_dir(&root).unwrap();
+    for (statement, value) in [
+        (
+            "INSERT INTO root_folders(id,path) VALUES ($1,$2)",
+            root.to_str().unwrap(),
+        ),
+        (
+            "INSERT INTO authors(id,root_folder_id,name) VALUES ($1,$1,$2)",
+            "Series",
+        ),
+        (
+            "INSERT INTO books(id,author_id,title) VALUES ($1,$1,$2)",
+            "Issue",
+        ),
+    ] {
+        sqlx::query(statement)
+            .bind(id)
+            .bind(value)
+            .execute(&db)
+            .await?;
+    }
+    let scans = dir.path().join("scans");
+    std::fs::create_dir(&scans).unwrap();
+    let jpeg = |n: u8| [&[0xff, 0xd8, 0xff][..], &[n; 40]].concat();
+    for (name, data) in [
+        ("1.jpg", jpeg(1)),
+        ("2 [a].jpg", jpeg(2)),
+        ("10.jpg", jpeg(10)),
+        ("11.jpg", b"<script>alert(1)</script>".to_vec()),
+        ("ComicInfo.xml", b"<ComicInfo/>".to_vec()),
+    ] {
+        std::fs::write(scans.join(name), data).unwrap();
+    }
+    let pack = |name: &str, format: &str| {
+        let status = std::process::Command::new("bsdtar")
+            .args(["--format", format, "-cf"])
+            .arg(root.join(name))
+            .arg("-C")
+            .arg(&scans)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    pack("issue.cbz", "zip");
+    pack("issue.cb7", "7zip");
+    std::fs::write(root.join("magazine.pdf"), pdf(3)).unwrap();
+    std::fs::write(root.join("broken.cbz"), "not an archive").unwrap();
+    std::fs::write(root.join("novel.epub"), "text").unwrap();
+    // Outside the library, reachable only by leaving the root folder.
+    std::fs::copy(root.join("issue.cbz"), dir.path().join("private.cbz")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("private.cbz"), root.join("link.cbz")).unwrap();
+    let mut files = std::collections::HashMap::new();
+    for path in [
+        "issue.cbz",
+        "issue.cb7",
+        "magazine.pdf",
+        "broken.cbz",
+        "novel.epub",
+        "link.cbz",
+        "../private.cbz",
+    ] {
+        let file = Uuid::new_v4();
+        sqlx::query("INSERT INTO book_files(id,book_id,relative_path) VALUES ($1,$2,$3)")
+            .bind(file)
+            .bind(id)
+            .bind(path)
+            .execute(&db)
+            .await?;
+        files.insert(path, file);
+    }
+    let count = async |path: &str| {
+        pages::count(user(), State(db.clone()), Path(files[path]))
+            .await
+            .map(|Json(reply)| reply["pages"].as_u64().unwrap())
+            .map_err(|(status, _)| status)
+    };
+    let page = async |path: &str, number: usize| {
+        let reply = pages::page(user(), State(db.clone()), Path((files[path], number)))
+            .await
+            .map_err(|(status, _)| status)?;
+        let headers = reply.headers().clone();
+        let body = to_bytes(reply.into_body(), 1 << 22).await.unwrap();
+        Ok::<_, StatusCode>((headers, body))
+    };
+    for path in ["issue.cbz", "issue.cb7"] {
+        assert_eq!(count(path).await, Ok(4), "{path}");
+        for (number, content) in [(1, 1), (2, 2), (3, 10)] {
+            let (headers, body) = page(path, number).await.unwrap();
+            assert_eq!(body, jpeg(content), "{path} {number}");
+            assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+            assert_eq!(headers[header::CACHE_CONTROL], pages::CACHED);
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        }
+        // Named like an image, but not one.
+        let script = page(path, 4).await.unwrap_err();
+        assert_eq!(script, StatusCode::UNPROCESSABLE_ENTITY);
+        for number in [0, 5] {
+            let outside = page(path, number).await.unwrap_err();
+            assert_eq!(outside, StatusCode::NOT_FOUND);
+        }
+    }
+    assert_eq!(count("magazine.pdf").await, Ok(3));
+    let (headers, body) = page("magazine.pdf", 3).await.unwrap();
+    assert_eq!(headers[header::CONTENT_TYPE], "image/jpeg");
+    assert!(body.starts_with(&[0xff, 0xd8]));
+    assert_eq!(
+        page("magazine.pdf", 4).await.unwrap_err(),
+        StatusCode::NOT_FOUND
+    );
+    for path in ["broken.cbz", "novel.epub"] {
+        assert_eq!(count(path).await, Err(StatusCode::UNPROCESSABLE_ENTITY));
+    }
+    for path in ["link.cbz", "../private.cbz"] {
+        assert_eq!(count(path).await, Err(StatusCode::NOT_FOUND), "{path}");
+        assert_eq!(page(path, 1).await.unwrap_err(), StatusCode::NOT_FOUND);
+    }
+    db.close().await;
+    Ok(())
+}
+
+#[test]
 fn names_codecs_the_way_browsers_expect() {
     assert_eq!(browser_codec("h264"), "avc1.640028");
     assert_eq!(browser_codec("HEVC"), "hvc1.1.6.L120.90");

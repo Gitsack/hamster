@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 
@@ -154,6 +154,29 @@ export async function checkFormats(api, base, db, env, viewer) {
         path,
       ])
       await cover('/api/v1/playback/artwork/books/' + shelf.books[1].id)
+      const { bookFile } = await api('books/' + shelf.books[1].id)
+      // The list of issues names the same file, so each issue can offer the reader.
+      const listed = (await api('authors/' + series.id)).books[1].file
+      assert.deepEqual(listed, { id: bookFile.id, path })
+      const reader = 'playback/book/' + bookFile.id + '/pages'
+      assert.deepEqual(await api(reader, undefined, 'GET', 200, viewer.token), { pages: 2 })
+      const scan = await fetch(base + '/api/v1/' + reader + '/2', {
+        headers: { Authorization: 'Bearer ' + viewer.token },
+      })
+      assert.equal(scan.headers.get('content-type'), 'image/png')
+      assert.equal(scan.headers.get('cache-control'), 'private, max-age=86400, immutable')
+      assert.deepEqual(Buffer.from(await scan.arrayBuffer()), await readFile(join(pages, '02.png')))
+      assert.equal((await fetch(base + '/api/v1/' + reader + '/1')).status, 401)
+      // The page number is the position. Finishing the issue removes it.
+      const place = { userId: viewer.user.id, kind: 'book', id: bookFile.id, transcode: false }
+      await api('user/resume', { ...place, start: 2 }, 'PUT', 204, viewer.token)
+      const [reading] = await api('user/resume', undefined, 'GET', 200, viewer.token)
+      assert.deepEqual(
+        [reading.kind, reading.start, reading.section, reading.item, reading.duration],
+        ['book', 2, 'books', shelf.books[1].id, null]
+      )
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, viewer.token)
+      assert.deepEqual(await api('user/resume', undefined, 'GET', 200, viewer.token), [])
     }
     await rm(pages, { recursive: true })
     assert.equal(shelf.imageUrl, '/api/v1/playback/artwork/authors/' + series.id)
@@ -274,7 +297,7 @@ export async function checkFormats(api, base, db, env, viewer) {
     )
     const clip = await api('movies/' + video.id)
     assert.deepEqual([clip.kind, clip.title], ['music_video', 'Mara - Low Tide'])
-    console.log('Passed comics, magazines, audiobooks, covers, anime numbering and music videos')
+    console.log('Passed comics, magazines, reader pages, audiobooks, covers, anime numbering and music videos')
   } finally {
     mock.close()
   }

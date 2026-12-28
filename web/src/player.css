@@ -503,3 +503,21 @@ body:has(.player.expanded) {
     grid-column: 2/4;
   }
 }
+.related .readable {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.related .readable .entry {
+  border-bottom: 0;
+  min-width: 0;
+}
+/* Rows without a file keep their dates in line with the others. */
+.related:has(.readable) li:not(.readable) .entry {
+  padding-right: 36px;
+}
+.related .readable > .icon {
+  flex: none;
+  color: var(--accent);
+  border: 0;
+}

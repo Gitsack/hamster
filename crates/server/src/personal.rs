@@ -77,6 +77,7 @@ pub(crate) struct Mark {
     user_id: Uuid,
     kind: String,
     id: Uuid,
+    /// Seconds, or the page number of a book.
     start: f64,
     duration: Option<f64>,
     transcode: bool,
@@ -95,7 +96,7 @@ pub(crate) async fn bookmark(
     }
     if !matches!(
         mark.kind.as_str(),
-        "movie" | "episode" | "stream" | "audiobook"
+        "movie" | "episode" | "stream" | "audiobook" | "book"
     ) || !(0.0..=604800.).contains(&mark.start)
         || mark.duration.is_some_and(|d| !(0.0..=604800.).contains(&d))
     {
@@ -105,7 +106,7 @@ pub(crate) async fn bookmark(
         let exists = match mark.kind.as_str() {
             "movie" => "SELECT EXISTS(SELECT FROM movie_files WHERE id=$1)",
             "episode" => "SELECT EXISTS(SELECT FROM episode_files WHERE id=$1)",
-            "audiobook" => "SELECT EXISTS(SELECT FROM book_files WHERE id=$1)",
+            "audiobook" | "book" => "SELECT EXISTS(SELECT FROM book_files WHERE id=$1)",
             _ => "SELECT EXISTS(SELECT FROM track_files WHERE id=$1)",
         };
         if !sqlx::query_scalar::<_, bool>(exists)
