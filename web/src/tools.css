@@ -172,19 +172,9 @@ dialog.workspace[open] {
     0 2px 6px #0001;
   overscroll-behavior: contain;
 }
-.item-tools:has(.rename-plan) {
-  width: min(540px, calc(100vw - 48px));
-}
 .item-actions:has(:popover-open) .more-actions {
   color: var(--accent);
   background: var(--tray);
-}
-.item-tools > button.remove-entry {
-  color: var(--red);
-}
-.item-tools .item-tags {
-  padding: 8px;
-  border-top: 1px solid var(--line);
 }
 .item-tools > p {
   padding: 8px;
@@ -201,15 +191,6 @@ dialog.workspace[open] {
 .item-tools > button:focus-visible {
   color: var(--ink);
   background: var(--tray);
-}
-.item-tools .item-tags {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-}
-.item-tools .item-tags select {
-  max-width: min(100%, 160px);
-  width: auto;
 }
 .item-tools > p,
 .item-actions > p {
@@ -328,4 +309,24 @@ dialog.workspace .ws-head {
 }
 .file-content .movie-versions > select {
   max-width: 100%;
+}
+
+.item-tools > button.remove-entry {
+  border-radius: 0 0 7px 7px;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  height: 40px;
+  color: var(--red);
+}
+.item-tools > button.remove-entry:hover {
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+}
+.file-rename {
+  padding: 8px 0;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.file-rename > button {
+  justify-self: start;
 }

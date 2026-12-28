@@ -8,6 +8,7 @@ import {
   ChevronDown,
   WandSparkles,
   Pencil,
+  RefreshCw,
 } from 'lucide-react'
 import type { Api } from './api'
 import type { Target } from './types'
@@ -17,6 +18,7 @@ type Props = {
   request: Api
   writable: boolean
   initialQuery?: string
+  initialEpisode?: { id: string; code: string }
   target?: Target
   hasFile?: boolean
 }
@@ -74,14 +76,21 @@ function episodeQuery(base: string, code?: string) {
   return code ? base.slice(0, 255 - code.length) + ' ' + code : base.slice(0, 256)
 }
 
-export default function Search({ request, writable, target, hasFile, initialQuery = '' }: Props) {
+export default function Search({
+  request,
+  writable,
+  target,
+  hasFile,
+  initialEpisode,
+  initialQuery = '',
+}: Props) {
   const cache = useQueryClient()
   const linked = target && !['artists', 'authors'].includes(target.section)
   const [best, setBest] = useState(false)
-  const [query, setQuery] = useState(initialQuery.slice(0, 256))
+  const [query, setQuery] = useState(() => episodeQuery(initialQuery, initialEpisode?.code))
   const [editing, setEditing] = useState(!linked || !initialQuery.trim())
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [episode, setEpisode] = useState('')
+  const [episode, setEpisode] = useState(initialEpisode?.id ?? '')
   const show = useQuery({
     queryKey: ['episode-editor', target?.id],
     enabled: target?.section === 'tvshows',
@@ -101,11 +110,15 @@ export default function Search({ request, writable, target, hasFile, initialQuer
     })) ?? []
   const episodes = groups.flatMap((group) => group.episodes)
   const selected = episodes.find((e) => e.id === episode)
+  const selectedCode =
+    selected?.code ?? (episode === initialEpisode?.id ? initialEpisode.code : undefined)
   const path = linked
     ? target.section + '/' + target.id + (episode ? '/episodes/' + episode : '')
     : ''
   // The target comes from the library, never from the editable search string.
-  const [submitted, submit] = useState(linked && query.trim() ? { query } : null)
+  const [submitted, submit] = useState<{ query: string; refresh?: boolean } | null>(
+    linked && query.trim() ? { query } : null
+  )
   function reset() {
     submit(null)
     setResult(undefined)
@@ -118,8 +131,8 @@ export default function Search({ request, writable, target, hasFile, initialQuer
     setEpisode(id)
     const code = episodes.find((e) => e.id === id)?.code
     const base =
-      selected && query.endsWith(' ' + selected.code)
-        ? query.slice(0, -selected.code.length - 1)
+      selectedCode && query.endsWith(' ' + selectedCode)
+        ? query.slice(0, -selectedCode.length - 1)
         : query
     const next = episodeQuery(base, code)
     setQuery(next)
@@ -148,11 +161,12 @@ export default function Search({ request, writable, target, hasFile, initialQuer
     const ctrl = new AbortController()
     setBusy(true)
     setError('')
-    setResult(undefined)
     setChosen('')
-    setQueued([])
-    setFiltersOpen(false)
-    clearFilters()
+    if (!submitted.refresh) {
+      setResult(undefined)
+      setFiltersOpen(false)
+      clearFilters()
+    }
     request<Result>(
       (path ? path + '/releases?includeClients=true&q=' : 'indexers/search?q=') +
         encodeURIComponent(submitted.query.trim()),
@@ -160,10 +174,16 @@ export default function Search({ request, writable, target, hasFile, initialQuer
       ctrl.signal
     )
       .then((data) => {
-        if (!ctrl.signal.aborted) setResult(data)
+        if (!ctrl.signal.aborted) {
+          setResult(data)
+          setQueued([])
+        }
       })
       .catch((e) => {
-        if (!ctrl.signal.aborted) setError(e instanceof Error ? e.message : 'Search unavailable')
+        if (!ctrl.signal.aborted) {
+          setResult(undefined)
+          setError(e instanceof Error ? e.message : 'Search unavailable')
+        }
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setBusy(false)
@@ -175,7 +195,7 @@ export default function Search({ request, writable, target, hasFile, initialQuer
       void cache.invalidateQueries({ queryKey: [key] })
   }
   async function grab() {
-    if (!chosen || !client || sending || !writable) return
+    if (!chosen || !client || busy || sending || !writable) return
     setSending(true)
     setError('')
     try {
@@ -197,6 +217,18 @@ export default function Search({ request, writable, target, hasFile, initialQuer
   }
   const filterCount = [provider, text, filter, sort].filter(Boolean).length
   const providers = [...new Set(result?.results.map((r) => r.indexer))].sort()
+  if (provider && !providers.includes(provider)) providers.push(provider)
+  const refresh = submitted && (
+    <button
+      className="icon refresh-releases"
+      aria-label="Refresh releases"
+      title="Search again for new releases"
+      disabled={busy || sending}
+      onClick={() => submit({ query: submitted.query, refresh: true })}
+    >
+      <RefreshCw />
+    </button>
+  )
   const words = text.toLocaleLowerCase().trim().split(/\s+/)
   const releases =
     result?.results.filter(
@@ -249,7 +281,7 @@ export default function Search({ request, writable, target, hasFile, initialQuer
               disabled={sending}
               onClick={() => {
                 if (editing && !submitted) {
-                  const original = episodeQuery(initialQuery, selected?.code)
+                  const original = episodeQuery(initialQuery, selectedCode)
                   setQuery(original)
                   submit({ query: original })
                 }
@@ -260,7 +292,7 @@ export default function Search({ request, writable, target, hasFile, initialQuer
               {editing ? 'Hide search' : 'Edit search'}
             </button>
           )}
-          {episodes.length > 0 && (
+          {(episodes.length > 0 || selectedCode) && (
             <select
               className="release-episode"
               aria-label="Episode"
@@ -269,6 +301,7 @@ export default function Search({ request, writable, target, hasFile, initialQuer
               onChange={(e) => chooseEpisode(e.target.value)}
             >
               <option value="">Entire show</option>
+              {!selected && selectedCode && <option value={episode}>{selectedCode}</option>}
               {groups.map(({ season, episodes }) => (
                 <optgroup key={season} label={season ? 'Season ' + season : 'Specials'}>
                   {episodes.map((e) => (
@@ -283,7 +316,7 @@ export default function Search({ request, writable, target, hasFile, initialQuer
           )}
         </div>
       )}
-      {show.error && <p role="alert">Episodes unavailable. You can still search the whole show.</p>}
+      {show.error && <p role="alert">Couldn’t load the episode list.</p>}
       {best && writable && path && target && (
         <BestMatch
           key={path}
@@ -337,101 +370,107 @@ export default function Search({ request, writable, target, hasFile, initialQuer
             </button>
           </form>
         )}
-        {busy && <p role="status">Searching indexers…</p>}
-        {error && <p role="alert">{error}</p>}
+        {busy && !result && <p role="status">Searching indexers…</p>}
+        {error && (
+          <p role="alert">
+            {error} {!result && refresh}
+          </p>
+        )}
         {result && (
           <>
             {!result.sources ? (
               <p>
-                No active search indexers. Enable one in <a href="#/tools/indexers">Settings</a>.
+                No active search indexers. Enable one in <a href="#/tools/indexers">Settings</a>.{' '}
+                {refresh}
               </p>
             ) : (
               <>
                 {result.skippedIndexers.length > 0 && (
                   <p role="status">Unavailable · {result.skippedIndexers.join(', ')}</p>
                 )}
-                {!!result.results.length && (
-                  <>
-                    <div className="release-summary">
-                      <div role="status">
-                        <strong>
-                          {releases.length} {releases.length === 1 ? 'release' : 'releases'}
-                        </strong>
-                        {path && result.profile && <span> · {result.profile}</span>}
-                      </div>
-                      {result.results.length > 1 && (
-                        <button
-                          aria-expanded={filtersOpen}
-                          onClick={() => setFiltersOpen(!filtersOpen)}
-                        >
-                          <SlidersHorizontal />
-                          Filters{filterCount > 0 && ' · ' + filterCount}
-                        </button>
-                      )}
-                    </div>
-                    {filtersOpen && (
-                      <div className="release-filters">
-                        <input
-                          type="search"
-                          aria-label="Filter results"
-                          value={text}
-                          placeholder="Filter results"
-                          disabled={sending}
-                          onChange={(e) => {
-                            setChosen('')
-                            setText(e.target.value)
-                          }}
-                        />
-                        {providers.length > 1 && (
-                          <select
-                            aria-label="Filter by indexer"
-                            value={provider}
-                            disabled={sending}
-                            onChange={(e) => {
-                              setChosen('')
-                              setProvider(e.target.value)
-                            }}
-                          >
-                            <option value="">All indexers</option>
-                            {providers.map((name) => (
-                              <option key={name}>{name}</option>
-                            ))}
-                          </select>
-                        )}
-                        {new Set(result.results.map((r) => r.protocol)).size > 1 && (
-                          <select
-                            aria-label="Protocol"
-                            disabled={sending}
-                            value={filter}
-                            onChange={(e) => {
-                              setFilter(e.target.value)
-                              setChosen('')
-                            }}
-                          >
-                            <option value="">All protocols</option>
-                            <option value="usenet">Usenet</option>
-                            <option value="torrent">Torrent</option>
-                          </select>
-                        )}
-                        <select
-                          aria-label="Sort releases"
-                          value={sort}
-                          onChange={(e) => setSort(e.target.value)}
-                        >
-                          <option value="">{path ? 'Best matches' : 'Indexer order'}</option>
-                          <option value="title">Title (A–Z)</option>
-                          <option value="provider">Indexer</option>
-                          <option value="small">Smallest first</option>
-                          <option value="large">Largest first</option>
-                        </select>
-                        {filterCount > 0 && (
-                          <button disabled={sending} onClick={clearFilters}>
-                            Clear filters
-                          </button>
-                        )}
-                      </div>
+                <div className="release-summary">
+                  <div role="status">
+                    {busy ? (
+                      'Searching indexers…'
+                    ) : (
+                      <strong>
+                        {releases.length} {releases.length === 1 ? 'release' : 'releases'}
+                      </strong>
                     )}
-                  </>
+                    {path && result.profile && <span> · {result.profile}</span>}
+                  </div>
+                  {(result.results.length > 1 || filterCount > 0) && (
+                    <button
+                      aria-expanded={filtersOpen}
+                      onClick={() => setFiltersOpen(!filtersOpen)}
+                    >
+                      <SlidersHorizontal />
+                      Filters{filterCount > 0 && ' · ' + filterCount}
+                    </button>
+                  )}
+                  {refresh}
+                </div>
+                {filtersOpen && (
+                  <div className="release-filters">
+                    <input
+                      type="search"
+                      aria-label="Filter results"
+                      value={text}
+                      placeholder="Filter results"
+                      disabled={sending}
+                      onChange={(e) => {
+                        setChosen('')
+                        setText(e.target.value)
+                      }}
+                    />
+                    {(providers.length > 1 || provider) && (
+                      <select
+                        aria-label="Filter by indexer"
+                        value={provider}
+                        disabled={sending}
+                        onChange={(e) => {
+                          setChosen('')
+                          setProvider(e.target.value)
+                        }}
+                      >
+                        <option value="">All indexers</option>
+                        {providers.map((name) => (
+                          <option key={name}>{name}</option>
+                        ))}
+                      </select>
+                    )}
+                    {(filter || new Set(result.results.map((r) => r.protocol)).size > 1) && (
+                      <select
+                        aria-label="Protocol"
+                        disabled={sending}
+                        value={filter}
+                        onChange={(e) => {
+                          setFilter(e.target.value)
+                          setChosen('')
+                        }}
+                      >
+                        <option value="">All protocols</option>
+                        <option value="usenet">Usenet</option>
+                        <option value="torrent">Torrent</option>
+                      </select>
+                    )}
+                    <select
+                      aria-label="Sort releases"
+                      value={sort}
+                      onChange={(e) => setSort(e.target.value)}
+                    >
+                      <option value="">{path ? 'Best matches' : 'Indexer order'}</option>
+                      <option value="title">Title (A–Z)</option>
+                      <option value="provider">Indexer</option>
+                      <option value="small">Smallest first</option>
+                      <option value="large">Largest first</option>
+                    </select>
+                    {filterCount > 0 && (
+                      <button disabled={sending} onClick={clearFilters}>
+                        Clear filters
+                      </button>
+                    )}
+                  </div>
                 )}
                 {!releases.length && (
                   <p>
@@ -535,7 +574,7 @@ export default function Search({ request, writable, target, hasFile, initialQuer
                           className="release-download"
                           title="Download"
                           aria-label={'Download ' + r.title}
-                          disabled={sending}
+                          disabled={busy || sending}
                           onClick={() => {
                             setChosen(token)
                             setClient(clients[0].id)

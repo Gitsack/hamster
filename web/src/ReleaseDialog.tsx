@@ -12,6 +12,7 @@ type Props = {
   request: Api
   writable: boolean
   initialQuery: string
+  initialEpisode?: { id: string; code: string }
   target?: Target
   hasFile?: boolean
   image?: string | null

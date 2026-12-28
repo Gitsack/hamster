@@ -14,7 +14,7 @@ import type { Api } from './api'
 import { fileSize } from './FileRow'
 import './tv-removal.css'
 
-// Both the episode list and the portalled episode manager edit the same details sheet.
+// Refresh the open details sheet after editing its content.
 export const RefreshShow = createContext<() => void>(() => {})
 
 type Props = { request: Api; showId: string }

@@ -21,7 +21,11 @@ export default function EditionActions(props: Props) {
   const { item, section } = props
   if (section === 'authors' && isSeries(item.kind))
     return (
-      <Dialog icon={<Layers />} label="Manage issues" title={item.title}>
+      <Dialog
+        icon={<Layers />}
+        label={item.kind === 'manga' ? 'Manage volumes' : 'Manage issues'}
+        title={item.title}
+      >
         {(close) => <Issues {...props} close={close} />}
       </Dialog>
     )

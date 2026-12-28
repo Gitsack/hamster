@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   CheckCircle2,
   CircleDashed,
@@ -7,12 +7,20 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  CirclePlus,
+  CircleMinus,
+  Trash2,
+  SlidersHorizontal,
+  Check,
+  Search,
 } from 'lucide-react'
 import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
-import { SeasonActions } from './TvRemoval'
+import { RefreshShow, SeasonActions } from './TvRemoval'
 import { MediaActions } from './Player'
-import { CirclePlus } from 'lucide-react'
+import { ReleaseDialog } from './ReleaseDialog'
+import { releaseQuery } from './kinds'
+import AddEpisodes from './AddEpisodes'
 import {
   GuideActions,
   NextEpisode,
@@ -27,7 +35,19 @@ import './episode-guide.css'
 function name(n: number) {
   return n === 0 ? 'Specials' : 'Season ' + n
 }
-function Episode({ item, row, guide }: { item: ItemDetail; row: DetailRow; guide: Guide }) {
+function Episode({
+  item,
+  row,
+  guide,
+  managing,
+  find,
+}: {
+  item: ItemDetail
+  row: DetailRow
+  guide: Guide
+  managing: boolean
+  find: (row: DetailRow) => void
+}) {
   const [expanded, setExpanded] = useState(false)
   const [failed, setFailed] = useState(false)
   const state = episodeState(row)
@@ -76,21 +96,70 @@ function Episode({ item, row, guide }: { item: ItemDetail; row: DetailRow; guide
         ) : (
           <div className="episode-label">{description}</div>
         )}
-        {row.media || row.downloadUrl ? (
+        {guide.request &&
+        row.episodeId &&
+        (managing ||
+          (!row.media && !row.downloadUrl && (state === 'Missing' || state === 'Requested'))) ? (
+          <div className="episode-buttons">
+            {!managing && (
+              <button
+                className="icon"
+                title="Find releases"
+                aria-label={'Find releases for ' + code(row)}
+                aria-haspopup="dialog"
+                onClick={() => find(row)}
+              >
+                <Search />
+              </button>
+            )}
+            <button
+              className="guide-request"
+              disabled={guide.busy}
+              onClick={() =>
+                guide.submit('episodes/' + row.episodeId + '/request', {
+                  requested: !row.requested,
+                })
+              }
+              aria-label={(row.requested ? 'Unrequest ' : 'Request ') + code(row)}
+              title={row.requested ? 'Clear request and keep files' : 'Request this episode'}
+              aria-pressed={!!row.requested}
+            >
+              {row.requested ? <CircleMinus /> : <CirclePlus />}
+              <span>{row.requested ? 'Unrequest' : 'Request'}</span>
+            </button>
+            {managing &&
+              !item.tmdbId &&
+              !row.requested &&
+              !row.available &&
+              !row.media &&
+              !row.downloadUrl &&
+              !row.downloading && (
+                <button
+                  className="icon episode-remove"
+                  title="Remove episode"
+                  aria-label={'Remove ' + code(row)}
+                  disabled={guide.busy}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        'Remove “' +
+                          row.title +
+                          '” (' +
+                          code(row) +
+                          ') from ' +
+                          item.title +
+                          ' for everyone? This cannot be undone.'
+                      )
+                    )
+                      void guide.submit('episodes/' + row.episodeId, { confirm: true }, 'DELETE')
+                  }}
+                >
+                  <Trash2 />
+                </button>
+              )}
+          </div>
+        ) : row.media || row.downloadUrl ? (
           <MediaActions item={item} row={row} />
-        ) : guide.request && row.episodeId && state === 'Missing' ? (
-          <button
-            className="guide-request"
-            disabled={guide.busy}
-            onClick={() =>
-              guide.submit('episodes/' + row.episodeId + '/request', { requested: true })
-            }
-            aria-label={'Request ' + code(row)}
-            title="Request this episode"
-          >
-            <CirclePlus />
-            <span>Request</span>
-          </button>
         ) : (
           <small>{state}</small>
         )}
@@ -104,12 +173,20 @@ export default function Episodes({
   item,
   request,
   jobs,
+  matching,
 }: {
   item: ItemDetail
   request?: Api
   jobs?: boolean
+  matching?: ReactNode
 }) {
-  const guide = useGuide(request, item.id)
+  const [manage, setManage] = useState(false)
+  const [seasonBusy, setSeasonBusy] = useState(false)
+  const refresh = useContext(RefreshShow)
+  const [release, setRelease] = useState<DetailRow>()
+  const actions = useGuide(request, item.id)
+  const busy = actions.busy || seasonBusy
+  const guide = { ...actions, busy }
   const [selected, select] = useState<number>()
   const active = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -132,17 +209,12 @@ export default function Episodes({
     if (!seasons.has(n)) seasons.set(n, [])
     seasons.get(n)!.push(row)
   }
-  if (!seasons.size)
-    return request && item.tmdbId ? (
-      <section className="episode-list">
-        <h2>Episodes</h2>
-        <GuideActions item={item} guide={guide} season={1} jobs={jobs} />
-      </section>
-    ) : null
+  if (!seasons.size && !request) return null
+  const managing = !!request && (manage || !seasons.size)
   const numbers = [...seasons.keys()].sort((a, b) => (a || Infinity) - (b || Infinity))
-  const current = selected !== undefined && seasons.has(selected) ? selected : numbers[0]
+  const current = selected !== undefined && seasons.has(selected) ? selected : (numbers[0] ?? 1)
   const index = numbers.indexOf(current)
-  const season = seasons.get(current)!
+  const season = seasons.get(current) ?? []
   const words = query.toLowerCase().trim().split(/\s+/)
   const searching = !!words[0]
   const matches = (searching ? rows : season).filter((row) => {
@@ -167,15 +239,35 @@ export default function Episodes({
   return (
     <section className="episode-list" aria-label="Episodes">
       <div className="season-header">
-        <h2>Episodes</h2>
-        <small>
-          {searching
-            ? matches.length + (matches.length === 1 ? ' match' : ' matches')
-            : season.filter((row) => row.available).length + ' of ' + season.length + ' on disk'}
-        </small>
+        <div>
+          <h2>Episodes</h2>
+          {!!rows.length && (
+            <small>
+              {searching
+                ? matches.length + (matches.length === 1 ? ' match' : ' matches')
+                : season.filter((row) => row.available).length +
+                  ' of ' +
+                  season.length +
+                  ' on disk'}
+            </small>
+          )}
+        </div>
+        {request && rows.length > 0 && (
+          <button
+            disabled={busy}
+            className="manage-episodes"
+            aria-label={managing ? 'Done managing episodes' : 'Manage episodes'}
+            aria-pressed={managing}
+            onClick={() => setManage(!manage)}
+          >
+            {managing ? <Check /> : <SlidersHorizontal />}
+            {managing ? 'Done' : 'Manage'}
+          </button>
+        )}
       </div>
       <NextEpisode rows={rows} show={show} />
-      {numbers.length <= 5 || numbers.some((n) => !!seasons.get(n)?.[0].seasonPoster) ? (
+      {numbers.length &&
+      (numbers.length <= 5 || numbers.some((n) => !!seasons.get(n)?.[0].seasonPoster)) ? (
         <div className="season-tabs" role="group" aria-label="Season">
           {numbers.map((n) => {
             const list = seasons.get(n)!
@@ -257,7 +349,27 @@ export default function Episodes({
           ))}
         </div>
       )}
-      <GuideActions item={item} guide={guide} season={current} jobs={jobs} />
+      <GuideActions
+        key={String(managing)}
+        item={item}
+        guide={guide}
+        season={current}
+        jobs={jobs}
+        managing={managing}
+      >
+        {!item.tmdbId && (
+          <AddEpisodes
+            guide={guide}
+            rows={rows}
+            current={current}
+            onAdded={(n) => {
+              filter(false)
+              choose(n)
+            }}
+          />
+        )}
+        {matching}
+      </GuideActions>
       {request && !searching && (
         <SeasonActions
           key={current}
@@ -265,6 +377,8 @@ export default function Episodes({
           showId={item.id}
           number={current}
           episodes={season}
+          disabled={actions.busy}
+          onBusy={setSeasonBusy}
         />
       )}
       {(rows.length > 1 || searching) && (
@@ -291,16 +405,37 @@ export default function Episodes({
           </button>
         </div>
       )}
-      {!matches.length && <p>No matching episodes.</p>}
+      {rows.length > 0 && !matches.length && <p>No matching episodes.</p>}
       <ul>
         {matches.slice(0, limit).map((row) => (
-          <Episode guide={guide} item={item} row={row} key={code(row)} />
+          <Episode
+            find={setRelease}
+            guide={guide}
+            managing={managing}
+            item={item}
+            row={row}
+            key={row.episodeId ?? code(row)}
+          />
         ))}
       </ul>
       {matches.length > limit && (
         <button className="more" onClick={() => setLimit(limit + 40)}>
           Show more ({matches.length - limit} remaining)
         </button>
+      )}
+      {request && release?.episodeId && (
+        <ReleaseDialog
+          request={request}
+          writable
+          initialQuery={releaseQuery(item)}
+          initialEpisode={{ id: release.episodeId, code: code(release) }}
+          image={item.posterUrl}
+          target={{ section: 'tvshows', id: item.id }}
+          close={() => {
+            setRelease(undefined)
+            refresh()
+          }}
+        />
       )}
     </section>
   )
