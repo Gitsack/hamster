@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.3.0](https://github.com/Gitsack/hamster/compare/hamster-v2.2.1...hamster-v2.3.0) (2026-12-28)
+
+
+### Features
+
+* **web:** manage episodes inline and refresh targeted release searches ([3f3a37b](https://github.com/Gitsack/hamster/commit/3f3a37b1e6958fdbb7ef682f34d1921bcfcc212c))
+* **web:** streamline release search and library dialogs ([da7bf1f](https://github.com/Gitsack/hamster/commit/da7bf1f3d36e830890a68d3774570a48d34958d2))
+
 ## [2.2.1](https://github.com/Gitsack/hamster/compare/hamster-v2.2.0...hamster-v2.2.1) (2026-12-27)
 
 
