@@ -43,6 +43,7 @@ import {
   runBatch,
 } from './queue'
 import { ReleaseDialog } from './ReleaseDialog'
+import { useSetup } from './SetupChecklist'
 import type { User, Target } from './types'
 import './activity.css'
 
@@ -501,6 +502,7 @@ function Transfers({
 }
 
 export default function Activity({ request, writable, user }: Props) {
+  const setup = useSetup(request, user)
   const [route, params] = location.hash.split('?')
   const tab = tabs.find((tab) => route.endsWith('/' + tab.toLowerCase())) ?? 'Queue'
   const history = tab === 'History',
@@ -997,8 +999,27 @@ export default function Activity({ request, writable, user }: Props) {
               <button onClick={() => update('q', '')}>Clear filter</button>
             ) : history && (filter.id !== 'all' || term) ? (
               <a href={historyPath + (scope ? '?' + scope.param : '')}>Clear filters</a>
+            ) : overview && setup.missing('clients') ? (
+              <>
+                <p>Downloads appear here once Hamster can hand releases to a download client.</p>
+                <a className="empty-action" href="#/tools/download-clients">
+                  Enable a download client
+                </a>
+              </>
+            ) : overview && setup.missing('indexers') ? (
+              <>
+                <p>Downloads appear here once Hamster has an indexer to search for releases.</p>
+                <a className="empty-action" href="#/tools/indexers">
+                  Connect an indexer
+                </a>
+              </>
             ) : overview ? (
-              <p>New downloads appear here as soon as they reach a client.</p>
+              <>
+                <p>New downloads appear here as soon as they reach a client.</p>
+                <a className="empty-action" href="#/tools/discover">
+                  Find something to download
+                </a>
+              </>
             ) : null}
           </div>
         )}

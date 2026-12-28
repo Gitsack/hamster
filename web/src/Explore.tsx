@@ -8,6 +8,7 @@ import { PosterTile } from './PosterTile'
 import { DetailStrip } from './DetailStrip'
 import { ExploreFilters, filterQuery, sortOptions } from './ExploreFilters'
 import { ExploreCredits } from './ExploreCredits'
+import { useSetup } from './SetupChecklist'
 
 type Kind = 'movies' | 'tvshows'
 export type Video = {
@@ -26,6 +27,7 @@ type Page = { results: Video[]; page: number; totalPages: number; unavailable?: 
 type Props = {
   kind: Kind
   userId: string
+  admin?: boolean
   request: Api
   choose: (items: Match[], index: number) => void
   saves: ExploreSaves
@@ -361,6 +363,7 @@ function blend(lists: Video[][]): Video[] {
 
 function Browse(context: Browser) {
   const { kind, userId, request } = context
+  const setup = useSetup(request, { id: userId, isAdmin: !!context.admin })
   const movie = kind === 'movies'
   const source = movie ? 'movies' : 'tv'
   const base = '#/tools/discover/' + kind
@@ -554,7 +557,15 @@ function Browse(context: Browser) {
           <button onClick={context.toggleLibrary}>Show all titles</button>
         </p>
       )}
-      {!busy && empty && (
+      {!busy && empty && setup.missing('metadata') && (
+        <div className="empty">
+          <p>Popular, trending and upcoming titles come from TMDB once it has an API key.</p>
+          <a className="empty-action" href="#/tools/media">
+            Add a TMDB API key
+          </a>
+        </div>
+      )}
+      {!busy && empty && !setup.missing('metadata') && (
         <p>
           No suggestions available. Try searching by title.{' '}
           <button

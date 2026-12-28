@@ -7,6 +7,7 @@ import Recommendations from './Recommendations'
 import type { Context } from './Tools'
 import { DownloadSummary } from './DownloadSummary'
 import { DetailStrip } from './DetailStrip'
+import { SetupChecklist, useSetup } from './SetupChecklist'
 import './home.css'
 
 const shelves = {
@@ -83,6 +84,8 @@ function Recent({ item, request }: { item: Addition; request: Context['request']
 
 function Services({ context, summary }: { context: Context; summary?: Dashboard }) {
   const { request, user } = context
+  // The setup checklist already lists these with a link to fix them.
+  const setup = useSetup(request, user)
   const health = useQuery({
     queryKey: ['system', 'health-summary'],
     queryFn: ({ signal }) =>
@@ -110,12 +113,12 @@ function Services({ context, summary }: { context: Context; summary?: Dashboard 
       ))}
       {summary && (
         <>
-          {user.isAdmin && !summary.clients && (
+          {user.isAdmin && !summary.clients && !setup.missing('clients') && (
             <a href="#/tools/download-clients" className="attention">
               No download client enabled
             </a>
           )}
-          {user.isAdmin && !summary.indexers && (
+          {user.isAdmin && !summary.indexers && !setup.missing('indexers') && (
             <a href="#/tools/indexers" className="attention">
               No indexer enabled
             </a>
@@ -152,6 +155,7 @@ export default function Home({ context }: { context: Context }) {
   return (
     <section className="home" aria-label="Library overview">
       <div className="home-dashboard">
+        {user.isAdmin && <SetupChecklist request={request} user={user} />}
         <HomeRows
           context={context}
           recent={

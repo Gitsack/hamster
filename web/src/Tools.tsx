@@ -129,6 +129,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
             <Discover
               key={discoverKey}
               userId={user.id}
+              admin={user.isAdmin}
               enabled={context.enabled}
               request={request}
               writable={writable}

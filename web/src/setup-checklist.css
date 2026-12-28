@@ -1,0 +1,120 @@
+.setup-checklist {
+  border: 1px solid var(--line);
+  border-radius: 0.825rem;
+  background: var(--panel);
+  min-width: 0;
+}
+.setup-checklist header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px 12px;
+  border-radius: 0.825rem 0.825rem 0 0;
+}
+.setup-checklist h2 {
+  font-size: 1rem;
+  margin: 0 0 4px;
+}
+.setup-checklist header p {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--dim);
+}
+.setup-progress {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  flex: none;
+  font-size: 0.75rem;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.setup-progress progress {
+  width: 96px;
+  height: 6px;
+  appearance: none;
+  border: 0;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: var(--tray);
+}
+.setup-progress progress::-webkit-progress-bar {
+  background: var(--tray);
+}
+.setup-progress progress::-webkit-progress-value {
+  background: var(--primary);
+}
+.setup-progress progress::-moz-progress-bar {
+  background: var(--primary);
+}
+.setup-checklist ol {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px 6px;
+}
+.setup-checklist li a {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 0.425rem;
+  text-decoration: none;
+  color: inherit;
+}
+.home .setup-checklist li a:hover {
+  text-decoration: none;
+  color: inherit;
+  background: var(--tray);
+}
+.setup-checklist li a:focus-visible {
+  outline-offset: -2px;
+}
+.setup-checklist li svg {
+  width: 18px;
+  height: 18px;
+  color: var(--dim);
+}
+.setup-checklist li svg:last-child {
+  width: 16px;
+}
+.setup-checklist li[data-done='true'] svg:first-child {
+  color: var(--green);
+}
+.setup-checklist li span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.setup-checklist strong {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.setup-checklist small {
+  font-size: 0.75rem;
+  color: var(--dim);
+}
+.setup-checklist li[data-done='true'] strong {
+  color: var(--dim);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--dim) 60%, transparent);
+}
+.setup-checklist[data-complete='true'] ol {
+  display: none;
+}
+.setup-checklist[data-complete='true'] header {
+  border-bottom: 0;
+  padding-bottom: 16px;
+}
+@media (max-width: 600px) {
+  .setup-checklist header {
+    flex-direction: column;
+    gap: 10px;
+  }
+  .setup-progress {
+    justify-items: start;
+    grid-auto-flow: column;
+    align-items: center;
+  }
+}

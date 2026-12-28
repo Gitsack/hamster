@@ -21,6 +21,69 @@ export type Overview = {
 export type Health = { level: string; rootFolders: { status: string }[] }
 type Status = { text: string; issue?: boolean; suffix?: string }
 
+export type SetupStep = {
+  key: 'folders' | 'metadata' | 'quality' | 'indexers' | 'clients' | 'household'
+  label: string
+  detail: string
+  href: string
+  done: boolean
+  optional?: boolean
+}
+
+/** First-run checklist from the same overview facts the Settings page flags. */
+export function setupSteps(data: Overview): SetupStep[] {
+  const { counts: c, enabledMediaTypes: media } = data
+  const steps: SetupStep[] = [
+    {
+      key: 'folders',
+      label: 'Add a library folder',
+      detail: 'Where Hamster finds and files your media',
+      href: '#/tools/media',
+      done: c.folders > 0,
+    },
+  ]
+  if (media.some((t) => t === 'movies' || t === 'tv'))
+    steps.push({
+      key: 'metadata',
+      label: 'Add a TMDB API key',
+      detail: 'Titles, artwork and release dates for movies and TV',
+      href: '#/tools/media',
+      done: data.hasTmdbApiKey,
+    })
+  steps.push(
+    {
+      key: 'quality',
+      label: 'Create a quality profile',
+      detail: 'Which releases are good enough to download',
+      href: '#/tools/quality',
+      done: c.profiles > 0,
+    },
+    {
+      key: 'indexers',
+      label: 'Connect an indexer or Prowlarr',
+      detail: 'Where Hamster searches for releases',
+      href: '#/tools/indexers',
+      done: c.indexers > 0 || c.prowlarr,
+    },
+    {
+      key: 'clients',
+      label: 'Enable a download client',
+      detail: 'The Usenet or torrent client that downloads grabs',
+      href: '#/tools/download-clients',
+      done: c.clients > 0,
+    },
+    {
+      key: 'household',
+      label: 'Invite your household',
+      detail: 'Accounts for the people who request and watch',
+      href: '#/tools/users',
+      done: c.users > 1,
+      optional: true,
+    }
+  )
+  return steps
+}
+
 function count(n: number, noun: string) {
   return n + ' ' + noun + (n === 1 ? '' : 's')
 }

@@ -358,17 +358,23 @@ export default function Calendar({ request, open }: Props) {
               {result.error.message} <button onClick={() => void result.refetch()}>Retry</button>
             </p>
           )}
-          {result.data && !dates.length && (
-            <p>
-              {kind || availability !== 'all' ? (
-                <>
-                  No matching releases this month. <button onClick={clear}>Clear filters</button>
-                </>
-              ) : (
-                'No ' + (all ? '' : 'requested ') + 'releases this month.'
-              )}
-            </p>
-          )}
+          {result.data &&
+            !dates.length &&
+            (kind || availability !== 'all' ? (
+              <p>
+                No matching releases this month. <button onClick={clear}>Clear filters</button>
+              </p>
+            ) : (
+              <div className="calendar-empty">
+                <p>
+                  No {all ? '' : 'requested '}releases this month. Release dates for{' '}
+                  {all ? 'titles in your library' : 'titles you request'} appear here.
+                </p>
+                <a className="empty-action" href="#/tools/discover">
+                  Find something to {all ? 'add' : 'request'}
+                </a>
+              </div>
+            ))}
           {result.data &&
             visibleDays.map((day) => (
               <section

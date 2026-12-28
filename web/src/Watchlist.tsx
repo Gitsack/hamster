@@ -443,7 +443,12 @@ export default function Watchlist({ request, writable, user, open }: Props) {
           ) : review ? (
             <p>New requests appear here until added to the shared queue.</p>
           ) : (
-            <p>Request a saved title to share it with an administrator.</p>
+            <>
+              <p>Titles you request appear here with their download progress.</p>
+              <a className="empty-action" href="#/tools/discover">
+                Find something to request
+              </a>
+            </>
           )}
         </div>
       ) : (
