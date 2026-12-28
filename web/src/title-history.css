@@ -1,0 +1,76 @@
+/* Shares the Files section's collapsible look; rows come from Activity. */
+.title-history + .file-section,
+.file-section + .title-history {
+  border-top: 0;
+}
+.title-history-body.activity-panel {
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.title-history-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.title-history-controls select {
+  width: auto;
+  flex: 0 1 200px;
+  min-width: 0;
+  max-width: 100%;
+}
+.title-history .activity-group h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.title-history-note {
+  margin: 0;
+  padding: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 13px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.title-history-note[role='alert'] {
+  color: var(--red);
+  border-style: solid;
+}
+.title-history-note button {
+  margin-left: 6px;
+}
+.title-history-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.title-history-foot small {
+  color: var(--dim);
+  margin-right: auto;
+}
+.title-history-foot a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  font-weight: 560;
+  text-decoration: none;
+}
+.title-history-foot a:hover {
+  text-decoration: underline;
+}
+.title-history-foot svg {
+  width: 15px;
+  height: 15px;
+}
+@media (max-width: 460px) {
+  .title-history-controls select {
+    flex: 1 1 100%;
+  }
+}

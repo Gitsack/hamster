@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   historyScope,
   historyFilter,
+  titleHistoryParam,
   filterTransfers,
   transferCover,
   batchTargets,
@@ -127,4 +128,37 @@ test('transfer matching includes client and error text', () => {
     { ...paused, status: 'failed', errorMessage: 'Connection timed out' },
   ]
   assert.deepEqual(ids(filterTransfers(failures, 'verify bedroom', '', '')), ['a'])
+})
+
+test('title history scopes seasons, episodes, albums and books', () => {
+  const show = '0b1e3f52-8c0a-4d55-9a3e-2f1d6c7b8a90'
+  const episode = '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+  const work = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
+  assert.equal(titleHistoryParam('movies', show), 'movieId=' + show)
+  assert.equal(titleHistoryParam('tvshows', show), 'tvShowId=' + show)
+  assert.equal(
+    titleHistoryParam('tvshows', show, { season: 0 }),
+    'tvShowId=' + show + '&seasonNumber=0'
+  )
+  assert.equal(
+    titleHistoryParam('tvshows', show, { season: 2, episodeId: episode }),
+    'episodeId=' + episode
+  )
+  assert.equal(titleHistoryParam('artists', show), 'artistId=' + show)
+  assert.equal(titleHistoryParam('artists', show, { workId: work }), 'albumId=' + work)
+  assert.equal(titleHistoryParam('authors', show), 'authorId=' + show)
+  assert.equal(titleHistoryParam('authors', show, { workId: work }), 'bookId=' + work)
+  assert.equal(titleHistoryParam('books', work), 'bookId=' + work)
+  // The full Activity page understands every scope the details sheet links to.
+  for (const [param, label] of [
+    ['tvShowId=' + show + '&seasonNumber=2', 'Season 2'],
+    ['tvShowId=' + show + '&seasonNumber=0', 'Specials'],
+    ['tvShowId=' + show + '&seasonNumber=x', 'TV show'],
+    ['artistId=' + show, 'Artist'],
+    ['authorId=' + show, 'Author'],
+  ]) {
+    const scope = historyScope(new URLSearchParams(param))
+    assert.equal(scope.label, label)
+    assert.equal(scope.param, label === 'TV show' ? 'tvShowId=' + show : param)
+  }
 })
