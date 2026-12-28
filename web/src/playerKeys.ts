@@ -1,7 +1,7 @@
 import { useEffect, useRef, type RefObject } from 'react'
 
 export type PlayerKeys = Partial<
-  Record<' ' | 'j' | 'l' | 'f' | 'm' | 'ArrowLeft' | 'ArrowRight', () => void>
+  Record<' ' | 'j' | 'l' | 'f' | 'm' | 'n' | 'p' | 'ArrowLeft' | 'ArrowRight', () => void>
 >
 
 /** Browsers without :open show a native menu that keeps the keyboard to itself. */
