@@ -423,6 +423,114 @@ mod relocate_tests {
         assert_eq!(hidden(&new.join("Film (2020)")), vec![staged]);
     }
 
+    /// Mount `real` a second time at `at` for the rest of the test.
+    struct Mount(std::path::PathBuf);
+    impl Mount {
+        fn new(at: &Path, real: &Path) -> Self {
+            relocate::MOUNTS
+                .lock()
+                .unwrap()
+                .push((at.to_owned(), real.to_owned()));
+            Self(at.to_owned())
+        }
+    }
+    impl Drop for Mount {
+        fn drop(&mut self) {
+            relocate::MOUNTS
+                .lock()
+                .unwrap()
+                .retain(|(at, _)| at != &self.0);
+        }
+    }
+
+    #[test]
+    fn one_directory_mounted_twice_is_refused_and_keeps_the_only_copy() {
+        let (dir, old, _new) = setup();
+        // /media/films is a second mount of /media/movies.
+        let films = dir.0.join("films");
+        let _mount = Mount::new(&films, &old);
+        let plan = relocate::plan(&dir.0, &old, &films, &paths(&FILES)).unwrap();
+        assert!(plan.same_folder);
+        let err = relocate::place(&plan).unwrap_err();
+        assert!(relocate::is_same_folder(&err), "{err}");
+        for path in FILES {
+            assert!(old.join(path).exists(), "{path}");
+        }
+    }
+
+    #[test]
+    fn cleanup_never_unlinks_when_the_new_name_is_the_old_entry() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = relocate::place(&plan).unwrap();
+        // Between placing and cleanup the new folder turns out to be the old one.
+        fs::remove_dir_all(&new).unwrap();
+        let _mount = Mount::new(&new, &old);
+        let mut kept = relocate::cleanup(placed);
+        kept.sort();
+        let mut all = paths(&FILES);
+        all.sort();
+        assert_eq!(kept, all);
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(old.join(FILES[1])).unwrap(), b"trailer");
+    }
+
+    #[test]
+    fn a_restart_with_the_same_process_id_can_retry_a_staged_copy() {
+        let (_dir, old, new) = setup();
+        let source = old.join(FILES[0]);
+        let mut file = fs::File::open(&source).unwrap();
+        let meta = file.metadata().unwrap();
+        let target = fs::File::open(&new).unwrap();
+        let staged = relocate::stage_for_test(&mut file, &meta, &target).unwrap();
+        let id = staged
+            .strip_prefix(".hamster-move-")
+            .and_then(|n| n.strip_suffix(".part"))
+            .unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{staged}");
+        // In a container the restarted server has the same process ID, so
+        // leftovers named after it must not block the retry.
+        let pid = std::process::id();
+        for n in 0..256 {
+            fs::write(new.join(format!(".hamster-move-{pid}-{n}.part")), b"").unwrap();
+        }
+        let mut file = fs::File::open(&source).unwrap();
+        relocate::copy_for_test(&mut file, &meta, &target, "Film.mkv").unwrap();
+        assert_eq!(fs::read(new.join("Film.mkv")).unwrap(), b"film");
+    }
+
+    #[test]
+    fn covers_travel_with_the_tracks_without_blocking_the_move() {
+        let (dir, old, new) = setup();
+        fs::write(old.join("Film (2020)/folder.jpg"), b"cover").unwrap();
+        fs::create_dir_all(new.join("Film (2020)/Extras")).unwrap();
+        fs::write(old.join("Film (2020)/Extras/cover.jpg"), b"mine").unwrap();
+        fs::write(new.join("Film (2020)/Extras/cover.jpg"), b"theirs").unwrap();
+        let extras = relocate::Extras(paths(&[
+            "Film (2020)/folder.jpg",
+            "Film (2020)/cover.png",
+            "Film (2020)/Extras/cover.jpg",
+        ]));
+        let plan = relocate::plan_with(&dir.0, &old, &new, &paths(&FILES), &extras).unwrap();
+        // The missing and the conflicting cover are left out, not reported.
+        assert_eq!(plan.count(Status::Move), 3);
+        assert_eq!(plan.count(Status::Missing), 0);
+        assert!(plan.conflicts().is_empty());
+        assert!(relocate::cleanup(relocate::place(&plan).unwrap()).is_empty());
+        assert_eq!(
+            fs::read(new.join("Film (2020)/folder.jpg")).unwrap(),
+            b"cover"
+        );
+        assert_eq!(
+            fs::read(new.join("Film (2020)/Extras/cover.jpg")).unwrap(),
+            b"theirs"
+        );
+        assert_eq!(
+            fs::read(old.join("Film (2020)/Extras/cover.jpg")).unwrap(),
+            b"mine"
+        );
+    }
+
     #[test]
     fn a_crash_before_the_commit_keeps_both_copies_and_a_retry_finishes() {
         let (dir, old, new) = setup();

@@ -11,6 +11,11 @@
 //! points at: originals are only unlinked after the commit, and a copy is
 //! written under a hidden temporary name and only linked to its real name
 //! once it is complete and synced.
+//!
+//! Two paths can name one directory, as with a share mounted twice or a
+//! case-insensitive share under two spellings. A file then looks present in
+//! both folders, yet unlinking the old name would delete the only copy, so
+//! directories are compared by device and inode, never by path.
 use rustix::{
     fs::{AtFlags, Mode, OFlags, fstatvfs, linkat, mkdirat, openat, statat, unlinkat},
     io::Errno,
@@ -18,10 +23,12 @@ use rustix::{
 use std::{
     collections::HashSet,
     fs::{File, FileTimes},
-    io,
+    io::{self, Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+use uuid::Uuid;
 
 const FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)
@@ -48,12 +55,47 @@ fn available(dir: &File) -> io::Result<u64> {
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
+/// Both folders are one directory reached by two paths.
+#[derive(Debug)]
+pub struct SameFolder;
+impl std::fmt::Display for SameFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("The new folder is the same directory as the current one.")
+    }
+}
+impl std::error::Error for SameFolder {}
+pub fn is_same_folder(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<SameFolder>())
+}
+fn same_folder() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, SameFolder)
+}
+
+/// Device and inode of an open directory.
+fn dir_id(dir: &File) -> io::Result<(u64, u64)> {
+    let meta = dir.metadata()?;
+    Ok((meta.dev(), meta.ino()))
+}
+
 fn changed() -> io::Error {
     io::Error::other("A file changed while it was being moved.")
 }
 
+/// Test stand-in for a bind mount: paths below the first are opened below the second.
+#[cfg(test)]
+pub(crate) static MOUNTS: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Open a directory without following any symlink on the way.
 fn open_dir(path: &Path) -> io::Result<File> {
+    #[cfg(test)]
+    let mounted = MOUNTS
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(at, real)| path.strip_prefix(at).ok().map(|rest| real.join(rest)));
+    #[cfg(test)]
+    let path = mounted.as_deref().unwrap_or(path);
     let mut dir = File::open("/")?;
     for part in path.strip_prefix("/").map_err(|_| invalid())?.components() {
         let Component::Normal(name) = part else {
@@ -149,6 +191,11 @@ pub struct Item {
     source: Option<Identity>,
 }
 
+/// Untracked files that travel with the tracked ones when present, like
+/// album covers beside the tracks. Missing or conflicting ones are skipped.
+#[derive(Debug, Default)]
+pub struct Extras(pub Vec<String>);
+
 #[derive(Debug)]
 pub struct Plan {
     pub from: PathBuf,
@@ -158,6 +205,8 @@ pub struct Plan {
     pub cross_device: bool,
     /// Free bytes in the new folder when the plan was made.
     pub free: u64,
+    /// Both folders, or a subfolder in both, are one directory.
+    pub same_folder: bool,
 }
 impl Plan {
     /// Whether the new folder can take the copies. Hard links need no space.
@@ -202,24 +251,41 @@ fn check_roots(media: &Path, from: &Path, to: &Path) -> io::Result<()> {
 
 /// Inspect every path under both folders. Paths are relative to each folder.
 pub fn plan(media: &Path, from: &Path, to: &Path, paths: &[String]) -> io::Result<Plan> {
+    plan_with(media, from, to, paths, &Extras::default())
+}
+
+/// Like [`plan`], with optional untracked files.
+pub fn plan_with(
+    media: &Path,
+    from: &Path,
+    to: &Path,
+    paths: &[String],
+    extras: &Extras,
+) -> io::Result<Plan> {
     check_roots(media, from, to)?;
     let old = open_dir(from)?;
     // The new folder must exist. Subfolders are created when moving.
     let new = open_dir(to)?;
     let cross_device = old.metadata()?.dev() != new.metadata()?.dev();
     let free = available(&new)?;
+    let mut same_folder = dir_id(&old)? == dir_id(&new)?;
     let mut seen = HashSet::new();
     let mut items = vec![];
-    for path in paths {
+    let tracked = paths.iter().map(|p| (p, false));
+    for (path, optional) in tracked.chain(extras.0.iter().map(|p| (p, true))) {
         if !seen.insert(path.as_str()) {
             continue;
         }
         let (parents, name) = split(path)?;
-        let source = match find_dir(&old, &parents)? {
+        let (old_dir, new_dir) = (find_dir(&old, &parents)?, find_dir(&new, &parents)?);
+        if let (Some(a), Some(b)) = (&old_dir, &new_dir) {
+            same_folder |= dir_id(a)? == dir_id(b)?;
+        }
+        let source = match old_dir {
             Some(dir) => regular(&dir, name)?.map(|(_, m)| m),
             None => None,
         };
-        let target = match find_dir(&new, &parents)? {
+        let target = match new_dir {
             Some(dir) => regular(&dir, name)?.map(|(_, m)| m),
             None => None,
         };
@@ -232,6 +298,9 @@ pub fn plan(media: &Path, from: &Path, to: &Path, paths: &[String]) -> io::Resul
             (Some(_), Some(_)) => Status::Conflict,
             (Some(_), None) => Status::Move,
         };
+        if optional && matches!(status, Status::Missing | Status::Conflict) {
+            continue;
+        }
         items.push(Item {
             path: path.clone(),
             bytes: source.or(target).map_or(0, |m| m.len()),
@@ -245,6 +314,7 @@ pub fn plan(media: &Path, from: &Path, to: &Path, paths: &[String]) -> io::Resul
         items,
         cross_device,
         free,
+        same_folder,
     })
 }
 
@@ -294,17 +364,18 @@ fn make_dirs(root: &Path, parts: &[&str], created: &mut Vec<PathBuf>) -> io::Res
 
 /// Write a complete, synced copy under a hidden temporary name in `dir`.
 /// Tracked paths never start with a dot, so it cannot shadow a real file,
-/// and a crash here leaves no partial file under the real name.
-fn stage(source: &mut File, meta: &std::fs::Metadata, dir: &File) -> io::Result<String> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// and a crash here leaves no partial file under the real name. The name is
+/// random: after a container restart the process ID repeats.
+fn stage(
+    source: &mut File,
+    meta: &std::fs::Metadata,
+    dir: &File,
+    progress: &AtomicU64,
+) -> io::Result<String> {
     if available(dir)? < meta.len().saturating_add(RESERVE) {
         return Err(full());
     }
-    let temp = format!(
-        ".hamster-move-{}-{}.part",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
+    let temp = format!(".hamster-move-{}.part", Uuid::new_v4());
     let mut target: File = openat(
         dir,
         &temp,
@@ -312,13 +383,24 @@ fn stage(source: &mut File, meta: &std::fs::Metadata, dir: &File) -> io::Result<
         Mode::from_raw_mode(meta.permissions().mode() & 0o777),
     )?
     .into();
-    let result = io::copy(source, &mut target).and_then(|written| {
+    let result = (|| {
+        let mut buffer = vec![0; 1 << 20];
+        let mut written = 0u64;
+        loop {
+            let n = source.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            target.write_all(&buffer[..n])?;
+            written += n as u64;
+            progress.fetch_add(n as u64, Ordering::Relaxed);
+        }
         if written != meta.len() {
             return Err(changed());
         }
         target.set_times(FileTimes::new().set_modified(meta.modified()?))?;
         target.sync_all()
-    });
+    })();
     if let Err(e) = result {
         let _ = unlinkat(dir, &temp, AtFlags::empty());
         return Err(e);
@@ -337,12 +419,23 @@ fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
     }
 }
 
-fn copy(source: &mut File, meta: &std::fs::Metadata, dir: &File, name: &str) -> io::Result<()> {
-    let temp = stage(source, meta, dir)?;
+fn copy(
+    source: &mut File,
+    meta: &std::fs::Metadata,
+    dir: &File,
+    name: &str,
+    progress: &AtomicU64,
+) -> io::Result<()> {
+    let temp = stage(source, meta, dir, progress)?;
     publish(dir, &temp, name)
 }
 
-fn place_one(plan: &Plan, item: &Item, created: &mut Vec<PathBuf>) -> io::Result<Placed> {
+fn place_one(
+    plan: &Plan,
+    item: &Item,
+    created: &mut Vec<PathBuf>,
+    progress: &AtomicU64,
+) -> io::Result<Placed> {
     let expected = item.source.ok_or_else(changed)?;
     let (parents, name) = split(&item.path)?;
     let old = open_dir(&plan.from)?;
@@ -357,7 +450,7 @@ fn place_one(plan: &Plan, item: &Item, created: &mut Vec<PathBuf>) -> io::Result
         Ok(()) => false,
         Err(Errno::EXIST) => return Err(io::ErrorKind::AlreadyExists.into()),
         Err(Errno::XDEV | Errno::PERM | Errno::NOTSUP | Errno::MLINK) => {
-            copy(&mut source, &meta, &target_dir, name)?;
+            copy(&mut source, &meta, &target_dir, name, progress)?;
             true
         }
         Err(e) => return Err(e.into()),
@@ -379,10 +472,23 @@ fn place_one(plan: &Plan, item: &Item, created: &mut Vec<PathBuf>) -> io::Result
 
 /// Put every movable file at its destination, or change nothing.
 pub fn place(plan: &Plan) -> io::Result<Placement> {
-    place_with(plan, |_| Ok(()))
+    place_watched(plan, &AtomicU64::new(0))
 }
 
-fn place_with(plan: &Plan, before: impl Fn(usize) -> io::Result<()>) -> io::Result<Placement> {
+/// Like [`place`], counting files and copied bytes into `progress`, so a
+/// caller can tell a long copy from stalled storage.
+pub fn place_watched(plan: &Plan, progress: &AtomicU64) -> io::Result<Placement> {
+    place_with(plan, progress, |_| Ok(()))
+}
+
+fn place_with(
+    plan: &Plan,
+    progress: &AtomicU64,
+    before: impl Fn(usize) -> io::Result<()>,
+) -> io::Result<Placement> {
+    if plan.same_folder {
+        return Err(same_folder());
+    }
     if plan.from == plan.to || plan.count(Status::Conflict) > 0 {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
@@ -404,8 +510,11 @@ fn place_with(plan: &Plan, before: impl Fn(usize) -> io::Result<()>) -> io::Resu
         .filter(|i| i.status == Status::Move)
         .enumerate()
     {
-        match before(i).and_then(|_| place_one(plan, item, &mut placement.created)) {
-            Ok(placed) => placement.placed.push(placed),
+        match before(i).and_then(|_| place_one(plan, item, &mut placement.created, progress)) {
+            Ok(placed) => {
+                progress.fetch_add(1, Ordering::Relaxed);
+                placement.placed.push(placed)
+            }
             Err(e) => {
                 rollback(placement);
                 return Err(e);
@@ -467,12 +576,36 @@ pub fn rollback(placement: Placement) -> Vec<String> {
     kept
 }
 
+/// Whether the placed file exists at its new name, in a directory that is
+/// not the one holding the old name.
+fn separate(placement: &Placement, placed: &Placed) -> bool {
+    let Ok((parents, name)) = split(&placed.path) else {
+        return false;
+    };
+    let dir = |root: &Path| find_dir(&open_dir(root).ok()?, &parents).ok()?;
+    let (Some(old), Some(new)) = (dir(&placement.from), dir(&placement.to)) else {
+        return false;
+    };
+    match (dir_id(&old), dir_id(&new), regular(&new, name)) {
+        (Ok(a), Ok(b), Ok(Some((_, meta)))) => {
+            a != b && Identity::of(&meta).same_file(&placed.target)
+        }
+        _ => false,
+    }
+}
+
 /// After the database commit: unlink the originals and their emptied folders.
 /// Returns original paths that were kept because they changed meanwhile.
 pub fn cleanup(placement: Placement) -> Vec<String> {
     let mut kept = vec![];
     let mut folders = HashSet::new();
     for placed in placement.placed.iter().chain(&placement.adopted) {
+        // Never unlink unless the new name is a separate entry in another
+        // directory that still holds the placed file.
+        if !separate(&placement, placed) {
+            kept.push(placed.path.clone());
+            continue;
+        }
         // A hard link must still be the placed file. A copy's original must be unchanged.
         let ok = if placed.copied {
             remove_entry(&placement.from, &placed.path, &placed.source)
@@ -503,7 +636,7 @@ pub fn cleanup(placement: Placement) -> Vec<String> {
 
 #[cfg(test)]
 pub(crate) fn place_failing_at(plan: &Plan, at: usize) -> io::Result<Placement> {
-    place_with(plan, |i| {
+    place_with(plan, &AtomicU64::new(0), |i| {
         if i == at {
             Err(io::Error::other("injected failure"))
         } else {
@@ -519,7 +652,7 @@ pub(crate) fn copy_for_test(
     dir: &File,
     name: &str,
 ) -> io::Result<()> {
-    copy(source, meta, dir, name)
+    copy(source, meta, dir, name, &AtomicU64::new(0))
 }
 
 /// A copy interrupted after staging, as if the process died before publishing.
@@ -529,5 +662,5 @@ pub(crate) fn stage_for_test(
     meta: &std::fs::Metadata,
     dir: &File,
 ) -> io::Result<String> {
-    stage(source, meta, dir)
+    stage(source, meta, dir, &AtomicU64::new(0))
 }
