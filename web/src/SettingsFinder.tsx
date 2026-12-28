@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { Context } from './Tools'
 import type { Section } from './types'
 import { CatalogCover } from './CatalogCover'
-import { pages, toolSlug, toolRoute } from './navigation'
+import { pageHref, pages, toolSlug, toolRoute } from './navigation'
 import { findSettings } from './settingsIndex'
 
 export function SettingsFinder({ overview, context }: { overview: boolean; context: Context }) {
@@ -109,7 +109,7 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
     .map(([page, name, , suffix]) => ({
       name,
       icon: pages[page],
-      href: '#/tools/' + toolSlug(page) + (suffix ?? ''),
+      href: pageHref(page) + (suffix ?? ''),
       group: 'Pages',
     }))
   if (Array.from(term).length >= 2) {

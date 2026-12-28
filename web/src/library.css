@@ -754,3 +754,36 @@ dialog.trailer-player {
   color: var(--accent);
   border-color: currentColor;
 }
+
+.transfer-status {
+  font-variant-numeric: tabular-nums;
+}
+.transfer-status span {
+  white-space: nowrap;
+}
+.transfer-status progress {
+  width: 72px;
+}
+/* A transfer is cyan in both themes. The native bar would be green or blue. */
+.transfer-status progress,
+.watch-art progress {
+  appearance: none;
+  height: 6px;
+  border: 0;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: var(--tray);
+  color: light-dark(#116a87, #79cfe4);
+}
+.transfer-status progress::-webkit-progress-bar,
+.watch-art progress::-webkit-progress-bar {
+  background: var(--tray);
+}
+.transfer-status progress::-webkit-progress-value,
+.watch-art progress::-webkit-progress-value {
+  background: currentColor;
+}
+.transfer-status progress::-moz-progress-bar,
+.watch-art progress::-moz-progress-bar {
+  background: currentColor;
+}

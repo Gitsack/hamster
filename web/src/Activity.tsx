@@ -233,7 +233,9 @@ function EntryRow({
     (row.stuck
       ? 'No progress for over ten minutes.'
       : failed
-        ? 'No failure reason was recorded.'
+        ? admin
+          ? 'No failure reason was recorded.'
+          : 'This download failed. An administrator can try another release.'
         : null)
   const date = active
     ? row.startedAt || row.createdAt
@@ -241,7 +243,8 @@ function EntryRow({
   const pct = Math.min(100, Math.max(0, Number(row.progress) || 0))
   const left = !paused && eta(row.eta)
   const detail = historyDetail(row)
-  const release = source && source !== title ? source : undefined
+  // Members never see release names.
+  const release = admin && source && source !== title ? source : undefined
   // History repeats a title for every grab, so its release name is always visible.
   const inspect = release && !row.eventType
   const related = !scoped && historyFilter(row)
@@ -391,9 +394,11 @@ function Transfers({
   selected,
   manage,
   busy,
+  admin,
   batch,
   render,
 }: {
+  admin: boolean
   entries: Entry[]
   selected: string | null
   manage: boolean
@@ -447,7 +452,7 @@ function Transfers({
             <Search />
             <input
               type="search"
-              placeholder="Title, release or client"
+              placeholder={admin ? 'Title, release or client' : 'Title'}
               aria-label="Filter transfers"
               maxLength={120}
               value={term}
@@ -734,7 +739,11 @@ export default function Activity({ request, writable, user }: Props) {
       <input
         name="query"
         placeholder={history ? 'Search history' : 'Search failures'}
-        title={history ? 'Search history' : 'Search all pages by title, release, client or error'}
+        title={
+          history || !user.isAdmin
+            ? undefined
+            : 'Search all pages by title, release, client or error'
+        }
         aria-label={history ? 'Search history' : 'Search failures'}
         defaultValue={term}
         onChange={(e) => setPendingSearch(e.target.value.trim() !== term)}
@@ -995,7 +1004,11 @@ export default function Activity({ request, writable, user }: Props) {
         </>
       )}
       {overview && rows.data && (!!entries.length || !!selected) && (
-        <Transfers key={selected} {...{ entries, selected, manage, busy, batch, render }} />
+        <Transfers
+          key={selected}
+          {...{ entries, selected, manage, busy, batch, render }}
+          admin={user.isAdmin}
+        />
       )}
       {fullQueue && !!moving.length && (
         <section className="activity-group">
@@ -1085,6 +1098,13 @@ export default function Activity({ request, writable, user }: Props) {
                 <p>Downloads appear here once Hamster has an indexer to search for releases.</p>
                 <a className="empty-action" href="#/tools/indexers">
                   Connect an indexer
+                </a>
+              </>
+            ) : overview && !user.isAdmin ? (
+              <>
+                <p>Downloads for the titles you request appear here.</p>
+                <a className="empty-action" href="#/requests">
+                  See your requests
                 </a>
               </>
             ) : overview ? (

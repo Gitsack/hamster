@@ -7,6 +7,15 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+fn operator() -> Extension<User> {
+    Extension(User {
+        id: Uuid::nil(),
+        full_name: None,
+        email: String::new(),
+        is_admin: true,
+    })
+}
+
 #[test]
 fn rejects_non_admin_and_caps_query_limits() {
     assert_eq!(
@@ -75,24 +84,25 @@ async fn poll_and_change_tracked_downloads() {
         .bind(id).bind(client).execute(&pool).await.unwrap();
     assert!(monitor::refresh(&pool).await.is_err());
     assert_eq!(
-        counts(State(pool.clone())).await.unwrap().0["unreachable"],
+        counts(State(pool.clone()), operator()).await.unwrap().0["unreachable"],
         json!([{"name":"example","type":"sabnzbd"}])
     );
     sqlx::query("UPDATE download_clients SET settings=$1 WHERE id=$2")
         .bind(json!({"host":"127.0.0.1","port":port,"apiKey":"secret","remotePath":"/incoming","localPath":"/local"})).bind(client).execute(&pool).await.unwrap();
     monitor::refresh(&pool).await.unwrap();
-    let rows = queue(State(pool.clone())).await.unwrap().0;
+    let rows = queue(State(pool.clone()), operator()).await.unwrap().0;
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["progress"], 61.25);
     assert_eq!(rows[0]["eta"], 64);
     assert_eq!(rows[0]["remaining"], "1048576");
     assert!(!rows.to_string().contains("secret"));
-    let stats = counts(State(pool.clone())).await.unwrap().0;
+    let stats = counts(State(pool.clone()), operator()).await.unwrap().0;
     assert_eq!(stats["active"], 1);
     assert_eq!(stats["importing"], 1);
     assert_eq!(stats["failed"], 1);
     let importing = queue_history(
         State(pool.clone()),
+        operator(),
         Query(Filter {
             status: Some("importing".into()),
             ..Default::default()
@@ -105,6 +115,7 @@ async fn poll_and_change_tracked_downloads() {
     assert_eq!(stats["unreachable"], json!([]));
     let search = history(
         State(pool.clone()),
+        operator(),
         Query(Filter {
             q: Some(" miST ".into()),
             ..Default::default()
@@ -117,6 +128,7 @@ async fn poll_and_change_tracked_downloads() {
     assert_eq!(search["data"][0]["sourceTitle"], "Mistake");
     let history = history(
         State(pool.clone()),
+        operator(),
         Query(Filter {
             limit: Some(1),
             ..Default::default()
@@ -127,7 +139,7 @@ async fn poll_and_change_tracked_downloads() {
     .0;
     assert_eq!(history["data"].as_array().unwrap().len(), 1);
     assert_eq!(history["meta"]["total"], 2);
-    let totals = summary(State(pool.clone()), Query(Filter::default()))
+    let totals = summary(State(pool.clone()), operator(), Query(Filter::default()))
         .await
         .unwrap()
         .0;
@@ -165,6 +177,7 @@ async fn poll_and_change_tracked_downloads() {
     for (term, expected) in [("mistaKE", 1), ("example", 1), (" disk FULL ", 1), ("%", 0)] {
         let matches = queue_history(
             state(),
+            operator(),
             Query(Filter {
                 status: Some("failed".into()),
                 q: Some(term.into()),
@@ -189,10 +202,11 @@ async fn poll_and_change_tracked_downloads() {
         )
     };
     assert_eq!(archive(false).await.unwrap().0["count"], 1);
-    assert_eq!(counts(state()).await.unwrap().0["failed"], 0);
-    assert_eq!(failed(state()).await.unwrap().0, json!([]));
+    assert_eq!(counts(state(), operator()).await.unwrap().0["failed"], 0);
+    assert_eq!(failed(state(), operator()).await.unwrap().0, json!([]));
     let archived = queue_history(
         state(),
+        operator(),
         Query(Filter {
             status: Some("failed".into()),
             severity: Some("archived".into()),
@@ -204,7 +218,7 @@ async fn poll_and_change_tracked_downloads() {
     .0;
     assert_eq!(archived["meta"]["total"], 1);
     assert_eq!(archive(true).await.unwrap().0["count"], 1);
-    assert_eq!(counts(state()).await.unwrap().0["failed"], 1);
+    assert_eq!(counts(state(), operator()).await.unwrap().0["failed"], 1);
     let movie = Uuid::new_v4();
     sqlx::query("UPDATE downloads SET movie_id=$1 WHERE id=$2")
         .bind(movie)
@@ -233,7 +247,16 @@ async fn poll_and_change_tracked_downloads() {
         1
     );
     assert!(!observed.load(Ordering::Relaxed));
-    assert_eq!(queue(state()).await.unwrap().0.as_array().unwrap().len(), 2);
+    assert_eq!(
+        queue(state(), operator())
+            .await
+            .unwrap()
+            .0
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     sqlx::query("UPDATE downloads SET status='completed' WHERE id=$1")
         .bind(extra)
         .execute(&pool)
@@ -246,7 +269,7 @@ async fn poll_and_change_tracked_downloads() {
         )
     }
     assert!(observed.load(Ordering::Relaxed));
-    assert_eq!(queue(State(pool)).await.unwrap().0, json!([]));
+    assert_eq!(queue(State(pool), operator()).await.unwrap().0, json!([]));
     server.abort();
 }
 
@@ -356,7 +379,7 @@ async fn bulk_archive_routine_failures_in_one_request() {
     };
     let bulk =
         |req: maintenance::ArchiveAll| maintenance::archive_all(state(), admin(true), Json(req));
-    let stats = counts(state()).await.unwrap().0;
+    let stats = counts(state(), operator()).await.unwrap().0;
     assert_eq!(
         (stats["failed"].as_i64(), stats["failedRoutine"].as_i64()),
         (Some(2), Some(251))
@@ -396,7 +419,7 @@ async fn bulk_archive_routine_failures_in_one_request() {
         1
     );
     assert_eq!(preview(None, Some(30)).await.unwrap().0["count"], 1);
-    assert_eq!(counts(state()).await.unwrap().0["archived"], 0);
+    assert_eq!(counts(state(), operator()).await.unwrap().0["archived"], 0);
 
     // A failure that arrives after the preview is left for the next decision.
     sqlx::query("INSERT INTO downloads(title,status,error_message,created_at) VALUES('Late','failed','timed out',now()+interval '1 second')")
@@ -412,7 +435,7 @@ async fn bulk_archive_routine_failures_in_one_request() {
     .0;
     assert_eq!(done["count"], 251);
     let batch: Uuid = serde_json::from_value(done["batch"].clone()).unwrap();
-    let stats = counts(state()).await.unwrap().0;
+    let stats = counts(state(), operator()).await.unwrap().0;
     // Attention failures are never bulk archived.
     assert_eq!(
         (
@@ -444,7 +467,7 @@ async fn bulk_archive_routine_failures_in_one_request() {
         ..Default::default()
     });
     assert_eq!(undo.await.unwrap().0["count"], 251);
-    let stats = counts(state()).await.unwrap().0;
+    let stats = counts(state(), operator()).await.unwrap().0;
     assert_eq!(
         (
             stats["failed"].as_i64(),
@@ -466,7 +489,202 @@ async fn bulk_archive_routine_failures_in_one_request() {
         ..Default::default()
     });
     assert_eq!(restore.await.unwrap().0["count"], 1);
-    assert_eq!(counts(state()).await.unwrap().0["archived"], 0);
+    assert_eq!(counts(state(), operator()).await.unwrap().0["archived"], 0);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
+async fn members_see_only_their_requests_without_internals() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    for table in [
+        "downloads",
+        "download_clients",
+        "history",
+        "unmatched_files",
+        "users",
+        "recommendation_feedback",
+        "movies",
+        "tv_shows",
+        "episodes",
+        "albums",
+        "books",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql(
+        "CREATE FUNCTION pg_temp.k(n int) RETURNS uuid LANGUAGE sql IMMUTABLE AS
+           $$ SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid $$;
+        INSERT INTO users(id,email,password,created_at) SELECT pg_temp.k(n),n||'@example.invalid','',now()
+          FROM unnest(ARRAY[1,2,3]) n;
+        INSERT INTO download_clients(id,name,type,created_at) VALUES(pg_temp.k(9),'Basement SAB','sabnzbd',now());
+        INSERT INTO movies(id,tmdb_id,title,created_at) VALUES
+          (pg_temp.k(10),'10','Harbor Lights',now()),(pg_temp.k(11),'11','Private Eyes',now()),(pg_temp.k(12),'12','Stalled',now());
+        INSERT INTO tv_shows(id,tmdb_id,title,created_at) VALUES(pg_temp.k(20),'20','Skyline',now());
+        INSERT INTO episodes(id,tv_show_id,season_id,season_number,episode_number,title,created_at) VALUES
+          (pg_temp.k(21),pg_temp.k(20),pg_temp.k(20),1,1,'Pilot',now()),(pg_temp.k(22),pg_temp.k(20),pg_temp.k(20),2,1,'Return',now());
+        INSERT INTO recommendation_feedback(id,user_id,media_type,external_id,action,created_at) VALUES
+          (pg_temp.k(31),pg_temp.k(1),'movie','10','requested',now()),(pg_temp.k(32),pg_temp.k(1),'tv','20','requested',now()),
+          (pg_temp.k(33),pg_temp.k(1),'movie','12','requested',now()),
+          -- Saving is private and is not a request.
+          (pg_temp.k(34),pg_temp.k(1),'movie','11','interested',now()),
+          (pg_temp.k(35),pg_temp.k(2),'movie','11','requested',now());
+        UPDATE users u SET preferences=jsonb_build_object('requestNotes',jsonb_build_object(f.id::text,
+          jsonb_build_object('stamp',extract(epoch from f.created_at)::text,'season',2)))
+          FROM recommendation_feedback f WHERE f.user_id=u.id AND f.media_type='tv';
+        INSERT INTO downloads(id,title,status,progress,movie_id,tv_show_id,episode_id,external_id,output_path,error_message,download_client_id,created_at,updated_at) VALUES
+          (pg_temp.k(41),'Harbor.Lights.1080p-GRP','downloading',43,pg_temp.k(10),NULL,NULL,'nzo_1','/downloads/a',NULL,pg_temp.k(9),now(),now()),
+          (pg_temp.k(42),'Private.Eyes.1080p-GRP','downloading',10,pg_temp.k(11),NULL,NULL,'nzo_2','/downloads/b',NULL,pg_temp.k(9),now(),now()),
+          (pg_temp.k(43),'Skyline.S01E01-GRP','queued',0,NULL,pg_temp.k(20),pg_temp.k(21),'nzo_3',NULL,NULL,pg_temp.k(9),now(),now()),
+          (pg_temp.k(44),'Skyline.S02E01-GRP','queued',0,NULL,pg_temp.k(20),pg_temp.k(22),'nzo_4',NULL,NULL,pg_temp.k(9),now(),now()),
+          (pg_temp.k(45),'Stalled-GRP','failed',0,pg_temp.k(12),NULL,NULL,'nzo_5','/downloads/c','Basement SAB: disk full at /downloads',pg_temp.k(9),now(),now()),
+          (pg_temp.k(46),'Private.Eyes.Old-GRP','failed',0,pg_temp.k(11),NULL,NULL,'nzo_6',NULL,'disk full',pg_temp.k(9),now(),now()),
+          (pg_temp.k(47),'Private.Eyes.Stuck-GRP','importing',100,pg_temp.k(11),NULL,NULL,'nzo_7',NULL,NULL,pg_temp.k(9),now(),now()-interval '1 hour');
+        INSERT INTO unmatched_files(root_folder_id,relative_path,file_name,media_type,status,created_at)
+          VALUES(pg_temp.k(9),'x/unknown.mkv','unknown.mkv','movies','pending',now());
+        INSERT INTO history(event_type,source_title,download_id,movie_id,data,created_at) VALUES
+          ('grabbed','Harbor.Lights.1080p-GRP',pg_temp.k(41),pg_temp.k(10),'{\"indexer\":\"Secret indexer\"}',now()),
+          ('grabbed','Private.Eyes.1080p-GRP',pg_temp.k(42),pg_temp.k(11),'{\"indexer\":\"Secret indexer\"}',now()),
+          ('import_completed','Harbor.Lights.1080p-GRP',pg_temp.k(41),pg_temp.k(10),'{\"filesImported\":2}',now()),
+          ('download_failed','Stalled-GRP',pg_temp.k(45),pg_temp.k(12),'{\"error\":\"Basement SAB: disk full\"}',now()),
+          ('download_failed','Stalled-GRP',pg_temp.k(45),pg_temp.k(12),'{}',now());",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let get = async |user: u128, path: &str| -> Value {
+        let id = Uuid::from_u128(0x4000_8000_0000_0000_0000 | user);
+        let response = router()
+            .with_state(pool.clone())
+            .layer(Extension(User {
+                id,
+                full_name: None,
+                email: String::new(),
+                is_admin: user == 3,
+            }))
+            .oneshot(Request::get(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    };
+    let titles = |rows: &Value| -> Vec<String> {
+        let mut titles: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["title"].as_str().unwrap().to_owned())
+            .collect();
+        titles.sort();
+        titles
+    };
+    // The operator still sees everything.
+    let all = get(3, "/queue").await;
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    assert_eq!(all[0]["downloadClient"], "Basement SAB");
+    let stats = get(3, "/activity/counts").await;
+    assert_eq!(
+        (&stats["active"], &stats["unmatchedPending"]),
+        (&json!(4), &json!(1))
+    );
+
+    // A member sees the title they asked for and only the season they asked for.
+    let mine = get(1, "/queue").await;
+    assert_eq!(titles(&mine), ["Harbor Lights", "Skyline"]);
+    for row in mine.as_array().unwrap() {
+        assert!(row.get("downloadClient").is_none(), "{row}");
+        if row["title"] == "Skyline" {
+            assert_eq!(row["media"]["seasonNumber"], 2);
+        } else {
+            assert_eq!(row["progress"].as_f64(), Some(43.));
+        }
+    }
+    assert_eq!(titles(&get(2, "/queue").await), ["Private Eyes"]);
+    let stats = get(1, "/activity/counts").await;
+    for (key, count) in [
+        ("active", 2),
+        ("failed", 1),
+        ("importing", 0),
+        ("stuckImporting", 0),
+        ("unmatchedPending", 0),
+    ] {
+        assert_eq!(stats[key], count, "{key}");
+    }
+    assert_eq!(stats["unreachable"], json!([]));
+    assert_eq!(get(1, "/history").await["meta"]["total"], 4);
+    assert_eq!(
+        get(1, "/history/summary").await["summary"],
+        json!({"grabbed":1,"import_completed":1,"download_failed":2})
+    );
+    // A member learns that a request failed. The reason may name a client or a path, so only
+    // an operator reads it, whether the event or the download recorded it.
+    let failures = "/history?eventType=download_failed";
+    for (user, reasons) in [
+        (1, [None, None]),
+        (
+            3,
+            [
+                Some("Basement SAB: disk full"),
+                Some("Basement SAB: disk full at /downloads"),
+            ],
+        ),
+    ] {
+        let events = get(user, failures).await["data"].clone();
+        let mut found: Vec<_> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                assert_eq!(e["media"]["movieTitle"], "Stalled");
+                e["errorMessage"].as_str()
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, reasons, "user {user}");
+    }
+    // Searching must not confirm a client or release name either.
+    for q in ["basement", "GRP", "private"] {
+        let path = format!("/queue/history?status=failed&q={q}");
+        assert_eq!(get(1, &path).await["meta"]["total"], 0, "{q}");
+    }
+
+    for path in [
+        "/queue",
+        "/queue/completed",
+        "/queue/failed",
+        "/queue/history?status=failed",
+        "/queue/history?status=importing",
+        "/activity/counts",
+        "/history",
+    ] {
+        let body = get(1, path).await.to_string();
+        for secret in [
+            "Basement",
+            "sabnzbd",
+            "GRP",
+            "nzo_",
+            "/downloads",
+            "Private",
+            "disk full",
+            "indexer",
+        ] {
+            assert!(!body.contains(secret), "{path} leaked {secret}: {body}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -530,14 +748,14 @@ async fn unusable_releases_need_attention_and_history_shares_their_reason() {
     .execute(&pool)
     .await
     .unwrap();
-    let rows = failed(State(pool.clone())).await.unwrap().0;
+    let rows = failed(State(pool.clone()), operator()).await.unwrap().0;
     let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), expected.len());
     for row in rows {
         let (message, severity) = expected[&row["id"]];
         assert_eq!(row["severity"], severity, "{message}");
     }
-    let stats = counts(State(pool.clone())).await.unwrap().0;
+    let stats = counts(State(pool.clone()), operator()).await.unwrap().0;
     assert_eq!(
         (stats["failed"].as_i64(), stats["failedRoutine"].as_i64()),
         (Some(7), Some(4))
@@ -556,7 +774,7 @@ async fn unusable_releases_need_attention_and_history_shares_their_reason() {
     .execute(&pool)
     .await
     .unwrap();
-    let events = history(State(pool), Query(Filter::default()))
+    let events = history(State(pool), operator(), Query(Filter::default()))
         .await
         .unwrap()
         .0;
@@ -572,4 +790,121 @@ async fn unusable_releases_need_attention_and_history_shares_their_reason() {
     assert_eq!(reasons["empty reason"], "Unpack failed: CRC error");
     assert_eq!(reasons["not a failure"], &Value::Null);
     assert_eq!(reasons["download removed"], &Value::Null);
+}
+
+/// Rows every node of an `EXPLAIN (ANALYZE, FORMAT JSON)` plan read, including discarded ones.
+fn rows_read(plan: &Value) -> f64 {
+    let number = |key: &str| plan[key].as_f64().unwrap_or(0.);
+    let own = number("Actual Rows")
+        + number("Rows Removed by Filter")
+        + number("Rows Removed by Join Filter");
+    let children = plan["Plans"].as_array().into_iter().flatten();
+    own * number("Actual Loops") + children.map(rows_read).sum::<f64>()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
+async fn member_queries_do_not_compare_every_download_with_every_request() {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    for table in [
+        "downloads",
+        "history",
+        "users",
+        "recommendation_feedback",
+        "movies",
+        "tv_shows",
+        "episodes",
+        "albums",
+        "books",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS INCLUDING INDEXES)"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // 3000 downloads and 200 requests, spread evenly over the four kinds. Most are finished.
+    sqlx::raw_sql(
+        "CREATE FUNCTION pg_temp.k(n int) RETURNS uuid LANGUAGE sql IMMUTABLE AS
+           $$ SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid $$;
+        INSERT INTO users(id,email,password,created_at) VALUES(pg_temp.k(1),'a@example.invalid','',now());
+        INSERT INTO movies(id,tmdb_id,title,created_at) SELECT pg_temp.k(10000+n),n::text,'Title '||n,now() FROM generate_series(1,750) n;
+        INSERT INTO tv_shows(id,tmdb_id,title,created_at) SELECT pg_temp.k(20000+n),n::text,'Title '||n,now() FROM generate_series(1,750) n;
+        INSERT INTO episodes(id,tv_show_id,season_id,season_number,episode_number,created_at)
+          SELECT pg_temp.k(30000+n),pg_temp.k(20000+n),pg_temp.k(1),1,1,now() FROM generate_series(1,750) n;
+        INSERT INTO albums(id,artist_id,title,created_at) SELECT pg_temp.k(40000+n),pg_temp.k(1),'Title '||n,now() FROM generate_series(1,750) n;
+        INSERT INTO books(id,author_id,title,created_at) SELECT pg_temp.k(50000+n),pg_temp.k(1),'Title '||n,now() FROM generate_series(1,750) n;
+        INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,created_at)
+          SELECT pg_temp.k(1),kind,CASE kind WHEN 'album' THEN pg_temp.k(40000+n)::text WHEN 'book' THEN pg_temp.k(50000+n)::text ELSE n::text END,'requested',now()
+          FROM generate_series(1,50) n,unnest(ARRAY['movie','tv','album','book']) kind;
+        INSERT INTO downloads(title,status,movie_id,episode_id,album_id,book_id,created_at)
+          SELECT 'Release',CASE WHEN n=1 THEN 'downloading' ELSE 'completed' END,
+            CASE kind WHEN 1 THEN pg_temp.k(10000+n) END,CASE kind WHEN 2 THEN pg_temp.k(30000+n) END,
+            CASE kind WHEN 3 THEN pg_temp.k(40000+n) END,CASE kind WHEN 4 THEN pg_temp.k(50000+n) END,now()
+          FROM generate_series(1,750) n,generate_series(1,4) kind;
+        INSERT INTO history(event_type,download_id,movie_id,episode_id,album_id,book_id,created_at)
+          SELECT 'grabbed',id,movie_id,episode_id,album_id,book_id,now() FROM downloads;
+        ANALYZE;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let member = User {
+        id: Uuid::from_u128(0x4000_8000_0000_0000_0001),
+        full_name: None,
+        email: String::new(),
+        is_admin: false,
+    };
+    let active = "ARRAY['queued','downloading','paused']";
+    let done = "ARRAY['completed','failed']";
+    let list = include_str!("history.sql");
+    let finder = include_str!("../../server/src/finder.sql");
+    let events = |q| {
+        [
+            "ARRAY[]::text[]",
+            "NULL",
+            "NULL",
+            "NULL",
+            "NULL",
+            "NULL",
+            "50",
+            "0",
+            q,
+        ]
+    };
+    for (name, sql, binds) in [
+        (
+            "queue",
+            ROWS,
+            &[active, "'all'", "true", "NULL", "NULL", "''"][..],
+        ),
+        (
+            "completed",
+            ROWS,
+            &[done, "'all'", "false", "50", "0", "''"],
+        ),
+        ("counts", COUNTS, &["ARRAY[]::uuid[]"]),
+        ("history", list, &events("''")),
+        ("history search", list, &events("'title 1'")),
+        ("summary", SUMMARY, &["7"]),
+        ("header search", finder, &["'title 1'"]),
+    ] {
+        let mut sql = scoped(sql, &member, 10).replace("$10", &format!("'{}'::uuid", member.id));
+        for (i, value) in binds.iter().enumerate() {
+            sql = sql.replace(&format!("${}", i + 1), value);
+        }
+        let plan: Value = sqlx::query_scalar(&format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // Comparing each download with each request alone reads 600,000 rows.
+        let read = rows_read(&plan[0]["Plan"]);
+        assert!(read > 3000. && read < 200_000., "{name} read {read} rows");
+        println!("{name} read {read} rows");
+    }
 }

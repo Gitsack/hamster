@@ -81,13 +81,20 @@ fn app(
         .merge(watched::router())
         .route(
             "/dashboard",
-            get(|State(pool): State<PgPool>| async move {
-                sqlx::query_scalar::<_, serde_json::Value>(include_str!("dashboard.sql"))
-                    .fetch_one(&pool)
-                    .await
-                    .map(axum::Json)
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-            }),
+            get(
+                |State(pool): State<PgPool>, Extension(user): Extension<User>| async move {
+                    let mut data =
+                        sqlx::query_scalar::<_, serde_json::Value>(include_str!("dashboard.sql"))
+                            .fetch_one(&pool)
+                            .await
+                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                    // Stalled imports are release names from everyone's queue.
+                    if !user.is_admin {
+                        data["stuck"] = serde_json::json!([]);
+                    }
+                    Ok::<_, StatusCode>(axum::Json(data))
+                },
+            ),
         )
         .merge(hamster_account::router())
         .merge(hamster_auth::protected())

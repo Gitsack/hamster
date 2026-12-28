@@ -53,7 +53,7 @@ const destinations: Destination[] = [
   ['Review', 'Unmatched files', 'review activity imports'],
   ['Calendar', 'Calendar', 'releases agenda dates ical'],
   ['Watchlist', 'Watchlist', 'saved'],
-  ['Watchlist', 'My requests', 'progress votes ready alerts', '/requests'],
+  ['Requests', 'My requests', 'progress ready approved declined alerts'],
   ['Overview', 'Dashboard', 'continue playing tonight overview coming soon'],
   ['For you', 'For you', 'picks recommendations'],
   ['Missing', 'Missing', 'wanted incomplete'],

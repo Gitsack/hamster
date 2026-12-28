@@ -90,6 +90,20 @@ export async function checkWorkflows(api, db, env, viewer, root, clip) {
     const confirmation = { confirmToken: preview.confirmToken }
     assert.equal((await api('automation/confirm', confirmation)).grabbed, true)
     assert.equal(sends, 1)
+    // The queue, header search and dashboard follow the member's own requests.
+    const transfers = async () =>
+      (await member('finder?q=River')).filter((hit) => hit.section === 'transfer')
+    const [mine] = await member('queue')
+    assert.equal(mine.title, 'River')
+    assert.equal(mine.downloadClient, undefined)
+    assert.equal((await transfers())[0].title, 'River')
+    assert.equal((await api('queue'))[0].downloadClient, 'Local client')
+    await member('me/requests/movie/456789', undefined, 'DELETE', 204)
+    assert.deepEqual(await member('queue'), [])
+    assert.deepEqual(await transfers(), [])
+    assert.equal((await member('activity/counts')).active, 0)
+    await member('me/requests/movie/456789', {}, 'PUT', 204)
+    await member('requests/decline', { mediaType: 'movie', externalId: '456789' }, 'POST', 403)
     assert.equal((await api('automation/preview', { itemId: id })).found, false)
     const name = 'River.2024.mp4'
     const incoming = join(env.HAMSTER_DOWNLOAD_ROOT, name)

@@ -230,7 +230,7 @@ export function HomeRows({
     <div className="home-rows">
       <div className="home-actions">
         {ready.length > 0 && (
-          <a href="#/tools/watchlist/requests">
+          <a href="#/requests">
             <Bell />
             {ready.length === 1 && ready[0].title
               ? ready[0].title

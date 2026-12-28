@@ -29,17 +29,21 @@ struct Search {
     q: String,
 }
 
-async fn find(State(pool): State<PgPool>, Query(query): Query<Search>) -> Reply {
+async fn find(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Query(query): Query<Search>,
+) -> Reply {
     let q = query.q.trim();
     if !(2..=120).contains(&q.chars().count()) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    sqlx::query_scalar(include_str!("finder.sql"))
-        .bind(q)
-        .fetch_all(&pool)
-        .await
-        .map(Json)
-        .map_err(problem)
+    let sql = hamster_jobs::scoped(include_str!("finder.sql"), &user, 2);
+    let mut query = sqlx::query_scalar(&sql).bind(q);
+    if !user.is_admin {
+        query = query.bind(user.id);
+    }
+    query.fetch_all(&pool).await.map(Json).map_err(problem)
 }
 
 #[derive(Deserialize)]

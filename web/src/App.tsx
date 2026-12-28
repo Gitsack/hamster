@@ -10,6 +10,7 @@ import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
 import { Fragment, Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowDownToLine,
   LibraryBig,
   ArrowLeft,
   Plus,
@@ -44,7 +45,7 @@ import SimilarTitles from './Related'
 import { SettingsFinder } from './SettingsFinder'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
 import { ToolPage, ItemFiles, ItemTags, EditionActions } from './Tools'
-import { pages, toolSlug, type Page } from './navigation'
+import { pageHref, pages, type Page } from './navigation'
 import { useSetup } from './SetupChecklist'
 import './sidebar.css'
 import './tabs.css'
@@ -114,7 +115,7 @@ function LibraryNav({
     return (
       <a
         key={key}
-        href={'#/tools/' + toolSlug(key)}
+        href={pageHref(key)}
         title={label}
         aria-current={active ? 'page' : undefined}
         onClick={close}
@@ -166,7 +167,8 @@ function LibraryNav({
             <LibraryBig />
             Library
           </a>
-          {link('Watchlist')}
+          {link('Watchlist', page === 'Watchlist' || (user.isAdmin && page === 'Requests'))}
+          {!user.isAdmin && link('Requests')}
           {link('Calendar')}
           {link('Discover', page === 'Discover' || page === 'Releases')}
           {link('Activity', page === 'Activity' || page === 'Review' || page === 'Imports')}
@@ -363,6 +365,23 @@ function Availability({ movie }: { movie: LibraryItem }) {
   )
 }
 
+// The queue only holds transfers this user may see, so a member's request shows
+// its progress and someone else's stays "Requested".
+function TransferStatus({ transfer, title }: { transfer: Transfer; title: string }) {
+  const { status } = transfer
+  const label = status[0].toUpperCase() + status.slice(1)
+  return (
+    <span className="availability partial transfer-status">
+      <ArrowDownToLine />
+      <span>
+        {label}
+        {status === 'downloading' && ' · ' + Math.round(transfer.progress) + '%'}
+      </span>
+      <progress aria-label={'Download progress for ' + title} max={100} value={transfer.progress} />
+    </span>
+  )
+}
+
 function searchWords(value: string) {
   return value.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/ß/g, 'ss')
 }
@@ -544,6 +563,7 @@ function Details({
   const [error, setError] = useState('')
   const [attempt, retry] = useState(0)
   const watch = useWatchStates(section, context)
+  const transfer = useTransfers(section, context).get(id)
   useEffect(() => {
     let active = true
     setError('')
@@ -616,7 +636,14 @@ function Details({
           year={data.year}
           runtime={data.runtime}
           progress={data.progress}
-          status={!isCreator(section) && <Availability movie={data} />}
+          status={
+            !isCreator(section) && (
+              <>
+                {(!transfer || data.hasFile) && <Availability movie={data} />}
+                {transfer && <TransferStatus transfer={transfer} title={data.title} />}
+              </>
+            )
+          }
           rating={data.rating}
           genres={data.genres}
           overview={data.overview}
