@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Download, LoaderCircle, RefreshCw } from 'lucide-react'
 import type { LibraryItem, Section } from './types'
@@ -44,6 +44,8 @@ export function BulkSearch({
   const [batch] = useState(() => items.slice(0, LIMIT))
   const [rows, setRows] = useState<Record<string, Row>>({})
   const [finished, setFinished] = useState(false)
+  const [closing, setClosing] = useState(false)
+  const sheet = useRef<'open' | 'closing' | 'closed'>('open')
   const set = (id: string, row: Row) => setRows((all) => ({ ...all, [id]: row }))
   const path = (id: string) => section + '/' + id + '/search'
   const reason = (e: unknown) => (e instanceof Error ? e.message : 'Check the server connection.')
@@ -64,6 +66,7 @@ export function BulkSearch({
   }
   useEffect(() => {
     const abort = new AbortController()
+    sheet.current = 'open'
     void (async () => {
       for (const [index, item] of batch.entries()) {
         if (index) await new Promise((resolve) => setTimeout(resolve, PAUSE))
@@ -72,7 +75,10 @@ export function BulkSearch({
       }
       if (!abort.signal.aborted) setFinished(true)
     })()
-    return () => abort.abort()
+    return () => {
+      sheet.current = 'closed'
+      abort.abort()
+    }
     // The run belongs to the titles it was opened with.
   }, [])
 
@@ -83,26 +89,46 @@ export function BulkSearch({
   const sending = Object.values(rows).some((row) => row.state === 'sending')
   const checked = Object.values(rows).filter((row) => row.state !== 'checking').length
   async function download(chosen: typeof matches) {
+    let failed = false
     for (const { id, match } of chosen) {
+      if (sheet.current !== 'open') break
       set(id, { state: 'sending' })
       try {
         await request(path(id), { confirmToken: match.confirmToken })
         set(id, { state: 'queued' })
       } catch (e) {
+        failed = true
         set(id, { state: 'failed', text: reason(e) })
       }
     }
     void cache.invalidateQueries({ queryKey: ['dashboard-queue'] })
     refresh()
+    // Stay open when a download failed, so the reason is not lost.
+    if (sheet.current !== 'closing') return
+    if (!failed) return close()
+    sheet.current = 'open'
+    setClosing(false)
+  }
+  /** Lets the title being sent finish and skips the rest. Closing again does not wait. */
+  function dismiss() {
+    if (!sending || closing) return close()
+    sheet.current = 'closing'
+    setClosing(true)
   }
 
   return (
-    <Sheet title="Find matches" close={close}>
+    <Sheet title="Find matches" close={dismiss}>
       <div className="bulk-search">
         <p role="status">
-          {finished
-            ? 'Checked ' + batch.length + '. Review the matches before downloading.'
-            : 'Checked ' + checked + ' of ' + batch.length + '. Keep this open until it finishes.'}
+          {closing
+            ? 'Closing after this download. The remaining matches are not sent.'
+            : finished
+              ? 'Checked ' + batch.length + '. Review the matches before downloading.'
+              : 'Checked ' +
+                checked +
+                ' of ' +
+                batch.length +
+                '. Keep this open until it finishes.'}
         </p>
         {items.length > batch.length && (
           <p>

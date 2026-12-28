@@ -65,7 +65,21 @@ struct Ticket {
     torrent: bool,
 }
 
+impl Ticket {
+    /// A bulk search shows its matches only after every title was checked, so a
+    /// chosen match outlives plain results. Confirming it checks the title, its
+    /// profile and the release again.
+    fn live(&self) -> bool {
+        let minutes = if self.plan.is_some() { 60 } else { 5 };
+        self.created.elapsed() < Duration::from_secs(minutes * 60)
+    }
+}
+
+const TICKETS: usize = 4096;
 static CACHE: Mutex<VecDeque<Ticket>> = Mutex::new(VecDeque::new());
+/// Tests that keep tickets take turns, because one of them fills the cache.
+#[cfg(test)]
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static SEARCHES: Semaphore = Semaphore::const_new(2);
 static GRABS: Semaphore = Semaphore::const_new(2);
 
@@ -74,9 +88,7 @@ fn claim(token: Uuid, user: Uuid) -> Option<Ticket> {
     let pos = tickets
         .iter()
         .position(|t| t.token == token && t.user == user)?;
-    tickets
-        .remove(pos)
-        .filter(|t| t.created.elapsed() < Duration::from_secs(300))
+    tickets.remove(pos).filter(Ticket::live)
 }
 
 #[derive(Deserialize)]
@@ -206,10 +218,12 @@ fn finish_search(
     let mut tickets = CACHE
         .lock()
         .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Search unavailable"))?;
-    tickets.retain(|t| t.created.elapsed() < Duration::from_secs(300));
+    tickets.retain(Ticket::live);
     for t in pending {
-        if tickets.len() >= 4096 {
-            tickets.pop_front();
+        if tickets.len() >= TICKETS {
+            // Plain results go first, so a large search never drops a chosen match.
+            let oldest = tickets.iter().position(|t| t.plan.is_none()).unwrap_or(0);
+            tickets.remove(oldest);
         }
         tickets.push_back(t);
     }

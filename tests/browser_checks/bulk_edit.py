@@ -1,5 +1,8 @@
 from browser_helpers import check_width
 
+# Closing the sheet mid-download deliberately rejects one match.
+EXPECTED_ERRORS = [('http://127.0.0.1:43337/api/v1/movies/00000000-0000-0000-0000-00000000c000/search', 409)]
+
 def check_bulk_edit(page):
     """Select mode, ranges, the action bar for each library, and reviewed searches."""
     root='http://127.0.0.1:43337/'
@@ -7,6 +10,7 @@ def check_bulk_edit(page):
     ids=[f'00000000-0000-0000-0000-00000000c{n:03}' for n in range(6)]
     writable, admin = [True], [True]
     changes, searches = [], []
+    held, waiting = [None], []
     def library(route):
         row=route.fetch().json()[0]
         # The last two titles have files, so a search must leave them out.
@@ -23,7 +27,8 @@ def check_bulk_edit(page):
     def search(route):
         key,body=route.request.url.split('/')[-2],route.request.post_data_json
         searches.append((ids.index(key),body))
-        if body: route.fulfill(status=201,json=dict(found=True,grabbed=True))
+        if body and key==held[0]: waiting.append(route)
+        elif body: route.fulfill(status=201,json=dict(found=True,grabbed=True))
         elif key==ids[1]: route.fulfill(json=dict(found=False,message='No eligible match.'))
         else: route.fulfill(json=dict(found=True,confirmToken='token-'+str(ids.index(key)),profile='HD',
             client=dict(name='Local client'),skippedIndexers=[],
@@ -130,7 +135,42 @@ def check_bulk_edit(page):
         sheet.locator('li .complete').nth(2).wait_for()
         assert searches[1:]==[(n,dict(confirmToken=f'token-{n}')) for n in (2,3)], searches
         page.keyboard.press('Escape')
+        sheet.wait_for(state='detached')
         assert bar.is_visible()
+        # Closing while sending finishes that title and leaves the rest alone. The
+        # sheet stays for a failure, and goes once the title was sent.
+        held[0]=ids[0]
+        bar.get_by_role('button',name='Find matches').click()
+        sheet.get_by_text('Checked 4. Review').wait_for()
+        searches.clear()
+        sheet.get_by_role('button',name='Download all 3').click()
+        sheet.get_by_text('Sending').wait_for()
+        page.keyboard.press('Escape')
+        sheet.get_by_text('Closing after this download').wait_for()
+        waiting.pop().fulfill(status=409,json=dict(error='Preview changed.'))
+        sheet.get_by_text('Preview changed.').wait_for()
+        held[0]=ids[2]
+        sheet.get_by_role('button',name='Download all 2').click()
+        sheet.get_by_text('Sending').wait_for()
+        sheet.get_by_role('button',name='Close').click()
+        sheet.get_by_text('Closing after this download').wait_for()
+        waiting.pop().fulfill(status=201,json=dict(found=True,grabbed=True))
+        sheet.wait_for(state='detached')
+        assert searches==[(n,dict(confirmToken=f'token-{n}')) for n in (0,2)], searches
+        held[0]=ids[0]
+        # A second close does not wait, and still sends nothing more.
+        bar.get_by_role('button',name='Find matches').click()
+        sheet.get_by_text('Checked 4. Review').wait_for()
+        searches.clear()
+        sheet.get_by_role('button',name='Download all 3').click()
+        sheet.get_by_text('Sending').wait_for()
+        page.keyboard.press('Escape')
+        page.keyboard.press('Escape')
+        sheet.wait_for(state='detached')
+        waiting.pop().fulfill(status=201,json=dict(found=True,grabbed=True))
+        page.wait_for_timeout(200)
+        assert searches==[(0,dict(confirmToken='token-0'))], searches
+        held[0]=None
         # Albums are requested, artists followed.
         changes.clear()
         visit('albums','bulk-albums')

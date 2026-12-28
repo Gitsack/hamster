@@ -49,7 +49,14 @@ export function Sheet({
       ref={dialog}
       aria-labelledby={id}
       onCancel={(e) => {
-        if (e.target === e.currentTarget) close()
+        if (e.target !== e.currentTarget) return
+        // The owner decides when the sheet goes, so it can finish work first.
+        e.preventDefault()
+        close()
+      }}
+      onClose={(e) => {
+        // Browsers close a dialog on a second Escape without asking.
+        if (e.target === e.currentTarget && !e.currentTarget.open) close()
       }}
       onKeyDown={(e) => {
         if (!pager || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
