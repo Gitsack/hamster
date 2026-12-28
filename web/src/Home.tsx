@@ -9,6 +9,7 @@ import { DownloadSummary } from './DownloadSummary'
 import { DetailStrip } from './DetailStrip'
 import { SetupChecklist, useSetup } from './SetupChecklist'
 import './home.css'
+import { artworkBox, artworkUrl } from './artwork'
 
 const shelves = {
   movies: { icon: Film, noun: 'movie', detail: '' },
@@ -50,14 +51,20 @@ function age(date: string) {
 function Recent({ item, request }: { item: Addition; request: Context['request'] }) {
   const [failed, setFailed] = useState(false)
   const Icon = shelves[item.section].icon
+  const box = ['albums', 'artists', 'authors'].includes(item.section)
+    ? artworkBox.square
+    : artworkBox.poster
   return (
     <a href={'#/' + item.section + '/' + item.id} className={item.section} title={item.title}>
       <span className={'home-art ' + item.section}>
-        {item.art && !failed ? (
+        {artworkUrl(item.art, 'thumb') && !failed ? (
           <img
-            src={item.art}
+            src={artworkUrl(item.art, 'thumb')}
             alt=""
+            width={box.width}
+            height={box.height}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onLoad={(e) => {
               if (e.currentTarget.naturalWidth <= 2) setFailed(true)

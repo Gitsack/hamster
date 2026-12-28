@@ -147,6 +147,59 @@ async fn every_file_kind_uses_the_library_root() -> Result<(), sqlx::Error> {
     .await
     .unwrap();
     assert_eq!(art.headers()[header::CONTENT_TYPE], "image/jpeg");
+    // Online artwork goes through the server cache, never off-site.
+    let artwork = |url: Option<&'static str>, group: Option<Uuid>| {
+        let db = db.clone();
+        async move {
+            sqlx::query(
+                "UPDATE albums SET image_url=$2, musicbrainz_release_group_id=$3 WHERE id=$1",
+            )
+            .bind(id)
+            .bind(url)
+            .bind(group)
+            .execute(&db)
+            .await
+            .unwrap();
+            let reply =
+                music::artwork(user(), State(db), Path(id), Method::GET, HeaderMap::new()).await;
+            reply.map(|r| {
+                let location = r.headers().get(header::LOCATION);
+                (r.status(), location.map(|v| v.to_str().unwrap().to_owned()))
+            })
+        }
+    };
+    let (status, location) = artwork(Some("https://image.tmdb.org/t/p/w500/a.jpg"), None)
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(
+        location.as_deref(),
+        Some(
+            "/api/v1/artwork?url=https%3A%2F%2Fimage%2Etmdb%2Eorg%2Ft%2Fp%2Fw500%2Fa%2Ejpg&size=poster"
+        )
+    );
+    let (status, location) = artwork(Some("https://evil.example/a.jpg"), None)
+        .await
+        .unwrap();
+    assert_eq!((status, location), (StatusCode::OK, None));
+    std::fs::remove_file(dir.path().join("cover.jpg")).unwrap();
+    let group = Uuid::new_v4();
+    let (_, location) = artwork(Some("http://evil.example/a.jpg"), Some(group))
+        .await
+        .unwrap();
+    assert_eq!(
+        location,
+        hamster_artwork::proxy(
+            &format!("https://coverartarchive.org/release-group/{group}/front-500"),
+            hamster_artwork::Size::Poster
+        )
+    );
+    assert_eq!(
+        artwork(Some("https://evil.example/a.jpg"), None)
+            .await
+            .err(),
+        Some(StatusCode::NOT_FOUND)
+    );
     db.close().await;
     Ok(())
 }

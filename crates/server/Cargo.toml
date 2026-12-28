@@ -17,6 +17,7 @@ hamster-tv = { path = "../tv" }
 hamster-books = { path = "../books" }
 hamster-music = { path = "../music" }
 hamster-playback = { path = "../playback" }
+hamster-artwork = { path = "../artwork" }
 hamster-admin = { path = "../admin" }
 hamster-jobs = { path = "../jobs" }
 serde.workspace = true

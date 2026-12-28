@@ -90,6 +90,7 @@ fn app(
         .merge(hamster_account::router())
         .merge(hamster_auth::protected())
         .merge(hamster_playback::router())
+        .merge(hamster_artwork::router())
         .merge(hamster_editions::router())
         .merge(hamster_jobs::router())
         .merge(
@@ -135,11 +136,15 @@ fn app(
         .layer(middleware::from_fn_with_state(writable, policy))
         .layer(middleware::map_response(
             |mut response: Response| async move {
-                // Relayed covers never change and set their own lifetime.
+                // Relayed covers and cached artwork set their own lifetime.
                 let cover = response
                     .headers()
                     .get(header::CACHE_CONTROL)
-                    .is_some_and(|v| v == "private, max-age=2592000");
+                    .is_some_and(|v| {
+                        v == "private, max-age=2592000"
+                            || v == hamster_artwork::STORED
+                            || v == hamster_artwork::FALLBACK
+                    });
                 if !cover {
                     response.headers_mut().insert(
                         header::CACHE_CONTROL,

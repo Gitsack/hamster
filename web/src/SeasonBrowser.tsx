@@ -15,6 +15,7 @@ import type { Api } from './api'
 import { RefreshShow, TvRemoval } from './TvRemoval'
 import type { Season } from './seasons'
 import './seasons.css'
+import { artworkBox, artworkUrl } from './artwork'
 
 function breakdown(s: Season) {
   return [s.active && s.active + ' downloading', s.pending && s.pending + ' requested']
@@ -31,11 +32,14 @@ function SeasonInfo({ season: s }: { season: Season }) {
   const Icon = s.owned === s.total ? CheckCircle2 : s.active ? Download : s.pending ? Clock3 : null
   return (
     <>
-      {s.poster && (
+      {artworkUrl(s.poster, 'thumb') && (
         <img
           key={s.poster}
-          src={s.poster}
+          src={artworkUrl(s.poster, 'thumb')}
+          width={artworkBox.poster.width}
+          height={artworkBox.poster.height}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           alt=""
           onError={(e) => (e.currentTarget.hidden = true)}

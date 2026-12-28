@@ -16,6 +16,7 @@ import './recommendations.css'
 import { Deck, StartStage, types, type Card, type Kind, type Decision } from './Deck'
 import { StreamingBadges } from './StreamingBadges'
 import { Services, VideoDetails } from './Related'
+import { artworkBox, artworkUrl } from './artwork'
 
 const tabs = {
   'for-you': 'For you',
@@ -43,13 +44,17 @@ type Results = {
 type Props = { request: Api; writable: boolean; user: User; compact?: boolean }
 function Cover({ item }: { item: Card }) {
   const [failed, setFailed] = useState(false)
-  const url = item.posterUrl
+  const url = artworkUrl(item.posterUrl, 'thumb')
+  const box = item.mediaType === 'album' ? artworkBox.square : artworkBox.poster
   return (
     <div className="rec-cover">
-      {url && !failed && /^https?:\/\//i.test(url) ? (
+      {url && !failed ? (
         <img
           alt=""
+          width={box.width}
+          height={box.height}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           src={url}
           onError={() => setFailed(true)}

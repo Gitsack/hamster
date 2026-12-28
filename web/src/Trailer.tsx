@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Play, RotateCcw, X } from 'lucide-react'
 import type { Card } from './Deck'
+import { artworkBox, artworkUrl } from './artwork'
 
 /** Reduced motion or a data-saver connection get a play button, not autoplay. */
 function mayAutoplay(): boolean {
@@ -192,7 +193,7 @@ export function Trailer({ card, videoKey }: { card: Card; videoKey?: string | nu
     return () => window.clearInterval(t)
   }, [loaded, started, failed, withSound, command])
 
-  const backdrop = card.backdropUrl?.replace('/original/', '/w780/')
+  const backdrop = artworkUrl(card.backdropUrl, 'backdrop')
   const src =
     videoKey && /^[a-zA-Z0-9_-]{6,32}$/.test(videoKey)
       ? 'https://www.youtube-nocookie.com/embed/' +
@@ -215,7 +216,16 @@ export function Trailer({ card, videoKey }: { card: Card; videoKey?: string | nu
   return (
     <div ref={stripRef} className="match-trailer">
       {backdrop && !broken && (
-        <img src={backdrop} alt="" draggable={false} onError={() => setBroken(true)} />
+        <img
+          src={backdrop}
+          alt=""
+          width={artworkBox.backdrop.width}
+          height={artworkBox.backdrop.height}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          draggable={false}
+          onError={() => setBroken(true)}
+        />
       )}
       {src && playing && !failed && (
         <iframe

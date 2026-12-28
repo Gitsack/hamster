@@ -7,6 +7,7 @@ import { DetailStrip } from './DetailStrip'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
 import { useExtras } from './useExtras'
+import { artworkBox, artworkUrl } from './artwork'
 
 type HeroProps = {
   section: Section
@@ -80,7 +81,7 @@ export function DetailHero({
   return (
     <>
       <div className={libraryShow ? 'feature show-intro' : 'feature'}>
-        <CatalogCover section={art} src={image} />
+        <CatalogCover section={art} src={image} size="poster" eager />
         <div className="feature-copy">
           <h3>{title}</h3>
           {!network && (typeof subtitle === 'string' ? <p>{subtitle}</p> : subtitle)}
@@ -160,11 +161,14 @@ export function DetailHero({
             <li key={index}>
               <span>
                 <UserRound />
-                {person.photo && (
+                {artworkUrl(person.photo, 'thumb') && (
                   <img
                     alt=""
-                    src={person.photo}
+                    src={artworkUrl(person.photo, 'thumb')}
+                    width={artworkBox.square.width}
+                    height={artworkBox.square.height}
                     loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={(e) => (e.currentTarget.hidden = true)}
                   />

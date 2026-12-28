@@ -2,7 +2,7 @@ use super::{db_error, file};
 use axum::{
     Extension, Json,
     extract::{Path, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Redirect, Response},
 };
 use hamster_auth::User;
@@ -65,11 +65,13 @@ pub async fn artwork(
          FROM albums a JOIN artists ar ON a.artist_id = ar.id
          LEFT JOIN root_folders r ON r.id=ar.root_folder_id WHERE a.id=$1")
         .bind(id).fetch_optional(&pool).await.map_err(db_error)?.ok_or(StatusCode::NOT_FOUND)?;
-    if let Some(url) = url.and_then(|s| s.parse::<Uri>().ok())
-        && matches!(url.scheme_str(), Some("https" | "http"))
-        && url.host().is_some()
+    // Online artwork comes through the server's cache. Other hosts are never
+    // sent to the browser.
+    if let Some(location) = url
+        .as_deref()
+        .and_then(|url| hamster_artwork::proxy(url, hamster_artwork::Size::Poster))
     {
-        return Ok(Redirect::temporary(&url.to_string()).into_response());
+        return Ok(Redirect::temporary(&location).into_response());
     }
     if let Some(root) = root
         && let Some(parent) = std::path::Path::new(&relative).parent()
@@ -89,10 +91,10 @@ pub async fn artwork(
         }
     }
     if let Some(id) = group.and_then(|s| Uuid::parse_str(&s).ok()) {
-        return Ok(Redirect::temporary(&format!(
-            "https://coverartarchive.org/release-group/{id}/front-500"
-        ))
-        .into_response());
+        let url = format!("https://coverartarchive.org/release-group/{id}/front-500");
+        if let Some(location) = hamster_artwork::proxy(&url, hamster_artwork::Size::Poster) {
+            return Ok(Redirect::temporary(&location).into_response());
+        }
     }
     Err(StatusCode::NOT_FOUND)
 }

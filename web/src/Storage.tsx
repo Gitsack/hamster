@@ -6,6 +6,7 @@ import type { Api } from './api'
 import { CatalogCover } from './CatalogCover'
 import { fileSize } from './FileRow'
 import './storage.css'
+import { artworkUrl, isRemoteArtwork } from './artwork'
 
 const names = { movies: 'Movies', tvshows: 'TV episodes', albums: 'Music', books: 'Books' }
 type Kind = keyof typeof names
@@ -48,23 +49,6 @@ const views = {
 }
 const href = (row: Entry) => '#/' + row.section + '/' + row.id
 
-// Match the hosts accepted by Hamster's discovery providers.
-function coverUrl(raw?: string | null) {
-  if (!raw) return
-  try {
-    const url = new URL(raw)
-    if (
-      url.protocol === 'https:' &&
-      !url.username &&
-      !url.password &&
-      !url.port &&
-      ['image.tmdb.org', 'covers.openlibrary.org', 'coverartarchive.org'].includes(url.hostname)
-    )
-      return url.href
-  } catch {
-    /* Malformed or relative address. */
-  }
-}
 
 type Check = Entry & { issue: string }
 type Page = { items: Entry[]; more: boolean }
@@ -77,31 +61,42 @@ function batchPath(cursor?: Entry, missing = false) {
   return 'storage/artwork?' + params
 }
 
-function inspectCover(item: Entry, signal: AbortSignal): Promise<string> {
-  const url = coverUrl(item.art)
-  if (!url) return Promise.resolve('Skipped · unsupported URL')
-  return new Promise((resolve) => {
-    const image = new Image()
-    const finish = (reason: string) => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', cancel)
-      image.onload = image.onerror = null
-      image.removeAttribute('src')
-      resolve(reason)
-    }
-    const cancel = () => finish('')
-    const timer = setTimeout(() => finish('Timed out'), 8000)
-    signal.addEventListener('abort', cancel, { once: true })
-    image.onload = () =>
-      finish(
-        Math.min(image.naturalWidth, image.naturalHeight) < 100
-          ? 'Tiny · ' + image.naturalWidth + ' × ' + image.naturalHeight
-          : ''
-      )
-    image.onerror = () => finish('Could not load')
-    image.referrerPolicy = 'no-referrer'
-    image.src = url
-  })
+// Checks a cover through the server's artwork cache, so the browser never asks the upstream
+// directly. The cache answers an unreachable or broken upstream with a placeholder.
+async function inspectCover(item: Entry, signal: AbortSignal): Promise<string> {
+  const url = isRemoteArtwork(item.art) ? artworkUrl(item.art, 'poster') : undefined
+  if (!url) return 'Skipped · unsupported URL'
+  const timer = new AbortController()
+  const timeout = setTimeout(() => timer.abort(), 8000)
+  const cancel = () => timer.abort()
+  signal.addEventListener('abort', cancel, { once: true })
+  let blob: Blob
+  try {
+    const res = await fetch(url, { signal: timer.signal, credentials: 'same-origin' })
+    if (!res.ok || res.headers.get('X-Artwork') === 'placeholder') return 'Could not load'
+    blob = await res.blob()
+  } catch {
+    return signal.aborted ? '' : timer.signal.aborted ? 'Timed out' : 'Could not load'
+  } finally {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort', cancel)
+  }
+  const local = URL.createObjectURL(blob)
+  try {
+    return await new Promise((resolve) => {
+      const image = new Image()
+      image.onload = () =>
+        resolve(
+          Math.min(image.naturalWidth, image.naturalHeight) < 100
+            ? 'Tiny · ' + image.naturalWidth + ' × ' + image.naturalHeight
+            : ''
+        )
+      image.onerror = () => resolve('Could not load')
+      image.src = local
+    })
+  } finally {
+    URL.revokeObjectURL(local)
+  }
 }
 
 function CoverIssue({ row, issue }: { row: Entry; issue: string }) {
@@ -440,7 +435,7 @@ export default function Storage({ context }: { context: Context }) {
                           : ''
                     return (
                       <a className="storage-file" href={href(x)} key={x.id + i}>
-                        <CatalogCover section={x.section} src={coverUrl(x.art)} />
+                        <CatalogCover section={x.section} src={x.art} />
                         <div>
                           <strong>{x.title}</strong>
                           <small>

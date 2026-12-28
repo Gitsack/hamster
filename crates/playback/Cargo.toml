@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 hamster-storage = { path = "../storage" }
+hamster-artwork = { path = "../artwork" }
 axum.workspace = true
 hamster-auth.workspace = true
 hamster-catalog = { path = "../catalog" }

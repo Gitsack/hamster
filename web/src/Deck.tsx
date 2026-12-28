@@ -16,6 +16,7 @@ import type { Api } from './api'
 import { useVideoDetails } from './Related'
 import { Trailer } from './Trailer'
 import './deck.css'
+import { artworkBox, artworkUrl } from './artwork'
 
 export const types = { movie: 'Movie', tv: 'TV show', book: 'Book', album: 'Album' }
 export type Kind = keyof typeof types
@@ -52,9 +53,14 @@ const icons = { movie: Film, tv: Tv, book: BookOpen, album: Disc3 }
 function Cover({ card }: { card: Card }) {
   const [failed, setFailed] = useState(false)
   const Icon = icons[card.mediaType]
-  return card.posterUrl && /^https?:\/\//i.test(card.posterUrl) && !failed ? (
+  const src = artworkUrl(card.posterUrl, 'poster')
+  const box = card.mediaType === 'album' ? artworkBox.square : artworkBox.poster
+  return src && !failed ? (
     <img
-      src={card.posterUrl}
+      src={src}
+      width={box.width}
+      height={box.height}
+      decoding="async"
       alt=""
       draggable={false}
       referrerPolicy="no-referrer"
@@ -303,8 +309,17 @@ export function Deck({ card, next, busy, decide, request, admin, remaining }: Pr
                       aria-label={'Watch on ' + link.name}
                       onClick={() => setOpened(true)}
                     >
-                      {link.logoUrl ? (
-                        <img alt={link.name} src={link.logoUrl} draggable={false} />
+                      {artworkUrl(link.logoUrl, 'thumb') ? (
+                        <img
+                          alt={link.name}
+                          src={artworkUrl(link.logoUrl, 'thumb')}
+                          width={artworkBox.logo.width}
+                          height={artworkBox.logo.height}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          draggable={false}
+                        />
                       ) : (
                         link.name
                       )}
@@ -361,8 +376,17 @@ export function Deck({ card, next, busy, decide, request, admin, remaining }: Pr
             <ul className="match-cast" data-control aria-label="Cast">
               {cast.map((person, i) => (
                 <li key={i}>
-                  {person.photo ? (
-                    <img alt="" src={person.photo} draggable={false} />
+                  {artworkUrl(person.photo, 'thumb') ? (
+                    <img
+                      alt=""
+                      src={artworkUrl(person.photo, 'thumb')}
+                      width={artworkBox.square.width}
+                      height={artworkBox.square.height}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      draggable={false}
+                    />
                   ) : (
                     <UserRound />
                   )}
