@@ -64,16 +64,58 @@ pub struct Pair {
     pub stamp: Stamp,
 }
 
-pub fn open(downloads: &Path, media: &Path, path: &Path, dest: &Path) -> io::Result<Pair> {
-    open_named(downloads, media, path, dest, None)
+fn relative_name(name: &str, season: Option<&super::Season>) -> io::Result<String> {
+    let Some((title, year, number)) = season else {
+        return Ok(name.to_owned());
+    };
+    let title = title.replace(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c), "_");
+    let title = title.trim_matches([' ', '.']);
+    if title.is_empty() || *number < 0 {
+        return Err(invalid());
+    }
+    let show = match year {
+        Some(year) => format!("{title} ({year})"),
+        None => title.to_owned(),
+    };
+    if show.len() > 255 {
+        return Err(invalid());
+    }
+    Ok(format!("{show}/Season {number:02}/{name}"))
 }
 
-pub(super) fn open_named(
+// Stage at the pinned library root. Walk the destination one component at a
+// time and only create missing folders when publishing a confirmed import.
+fn destination(root: &File, relative: &str, create: bool) -> io::Result<File> {
+    let mut dir = root.try_clone()?;
+    let parent = Path::new(relative).parent().ok_or_else(invalid)?;
+    for part in parent.components() {
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
+        let open = || openat(&dir, name, FLAGS | OFlags::DIRECTORY, Mode::empty());
+        dir = match open() {
+            Err(rustix::io::Errno::NOENT) if create => {
+                match rustix::fs::mkdirat(&dir, name, Mode::from_raw_mode(0o775)) {
+                    Ok(()) => dir.sync_all()?,
+                    Err(rustix::io::Errno::EXIST) => (),
+                    Err(e) => return Err(e.into()),
+                }
+                open()?
+            }
+            result => result?,
+        }
+        .into();
+    }
+    Ok(dir)
+}
+
+pub(super) fn open(
     downloads: &Path,
     media: &Path,
     path: &Path,
     dest: &Path,
     filename: Option<&str>,
+    season: Option<&super::Season>,
 ) -> io::Result<Pair> {
     if downloads.starts_with(media)
         || local(downloads).starts_with(local(dest))
@@ -103,16 +145,22 @@ pub(super) fn open_named(
         return Err(invalid());
     }
     let dir = directory(dest)?;
-    match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(rustix::io::Errno::NOENT) => (),
-        Err(e) => return Err(e.into()),
+    let relative = relative_name(name, season)?;
+    if local(&dest.join(&relative)) != local(dest).join(&relative) {
+        return Err(invalid());
+    }
+    match destination(&dir, &relative, false).and_then(|parent| {
+        rustix::fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(Into::into)
+    }) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
         Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
     }
     let stamp = inspect(&source, &dir)?;
     Ok(Pair {
         source,
         dir,
-        name: name.into(),
+        name: relative,
         stamp,
     })
 }
@@ -188,14 +236,10 @@ impl Staged {
             return Err(invalid());
         }
         self.owns_temporary_name()?;
-        linkat(
-            &self.dir,
-            self.tmp.as_str(),
-            &self.dir,
-            self.name.as_str(),
-            AtFlags::empty(),
-        )?;
-        self.dir.sync_all()
+        let dir = destination(&self.dir, &self.name, true)?;
+        let name = Path::new(&self.name).file_name().ok_or_else(invalid)?;
+        linkat(&self.dir, self.tmp.as_str(), &dir, name, AtFlags::empty())?;
+        dir.sync_all()
     }
 }
 
@@ -274,16 +318,22 @@ impl Pair {
 
 // Move retires the download name only AFTER its verified second name and
 // database record are durable. No copying over or replacing an existing path.
-pub(super) fn finish_move(path: &Path, library: &Path, stamp: &Stamp) -> io::Result<()> {
+pub(super) fn finish_move(
+    path: &Path,
+    root: &Path,
+    library: &Path,
+    stamp: &Stamp,
+) -> io::Result<()> {
     use rustix::fs::{RenameFlags, renameat_with};
     let parent = directory(path.parent().ok_or_else(invalid)?)?;
+    let root = directory(root)?;
     let dest = directory(library.parent().ok_or_else(invalid)?)?;
     let src = path.file_name().ok_or_else(invalid)?;
     let name = library.file_name().ok_or_else(invalid)?;
     let check = |entry: &std::ffi::OsStr| -> io::Result<()> {
         for (dir, leaf) in [(&parent, entry), (&dest, name)] {
             let file: File = openat(dir, leaf, FLAGS, Mode::empty())?.into();
-            let now = inspect(&file, &dest)?;
+            let now = inspect(&file, &root)?;
             if now.links != 2
                 || now.modified != stamp.modified
                 || (now.src.0, now.src.1, now.bytes, now.dest)
@@ -314,6 +364,40 @@ mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
     #[test]
+    fn season_folders_are_safe_and_only_created_on_publish() {
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        let src = base.join("incoming");
+        let dst = base.join("library");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let path = src.join("special.mkv");
+        fs::write(&path, "video").unwrap();
+        let season = ("...A/B: Test".into(), Some(2026), 0);
+        let pair = open(&src, &dst, &path, &dst, None, Some(&season)).unwrap();
+        assert_eq!(pair.name, "A_B_ Test (2026)/Season 00/special.mkv");
+        let show = dst.join("A_B_ Test (2026)");
+        let file = dst.join(&pair.name);
+        let staged = pair.stage().unwrap();
+        assert!(!show.exists());
+        fs::create_dir(&show).unwrap();
+        let outside = base.join("outside");
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, show.join("Season 00")).unwrap();
+        assert!(staged.publish(&dst, 5).is_err());
+        assert!(open(&src, &dst, &path, &dst, None, Some(&season)).is_err());
+        assert!(!outside.join("special.mkv").exists());
+        fs::remove_file(show.join("Season 00")).unwrap();
+        staged.publish(&dst, 5).unwrap();
+        drop(staged);
+        assert_eq!(fs::read(&file).unwrap(), b"video");
+        assert!(open(&src, &dst, &path, &dst, None, Some(&season)).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn refuses_escapes_and_preserves_a_racing_destination() {
         let base = std::env::temp_dir()
             .canonicalize()
@@ -332,14 +416,17 @@ mod tests {
             src.join("../incoming/movie.mp4"),
             base.join("other"),
         ] {
-            assert!(open(&src, &dst, &other, &dst).is_err());
+            assert!(open(&src, &dst, &other, &dst, None, None).is_err());
         }
-        assert!(open(&src, &dst, &path, &dst.join("linked")).is_err());
+        assert!(open(&src, &dst, &path, &dst.join("linked"), None, None).is_err());
         assert!(existing(&dst, &dst, Path::new("linked/movie.mp4")).is_err());
         assert!(existing(&dst, &dst, Path::new("../incoming/movie.mp4")).is_err());
         assert!(existing(&dst, &src, Path::new("movie.mp4")).is_err());
         assert!(existing(&src, &src, Path::new("link.mp4")).is_err());
-        let staged = open(&src, &dst, &path, &dst).unwrap().stage().unwrap();
+        let staged = open(&src, &dst, &path, &dst, None, None)
+            .unwrap()
+            .stage()
+            .unwrap();
         let temporary = dst.join(&staged.tmp);
         fs::remove_file(&temporary).unwrap();
         symlink(&path, &temporary).unwrap();
@@ -347,7 +434,10 @@ mod tests {
         drop(staged);
         assert!(temporary.is_symlink());
         fs::remove_file(temporary).unwrap();
-        let staged = open(&src, &dst, &path, &dst).unwrap().stage().unwrap();
+        let staged = open(&src, &dst, &path, &dst, None, None)
+            .unwrap()
+            .stage()
+            .unwrap();
         assert!(staged.publish(&src, 6).is_err());
         let dest = dst.join("movie.mp4");
         fs::write(&dest, "existing").unwrap();

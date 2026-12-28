@@ -4,11 +4,13 @@ Set `HAMSTER_WRITABLE=true`, `HAMSTER_DOWNLOAD_ROOT=/downloads` and `HAMSTER_MED
 
 As an administrator, open **Activity → Imports**. Select a finished download or type its relative path. If a client reported a directory, append the file name. Choose a movie, episode, book or track with no existing file and a configured library folder. Review the file size and destination, then confirm within five minutes. Each manual preview is single-use, bound to the administrator and held in the server process.
 
-The importer copies one file at a time to the entry’s existing root folder using its original basename. It leaves the source in place and refuses existing destinations, symlinks, traversal and changes to source metadata between preview and copy. Extension checks do not validate file contents. Confirm that the download is complete and the selected entry matches the file. The single-file form keeps the original name. For season packs and albums, use **Match folder**.
+Single-file imports keep the original filename and leave the download in place. The importer refuses existing destinations, symlinks, traversal and changes to source metadata between preview and copy. Extension checks do not validate file contents. Confirm that the download is complete and the selected entry matches the file. For season packs and albums, use **Match folder**.
+
+Automatic imports, manual copies and season packs put episodes under the TV library root in folders such as `North Sea (2026)/Season 01/`. Hamster uses the catalog title, year and season number, omitting the year when unknown. It creates missing folders when publishing the file. Previews and **Link in place** leave folders unchanged. Other media still go directly into their configured library root.
 
 For movies, episodes and books, a pending import in the download queue is marked complete only when both the exact output path and the target ID match. The single-file form leaves directory downloads and albums pending for review.
 
-Database updates use one PostgreSQL transaction. The filesystem cannot participate in that transaction. The importer stages a hidden copy in the destination and atomically links it to the final name before committing. After a crash or storage error, check for orphaned `.hamster-*.part` files or an unregistered copy before retrying. An existing file is never automatically replaced or removed.
+Database updates use one PostgreSQL transaction. The filesystem cannot participate in that transaction. The importer stages a hidden copy at the library root and atomically links it to the final name before committing. The root and destination must share a filesystem. After a crash or storage error, check for orphaned `.hamster-*.part` files or an unregistered copy before retrying. An existing file is never automatically replaced or removed.
 
 To run the database test, point `TEST_DATABASE_URL` at a dedicated, migrated `hamster_smoke` database and run `cargo test -p hamster-imports -- --include-ignored`.
 

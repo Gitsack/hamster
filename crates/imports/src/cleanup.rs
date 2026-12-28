@@ -124,7 +124,12 @@ async fn check(
     let source = PathBuf::from(path);
     let library = Path::new(&root).join(&relative);
 
-    if source.file_name() != Some(std::ffi::OsStr::new(&relative))
+    let filename = if media_kind == Kind::Episode {
+        Path::new(&relative).file_name().ok_or_else(stale)?
+    } else {
+        std::ffi::OsStr::new(&relative)
+    };
+    if source.file_name() != Some(filename)
         || files::local(&downloads).starts_with(files::local(Path::new(&root)))
         || files::local(Path::new(&root)).starts_with(files::local(&downloads))
         || !media_kind.holds(&source)
@@ -226,11 +231,17 @@ async fn check(
 }
 
 #[cfg(test)]
-pub(super) async fn exercise(pool: &PgPool, id: Uuid, downloads: &Path, media: &Path) {
+pub(super) async fn exercise(
+    pool: &PgPool,
+    id: Uuid,
+    downloads: &Path,
+    media: &Path,
+    relative: &str,
+) {
     use std::fs;
     let mut tx = pool.begin().await.unwrap();
-    let src = downloads.join("River.2022.mkv");
-    let dst = media.join("River.2022.mkv");
+    let src = downloads.join(Path::new(relative).file_name().unwrap());
+    let dst = media.join(relative);
     macro_rules! attempt {
         ($preview:expr) => {
             check(

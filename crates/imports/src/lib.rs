@@ -31,7 +31,8 @@ use uuid::Uuid;
 
 type Error = (StatusCode, Json<Value>);
 type Reply = Result<Json<Value>, Error>;
-type Target = (Uuid, String, String);
+type Season = (String, Option<i32>, i32);
+type Target = (Uuid, String, String, Option<Season>);
 fn fail(status: StatusCode, message: &str) -> Error {
     (status, Json(json!({"error":message})))
 }
@@ -161,6 +162,13 @@ impl Kind {
     fn holds(self, path: &Path) -> bool {
         self.accepts(path) || (self == Self::Book && Self::Audiobook.accepts(path))
     }
+    // Include the folder metadata in both preview and the locked target recheck.
+    fn season_sql(self) -> &'static str {
+        match self {
+            Self::Episode => "ROW(p.title, p.year, i.season_number)",
+            _ => "NULL::record",
+        }
+    }
     fn spec(self) -> Spec {
         let video = "mp4 m4v mkv webm avi mov wmv ts m2ts mpg mpeg";
         match self {
@@ -242,11 +250,12 @@ async fn find_free(
         ),
     };
     let sql = format!(
-        "SELECT i.id,{} AS label,r.path FROM {} WHERE (r.media_type=$1 OR r.media_type IS NULL)
+        "SELECT i.id,{} AS label,r.path,{} FROM {} WHERE (r.media_type=$1 OR r.media_type IS NULL)
         AND {} AND {free}
         AND ($2::uuid IS NULL OR i.id=$2) AND strpos(lower({}),lower($3))>0
         ORDER BY label,i.id LIMIT 50 {}",
         s.label,
+        kind.season_sql(),
         s.join,
         s.filter,
         s.label,
@@ -281,8 +290,8 @@ async fn targets(
     let rows = find(&mut conn, query.kind, &query.q, None, false).await?;
     Ok(Json(Value::Array(
         rows.into_iter()
-            .filter(|(_, _, path)| Path::new(path).starts_with(&media))
-            .map(|(id, label, path)| json!({"id":id,"label":label,"root":path}))
+            .filter(|(_, _, path, _)| Path::new(path).starts_with(&media))
+            .map(|(id, label, path, _)| json!({"id":id,"label":label,"root":path}))
             .collect(),
     )))
 }
@@ -364,6 +373,7 @@ async fn preview(
     online(&mut conn, &target.2).await?;
     drop(conn);
     let dest = PathBuf::from(&target.2);
+    let season = target.3.clone();
     let (source, name, stamp) = tokio::task::spawn_blocking(move || {
         if link_in_place {
             let stamp = files::existing(&media, &dest, &source).map_err(file_error)?;
@@ -371,7 +381,8 @@ async fn preview(
         } else {
             let downloads = root("HAMSTER_DOWNLOAD_ROOT")?;
             let path = downloads.join(&source);
-            let pair = files::open(&downloads, &media, &path, &dest).map_err(file_error)?;
+            let pair = files::open(&downloads, &media, &path, &dest, None, season.as_ref())
+                .map_err(file_error)?;
             Ok((path, PathBuf::from(pair.name), pair.stamp))
         }
     })
@@ -432,8 +443,15 @@ async fn confirm(
         let downloads = root("HAMSTER_DOWNLOAD_ROOT")?;
         let base = media.clone();
         let staged = tokio::task::spawn_blocking(move || {
-            let pair = files::open(&downloads, &base, &plan.source, Path::new(&plan.target.2))
-                .map_err(file_error)?;
+            let pair = files::open(
+                &downloads,
+                &base,
+                &plan.source,
+                Path::new(&plan.target.2),
+                None,
+                plan.target.3.as_ref(),
+            )
+            .map_err(file_error)?;
             if pair.stamp != plan.stamp {
                 return Err(stale());
             }

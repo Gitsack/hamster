@@ -96,7 +96,17 @@ struct Choice {
 }
 static PREVIEWS: LazyLock<Mutex<HashMap<Uuid, Batch>>> = LazyLock::new(Mutex::default);
 const TTL: Duration = Duration::from_secs(300);
-type Row = (Uuid, String, String, String, i32, i32, String, bool);
+type Row = (
+    Uuid,
+    String,
+    String,
+    String,
+    i32,
+    i32,
+    String,
+    bool,
+    Option<Season>,
+);
 
 async fn catalog(pool: &PgPool, input: &Input) -> Result<Vec<Row>, Error> {
     let s = input.kind.spec();
@@ -137,8 +147,8 @@ async fn catalog(pool: &PgPool, input: &Input) -> Result<Vec<Row>, Error> {
     } else {
         ""
     };
-    let sql=format!("SELECT i.id,{},r.path,{title},{number},{parent}, {owned} EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id{part})
-        FROM {} WHERE {} AND {group}=$1 AND (r.media_type=$2 OR r.media_type IS NULL) ORDER BY 5,6,i.id LIMIT 10001",s.label,s.join,s.filter,f=s.file);
+    let sql=format!("SELECT i.id,{},r.path,{title},{number},{parent}, {owned} EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id{part}),{}
+        FROM {} WHERE {} AND {group}=$1 AND (r.media_type=$2 OR r.media_type IS NULL) ORDER BY 5,6,i.id LIMIT 10001",s.label,input.kind.season_sql(),s.join,s.filter,f=s.file);
     let rows = sqlx::query_as::<_, Row>(&sql)
         .bind(input.collection)
         .bind(s.media)
@@ -389,19 +399,26 @@ fn inspect(
             let name = filename(row, batch.input.kind, &source, part);
             let dir = Path::new(&row.2);
             item["target"] = json!(row.1);
-            item["destination"] = json!(dir.join(&name));
             item["strong"] = json!(strong);
             if name.len() > 255 || name.starts_with('.') {
                 return Err("Invalid destination name");
             }
-            let pair = files::open_named(&batch.downloads, &batch.media, &source, dir, Some(&name))
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::AlreadyExists {
-                        "Destination exists"
-                    } else {
-                        "Check file and folder permissions"
-                    }
-                })?;
+            let pair = files::open(
+                &batch.downloads,
+                &batch.media,
+                &source,
+                dir,
+                Some(&name),
+                row.8.as_ref(),
+            )
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    "Destination exists"
+                } else {
+                    "Check file and folder permissions"
+                }
+            })?;
+            item["destination"] = json!(dir.join(&pair.name));
             if !pair.settled() {
                 return Err("File is too new or already hardlinked");
             }
@@ -416,7 +433,7 @@ fn inspect(
                 name,
                 plan: Plan {
                     kind: batch.input.kind,
-                    target: (row.0, row.1.clone(), row.2.clone()),
+                    target: (row.0, row.1.clone(), row.2.clone(), row.8.clone()),
                     source,
                     link_in_place: false,
                     part,
@@ -603,7 +620,6 @@ async fn commit(pool: &PgPool, mut batch: Batch, input: Confirm) -> Reply {
         if batch.input.method != Method::Move {
             expected.insert(source.clone());
         }
-        let library = dest.join(&choice.name);
         let method = batch.input.method;
         let stamp = plan.stamp.clone();
         let base = batch.media.clone();
@@ -617,9 +633,15 @@ async fn commit(pool: &PgPool, mut batch: Batch, input: Confirm) -> Reply {
             ));
         }
         let staged = tokio::task::spawn_blocking(move || {
-            let pair =
-                files::open_named(&downloads, &base, &plan.source, &dest, Some(&choice.name))
-                    .map_err(file_error)?;
+            let pair = files::open(
+                &downloads,
+                &base,
+                &plan.source,
+                &dest,
+                Some(&choice.name),
+                plan.target.3.as_ref(),
+            )
+            .map_err(file_error)?;
             if pair.stamp != plan.stamp || !pair.settled() {
                 return Err(stale());
             }
@@ -633,13 +655,19 @@ async fn commit(pool: &PgPool, mut batch: Batch, input: Confirm) -> Reply {
         })
         .await
         .map_err(internal)?;
-        let result = match staged {
-            Ok((staged, plan)) => {
-                record(pool.clone(), Some(staged), plan, batch.media.clone()).await
+        let (staged, plan) = match staged {
+            Ok(pair) => pair,
+            Err((_, Json(problem))) => {
+                return Ok(Json(
+                    json!({"count":count,"stopped":index,"reason":problem["error"]}),
+                ));
             }
-            Err(error) => Err(error),
         };
-        if let Err((_, Json(problem))) = result {
+        let root = PathBuf::from(&plan.target.2);
+        let library = root.join(&staged.name);
+        if let Err((_, Json(problem))) =
+            record(pool.clone(), Some(staged), plan, batch.media.clone()).await
+        {
             return Ok(Json(
                 json!({"count":count,"stopped":index,"reason":problem["error"]}),
             ));
@@ -650,7 +678,7 @@ async fn commit(pool: &PgPool, mut batch: Batch, input: Confirm) -> Reply {
                 .await
                 .is_ok_and(|id| id == batch.download)
                 && tokio::task::spawn_blocking(move || {
-                    files::finish_move(&source, &library, &stamp)
+                    files::finish_move(&source, &root, &library, &stamp)
                 })
                 .await
                 .map_err(internal)?
@@ -709,6 +737,7 @@ mod tests {
             1,
             "Ordinary Days".into(),
             false,
+            None,
         );
         let rows = [episode];
         assert_eq!(
@@ -846,13 +875,14 @@ mod tests {
         let show = src.join("Ordinary Days");
         fs::create_dir(&show).unwrap();
         for sql in [
+            "INSERT INTO download_clients(id,name,type,created_at) VALUES ($1,'Test','sabnzbd',now())",
             "INSERT INTO tv_shows(id,title,root_folder_id,created_at) VALUES ($1,'Ordinary Days',$1,now())",
             "INSERT INTO seasons(id,tv_show_id,season_number,created_at) VALUES ($1,$1,1,now())",
             "INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,created_at) VALUES ($1,$1,1,1,now()), ($1,$1,1,2,now())",
         ] {
             sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
         }
-        sqlx::query("INSERT INTO downloads(id,title,tv_show_id,output_path,status,progress,remaining_bytes,completed_at,created_at) VALUES ($1,'Ordinary Days',$1,$2,'importing',100,0,now()-interval '5 minutes',now())")
+        sqlx::query("INSERT INTO downloads(id,title,tv_show_id,download_client_id,output_path,status,progress,remaining_bytes,completed_at,created_at) VALUES ($1,'Ordinary Days',$1,$1,$2,'importing',100,0,now()-interval '5 minutes',now())")
             .bind(id).bind(show.to_str()).execute(&pool).await.unwrap();
         for title in ["S01E01.mkv", "S01E02.mkv"] {
             let path = show.join(title);
@@ -862,7 +892,7 @@ mod tests {
                 .set_modified(SystemTime::now() - Duration::from_secs(120))
                 .unwrap();
         }
-        let preview_show = || {
+        let preview_show = |method| {
             prepare(
                 &pool,
                 id,
@@ -872,15 +902,19 @@ mod tests {
                     kind: Kind::Episode,
                     folder: "Ordinary Days".into(),
                     collection: id,
-                    method: Method::Copy,
+                    method,
                 },
             )
         };
-        let (batch, _) = preview_show().await.unwrap();
+        let (batch, response) = preview_show(Method::Copy).await.unwrap();
         assert_eq!(batch.download, Some(id));
         assert_eq!(batch.choices.len(), 2);
         // A new destination after the preview blocks publication without clobbering.
-        let first = dst.join("Ordinary Days - S01E01.mkv");
+        let season = dst.join("Ordinary Days/Season 01");
+        assert!(!season.exists());
+        fs::create_dir_all(&season).unwrap();
+        let first = season.join("Ordinary Days - S01E01.mkv");
+        assert_eq!(response["files"][0]["destination"], json!(&first));
         fs::write(&first, "unrelated").unwrap();
         let result = commit(&pool, batch, confirm(vec![0, 1], false))
             .await
@@ -888,12 +922,17 @@ mod tests {
         assert_eq!(result.0["count"], 0);
         assert_eq!(fs::read(&first).unwrap(), b"unrelated");
         fs::remove_file(first).unwrap();
-        let (batch, _) = preview_show().await.unwrap();
-        let result = commit(&pool, batch, confirm(vec![0, 1], false))
+        let (batch, _) = preview_show(Method::Move).await.unwrap();
+        let result = commit(&pool, batch, confirm(vec![0, 1], true))
             .await
             .unwrap();
         assert_eq!(result.0["count"], 2);
         assert_eq!(result.0["pending"], false);
+        assert_eq!(
+            fs::read(season.join("Ordinary Days - S01E02.mkv")).unwrap(),
+            b"video"
+        );
+        assert!(!show.join("S01E02.mkv").exists());
         assert_eq!(
             sqlx::query_scalar::<_, String>("SELECT status FROM downloads WHERE id=$1")
                 .bind(id)
@@ -902,7 +941,13 @@ mod tests {
                 .unwrap(),
             "completed"
         );
-        for table in ["downloads", "tv_shows", "artists", "root_folders"] {
+        for table in [
+            "downloads",
+            "download_clients",
+            "tv_shows",
+            "artists",
+            "root_folders",
+        ] {
             sqlx::query(&format!("DELETE FROM {table} WHERE id=$1"))
                 .bind(id)
                 .execute(&pool)

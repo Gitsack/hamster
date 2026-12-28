@@ -149,7 +149,15 @@ pub(super) async fn attempt(
     let from = downloads.to_owned();
     let base = media.to_owned();
     let staged = tokio::task::spawn_blocking(move || {
-        let pair = files::open(&from, &base, &source, Path::new(&target.2)).ok()?;
+        let pair = files::open(
+            &from,
+            &base,
+            &source,
+            Path::new(&target.2),
+            None,
+            target.3.as_ref(),
+        )
+        .ok()?;
         if !pair.settled() {
             return None;
         }
@@ -165,7 +173,15 @@ pub(super) async fn attempt(
         };
         let staged = pair.stage().ok()?;
         // A client may have replaced the directory entry during the copy.
-        let current = files::open(&from, &base, &plan.source, Path::new(&plan.target.2)).ok()?;
+        let current = files::open(
+            &from,
+            &base,
+            &plan.source,
+            Path::new(&plan.target.2),
+            None,
+            plan.target.3.as_ref(),
+        )
+        .ok()?;
         (current.stamp == plan.stamp).then_some((staged, plan))
     })
     .await
@@ -338,8 +354,40 @@ async fn single_file_worker() {
         .await
         .unwrap();
     assert_eq!(status, "completed");
-    super::cleanup::exercise(&pool, id, &src, &dst).await;
-    for table in ["downloads", "movies", "root_folders"] {
+    super::cleanup::exercise(&pool, id, &src, &dst, "River.2022.mkv").await;
+    // A normalized SAB filename must not become a loose video in the TV root.
+    let episode = src.join("North Sea S01E02.mkv");
+    fs::write(&episode, "original").unwrap();
+    fs::File::open(&episode)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    for sql in [
+        "INSERT INTO tv_shows(id,title,year,root_folder_id,created_at) VALUES ($1,'North Sea',2026,$1,now())",
+        "INSERT INTO seasons(id,tv_show_id,season_number,created_at) VALUES ($1,$1,1,now())",
+        "INSERT INTO episodes(id,tv_show_id,season_id,season_number,episode_number,created_at) VALUES ($1,$1,$1,1,2,now())",
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    }
+    let download: Uuid = sqlx::query_scalar("INSERT INTO downloads(episode_id,tv_show_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$1,'tv','North Sea','importing',100,0,$2,now(),now()-interval '2 minutes') RETURNING id")
+        .bind(id).bind(episode.to_str()).fetch_one(&pool).await.unwrap();
+    assert!(attempt(&pool, &src, &dst, download).await.unwrap());
+    let relative: String =
+        sqlx::query_scalar("SELECT relative_path FROM episode_files WHERE episode_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(relative, "North Sea (2026)/Season 01/North Sea S01E02.mkv");
+    assert_eq!(fs::read(dst.join(&relative)).unwrap(), b"original");
+    super::cleanup::exercise(&pool, download, &src, &dst, &relative).await;
+    assert!(!dst.join("North Sea S01E02.mkv").exists());
+    sqlx::query("DELETE FROM downloads WHERE id=$1")
+        .bind(download)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for table in ["downloads", "movies", "tv_shows", "root_folders"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE id=$1"))
             .bind(id)
             .execute(&pool)

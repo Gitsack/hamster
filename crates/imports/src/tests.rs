@@ -71,7 +71,7 @@ async fn run(link: bool) {
         let (staged, stamp) = if link {
             (None, files::existing(&dst, &dst, &relative).unwrap())
         } else {
-            let pair = files::open(&src, &dst, &source, &dst).unwrap();
+            let pair = files::open(&src, &dst, &source, &dst, None, target.3.as_ref()).unwrap();
             let stamp = pair.stamp.clone();
             (Some(pair.stage().unwrap()), stamp)
         };
@@ -129,6 +129,8 @@ async fn run(link: bool) {
             row.0,
             if link {
                 format!("nested/{name}")
+            } else if kind == Kind::Episode {
+                format!("Series/Season 01/{name}")
             } else {
                 name.to_string()
             }
@@ -140,7 +142,7 @@ async fn run(link: bool) {
                 assert!(!dst.join(name).exists());
                 b"fixture".to_vec()
             } else {
-                fs::read(dst.join(name)).unwrap()
+                fs::read(dst.join(&row.0)).unwrap()
             }
         );
         assert!(
