@@ -117,6 +117,31 @@ thread_local! {
     /// Runs between copying a file and giving the copy its name.
     pub(crate) static AFTER_COPY: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Folders synced so far, by path.
+    pub(crate) static SYNCED: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    /// An error the visibility check gets instead of looking.
+    pub(crate) static STAT_ERROR: std::cell::Cell<Option<Errno>> = const { std::cell::Cell::new(None) };
+    /// Test stand-in for mergerfs and NFS, which reject a rename that may not replace.
+    pub(crate) static NO_NOREPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// statat for the visibility checks. Tests can inject an error.
+fn stat_at(dir: &File, name: &str) -> Result<(), Errno> {
+    #[cfg(test)]
+    if let Some(e) = STAT_ERROR.get() {
+        return Err(e);
+    }
+    statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map(|_| ())
+}
+
+/// A rename that never replaces. Tests can make it unsupported.
+fn rename_noreplace(from_dir: &File, from: &str, to_dir: &File, to: &str) -> Result<(), Errno> {
+    #[cfg(test)]
+    if NO_NOREPLACE.get() {
+        return Err(Errno::INVAL);
+    }
+    renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE)
 }
 
 /// Test stand-in for a union file system such as mergerfs or overlayfs: the
@@ -174,7 +199,7 @@ pub(crate) fn mirror(path: &Path, to: Option<&Path>) {
 /// then delete the copy as well, so such folders count as one.
 fn shows_through(from: &Path, old_dir: &File, to: &Path, parents: &[&str], name: &str) -> bool {
     let _ = to;
-    let visible = statat(old_dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok();
+    let visible = stat_at(old_dir, name).is_ok();
     #[cfg(test)]
     let visible = visible
         || POOLS.lock().unwrap().iter().any(|(pool, member)| {
@@ -235,11 +260,16 @@ fn sweep(dir: &Path, fd: &File) -> Vec<String> {
     swept
 }
 
-fn sync_dir(dir: &File) -> io::Result<()> {
+fn sync_dir(dir: &File, path: &Path) -> io::Result<()> {
     #[cfg(test)]
-    if FAIL_DIR_SYNC.get() {
-        return Err(io::Error::other("injected folder sync failure"));
+    {
+        if FAIL_DIR_SYNC.get() {
+            return Err(io::Error::other("injected folder sync failure"));
+        }
+        SYNCED.with_borrow_mut(|synced| synced.push(path.to_owned()));
     }
+    #[cfg(not(test))]
+    let _ = path;
     dir.sync_all()
 }
 
@@ -614,7 +644,7 @@ fn stage(
 fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
     let placed = match link_at(dir, temp, dir, name) {
         Err(Errno::PERM | Errno::NOTSUP | Errno::MLINK | Errno::NOSYS) => {
-            renameat_with(dir, temp, dir, name, RenameFlags::NOREPLACE)
+            rename_noreplace(dir, temp, dir, name)
         }
         linked => linked,
     };
@@ -628,7 +658,7 @@ fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
 
 /// Rename without replacing, mirrored in the test pools.
 fn rename_aside(dir: &File, root: &Path, path: &str, from: &str, to: &str) -> io::Result<()> {
-    renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE)?;
+    rename_noreplace(dir, from, dir, to)?;
     #[cfg(test)]
     {
         let here = root.join(path);
@@ -733,7 +763,9 @@ fn place_one(
         if placed.target.same_file(&expected) == copied || target.len() != expected.size {
             return Err(changed());
         }
-        sync_dir(&target_dir)?;
+        let mut here = plan.to.clone();
+        here.extend(&parents);
+        sync_dir(&target_dir, &here)?;
         Ok(placed)
     };
     finish().inspect_err(|_| {
