@@ -313,3 +313,35 @@ async fn refuses_shared_paths_protected_versions_and_symlinks() -> Result<(), sq
     assert_eq!(fs::read(root.join("target.pdf")).unwrap(), b"data");
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn files_of_a_title_that_is_moving_cannot_be_removed() -> Result<(), sqlx::Error> {
+    let lib = Library::new().await?;
+    let root = lib.media.join("library");
+    for (section, owner, path) in [
+        ("movies", "movies", "film.mkv"),
+        ("versions", "movies", "copy.mp4"),
+        ("tvshows", "tv_shows", "episode.mkv"),
+        ("albums", "artists", "a.flac"),
+        ("books", "authors", "book.pdf"),
+    ] {
+        // Reviewed before the move started, confirmed while it runs.
+        let token = lib.token(section).await;
+        let moving = hamster_storage::moving::begin(owner, lib.owner).unwrap();
+        let (status, Json(error)) = lib.preview(lib.selection(section).await).await.unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT, "{section} {error}");
+        assert_eq!(error["error"], hamster_storage::moving::BUSY);
+        let (status, _) = lib.confirm(token).await.unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT, "{section}");
+        assert!(root.join(path).exists(), "{section}");
+        drop(moving);
+    }
+    let moving = hamster_storage::moving::begin("tv_shows", lib.owner).unwrap();
+    let (status, _) = prepare_series(&lib.pool, lib.user, None, lib.owner, None)
+        .await
+        .unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    drop(moving);
+    Ok(())
+}

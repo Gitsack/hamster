@@ -72,6 +72,9 @@ pub(super) async fn prepare_series(
     show: Uuid,
     season: Option<i32>,
 ) -> Reply {
+    if hamster_storage::moving::busy("tv_shows", show) {
+        return Err(fail(StatusCode::CONFLICT, hamster_storage::moving::BUSY));
+    }
     let mut tx = pool.begin().await.map_err(db)?;
     let scope = series::load(&mut tx, show, season, media.is_some()).await?;
     tx.commit().await.map_err(db)?;
@@ -126,6 +129,9 @@ pub(super) async fn execute_series(
     show: Uuid,
     token: Uuid,
 ) -> Reply {
+    if hamster_storage::moving::busy("tv_shows", show) {
+        return Err(fail(StatusCode::CONFLICT, hamster_storage::moving::BUSY));
+    }
     let plan = {
         let mut reviews = REVIEWS.lock().unwrap();
         if !reviews.get(&token).is_some_and(|p| {

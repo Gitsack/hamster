@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 axum.workspace = true
 hamster-playback = {path="../playback"}
+hamster-storage = { path = "../storage" }
 hamster-transcode = {path="../transcode"}
 rustix = {version="1",features=["fs"]}
 serde.workspace = true

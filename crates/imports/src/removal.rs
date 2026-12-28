@@ -108,6 +108,45 @@ async fn confirm(
         .map_err(internal)?
 }
 
+/// Refuse while the files' title is moving to another library folder:
+/// removing a file mid-move would strand its copy in the new folder.
+async fn moving(conn: &mut PgConnection, s: &Selection) -> Result<(), Error> {
+    use hamster_storage::moving::{BUSY, busy};
+    let owner: Option<(&str, Uuid)> = match s.section.as_str() {
+        "movies" => Some(("movies", s.id)),
+        "tvshows" => Some(("tv_shows", s.id)),
+        "albums" => sqlx::query_scalar("SELECT artist_id FROM albums WHERE id=$1")
+            .bind(s.id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?
+            .map(|id| ("artists", id)),
+        "books" => sqlx::query_scalar("SELECT author_id FROM books WHERE id=$1")
+            .bind(s.id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?
+            .map(|id| ("authors", id)),
+        "versions" => sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+            "SELECT movie_id,tv_show_id FROM media_versions WHERE id=$1",
+        )
+        .bind(s.id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(db)?
+        .and_then(|row| match row {
+            (Some(movie), _) => Some(("movies", movie)),
+            (None, Some(show)) => Some(("tv_shows", show)),
+            _ => None,
+        }),
+        _ => None,
+    };
+    if owner.is_some_and(|(table, id)| busy(table, id)) {
+        return Err(fail(StatusCode::CONFLICT, BUSY));
+    }
+    Ok(())
+}
+
 fn changed() -> Error {
     fail(
         StatusCode::CONFLICT,

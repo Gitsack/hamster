@@ -17,7 +17,7 @@ use sqlx::{PgConnection, PgPool};
 use std::{
     path::PathBuf,
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -51,23 +51,23 @@ impl Kind {
     fn files(self) -> &'static str {
         match self {
             Self::Movie => {
-                "SELECT relative_path,size_bytes FROM movie_files WHERE movie_id=$1
-                 UNION ALL SELECT p,size_bytes FROM media_versions v,
+                "SELECT relative_path,size_bytes,id FROM movie_files WHERE movie_id=$1
+                 UNION ALL SELECT p,size_bytes,v.id FROM media_versions v,
                     LATERAL (VALUES (v.relative_path),(v.staged_source_path)) x(p)
                  WHERE v.movie_id=$1 AND p IS NOT NULL"
             }
             Self::Show => {
-                "SELECT relative_path,size_bytes FROM episode_files WHERE tv_show_id=$1
-                 UNION ALL SELECT p,size_bytes FROM media_versions v,
+                "SELECT relative_path,size_bytes,id FROM episode_files WHERE tv_show_id=$1
+                 UNION ALL SELECT p,size_bytes,v.id FROM media_versions v,
                     LATERAL (VALUES (v.relative_path),(v.staged_source_path)) x(p)
                  WHERE v.tv_show_id=$1 AND p IS NOT NULL"
             }
             Self::Artist => {
-                "SELECT f.relative_path,f.size_bytes FROM track_files f
+                "SELECT f.relative_path,f.size_bytes,f.id FROM track_files f
                  JOIN albums a ON a.id=f.album_id WHERE a.artist_id=$1"
             }
             Self::Author => {
-                "SELECT f.relative_path,f.size_bytes FROM book_files f
+                "SELECT f.relative_path,f.size_bytes,f.id FROM book_files f
                  JOIN books b ON b.id=f.book_id WHERE b.author_id=$1"
             }
         }
@@ -293,12 +293,38 @@ async fn extras(
 }
 
 async fn files(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<Vec<(String, i64)>, Error> {
-    sqlx::query_as::<_, (String, Option<i64>)>(kind.files())
+    Ok(records(conn, kind, id)
+        .await?
+        .into_iter()
+        .map(|r| (r.path, r.bytes))
+        .collect())
+}
+
+/// One stored file: its path, size and the record that holds it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Record {
+    path: String,
+    bytes: i64,
+    id: Uuid,
+}
+
+/// The title's file records, sorted. Comparing them before and after a copy
+/// also catches a file deleted and imported again under the same name.
+async fn records(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<Vec<Record>, Error> {
+    let mut rows: Vec<Record> = sqlx::query_as::<_, (String, Option<i64>, Uuid)>(kind.files())
         .bind(id)
         .fetch_all(conn)
         .await
-        .map(|rows| rows.into_iter().map(|(p, b)| (p, b.unwrap_or(0))).collect())
-        .map_err(db)
+        .map_err(db)?
+        .into_iter()
+        .map(|(path, bytes, id)| Record {
+            path,
+            bytes: bytes.unwrap_or(0),
+            id,
+        })
+        .collect();
+    rows.sort();
+    Ok(rows)
 }
 
 /// A compatible library folder's path, or a 422.
@@ -353,6 +379,8 @@ fn summary(plan: &relocate::Plan, shared: &[String]) -> Value {
         "bytes": plan.bytes(),
         "present": plan.count(Status::Present),
         "missing": plan.count(Status::Missing),
+        // Complete copies an interrupted move left in the new folder.
+        "resumed": plan.count(Status::Leftover),
         "conflicts": conflicts,
     })
 }
@@ -456,33 +484,29 @@ struct Moved {
     from: String,
     to: String,
     paths: Vec<String>,
+    records: Vec<Record>,
     placement: relocate::Placement,
 }
 
-/// Titles whose library folder is changing. One change per title at a time:
-/// a second move would take the first one's hard links for its own, and the
-/// first one's rollback would then remove the only remaining names.
-static MOVING: LazyLock<Mutex<std::collections::HashSet<(&'static str, Uuid)>>> =
-    LazyLock::new(Default::default);
+use hamster_storage::moving::{self, Moving};
 
-/// Held from the start of a folder change until its files are cleaned up or
-/// rolled back, including by a move abandoned after a stall.
-struct Busy(&'static str, Uuid);
-impl Busy {
-    fn take(kind: Kind, id: Uuid) -> Result<Arc<Self>, Error> {
-        if !MOVING.lock().unwrap().insert((kind.table(), id)) {
-            return Err(fail(
-                StatusCode::CONFLICT,
-                "This title's files are still being moved. Try again when that has finished.",
-            ));
-        }
-        Ok(Arc::new(Self(kind.table(), id)))
-    }
+fn busy_error() -> Error {
+    fail(StatusCode::CONFLICT, moving::BUSY)
 }
-impl Drop for Busy {
-    fn drop(&mut self) {
-        MOVING.lock().unwrap().remove(&(self.0, self.1));
+
+/// Kept copies after a failed move: their originals were renamed or removed
+/// meanwhile, so the copies are the only ones left. Never silently.
+fn report_kept(mut error: Error, kept: Vec<String>) -> Error {
+    if !kept.is_empty() {
+        tracing::warn!(?kept, "a failed move kept copies whose originals are gone");
+        error.1.0["kept"] = json!(kept);
+        error.1.0["error"] = json!(format!(
+            "{} The new folder keeps {} file(s) whose originals were renamed or removed meanwhile.",
+            error.1.0["error"].as_str().unwrap_or("The move failed."),
+            kept.len()
+        ));
     }
+    error
 }
 
 /// Two phases, so a long copy never holds locks that imports need:
@@ -508,8 +532,11 @@ pub(crate) async fn apply_with(
         return Err(invalid("Nothing to change."));
     }
     // Released when this function returns, after cleanup or rollback.
+    // One folder change per title: a second move would take the first one's
+    // hard links for its own, and the first one's rollback would then remove
+    // the only remaining names.
     let busy = match change.root_folder_id {
-        Some(_) => Some(Busy::take(kind, id)?),
+        Some(_) => Some(moving::begin(kind.table(), id).ok_or_else(busy_error)?),
         None => None,
     };
     let moved = if change.move_files == Some(true) {
@@ -540,11 +567,15 @@ pub(crate) async fn apply_with(
             Err(e)
         }
         (Err(Committed::No(e)), moved) => {
-            if let Some(moved) = moved {
-                let _ =
-                    tokio::task::spawn_blocking(move || relocate::rollback(moved.placement)).await;
-            }
-            Err(e)
+            let kept = match moved {
+                Some(moved) => {
+                    tokio::task::spawn_blocking(move || relocate::rollback(moved.placement))
+                        .await
+                        .unwrap_or_default()
+                }
+                None => vec![],
+            };
+            Err(report_kept(e, kept))
         }
     }
 }
@@ -571,16 +602,6 @@ async fn busy_encoding(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<
     Ok(())
 }
 
-async fn sorted_paths(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<Vec<String>, Error> {
-    let mut paths: Vec<String> = files(conn, kind, id)
-        .await?
-        .into_iter()
-        .map(|(p, _)| p)
-        .collect();
-    paths.sort();
-    Ok(paths)
-}
-
 /// Phase one: everything up to placed files, without locks.
 async fn prepare(
     pool: &PgPool,
@@ -589,7 +610,7 @@ async fn prepare(
     change: &Change,
     media: Option<PathBuf>,
     (stall, place): (std::time::Duration, Place),
-    busy: Option<Arc<Busy>>,
+    busy: Option<Arc<Moving>>,
 ) -> Result<Option<Moved>, Error> {
     let mut conn = pool.acquire().await.map_err(db)?;
     let now = current(&mut conn, kind, id, false).await?;
@@ -607,7 +628,9 @@ async fn prepare(
         invalid("This title has no library folder yet. Keep the files where they are.")
     })?;
     busy_encoding(&mut conn, kind, id).await?;
-    let paths = sorted_paths(&mut conn, kind, id).await?;
+    let records = records(&mut conn, kind, id).await?;
+    let mut paths: Vec<String> = records.iter().map(|r| r.path.clone()).collect();
+    paths.dedup();
     let shared = shared(&mut conn, id, [&from, &to], &paths).await?;
     // Refuse up front while either folder is offline or too full.
     if let Some(problem) = storage(&mut conn, &from, &to).await? {
@@ -640,6 +663,7 @@ async fn prepare(
         from,
         to,
         paths,
+        records,
         placement,
     }))
 }
@@ -651,7 +675,7 @@ async fn watched(
     plan: relocate::Plan,
     stall: std::time::Duration,
     place: Place,
-    busy: Option<Arc<Busy>>,
+    busy: Option<Arc<Moving>>,
 ) -> Result<relocate::Placement, Error> {
     let progress = Arc::new(AtomicU64::new(0));
     let cancel = Arc::new(AtomicBool::new(false));
@@ -670,7 +694,13 @@ async fn watched(
     let mut seen = 0;
     loop {
         match tokio::time::timeout(stall, &mut receive).await {
-            Ok(Ok(result)) => return result.map_err(disk),
+            Ok(Ok(result)) => {
+                let placed = result.map_err(disk)?;
+                if !placed.swept().is_empty() {
+                    tracing::info!(swept = ?placed.swept(), "removed copies left by interrupted moves");
+                }
+                return Ok(placed);
+            }
             Ok(Err(_)) => {
                 return Err(fail(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -687,8 +717,15 @@ async fn watched(
                 cancel.store(true, Ordering::Relaxed);
                 tokio::spawn(async move {
                     if let Ok(Ok(placed)) = receive.await {
-                        let _ =
-                            tokio::task::spawn_blocking(move || relocate::rollback(placed)).await;
+                        let kept = tokio::task::spawn_blocking(move || relocate::rollback(placed))
+                            .await
+                            .unwrap_or_default();
+                        if !kept.is_empty() {
+                            tracing::warn!(
+                                ?kept,
+                                "an abandoned move kept copies whose originals are gone"
+                            );
+                        }
                     }
                     drop(busy);
                 });
@@ -772,7 +809,7 @@ async fn commit(
             busy_encoding(&mut tx, kind, id).await?;
             if now.root != moved.root
                 || target.is_none()
-                || sorted_paths(&mut tx, kind, id).await? != moved.paths
+                || records(&mut tx, kind, id).await? != moved.records
             {
                 return Err(fail(
                     StatusCode::CONFLICT,

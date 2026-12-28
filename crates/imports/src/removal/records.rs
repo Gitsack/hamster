@@ -33,6 +33,7 @@ pub(super) async fn load(
     selected: &Selection,
     disk: bool,
 ) -> Result<Vec<Record>, Error> {
+    super::moving(&mut *conn, selected).await?;
     let ids: Vec<_> = selected.files.iter().map(|f| f.id).collect();
     if ids.is_empty() || selected.episode_id.is_some() != (selected.section == "tvshows") {
         return Err(fail(StatusCode::BAD_REQUEST, "Check the selected files."));

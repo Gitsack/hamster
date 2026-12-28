@@ -123,6 +123,72 @@ thread_local! {
 pub(crate) static POOLS: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
     std::sync::Mutex::new(Vec::new());
 
+/// Whether `name`, an entry of the new folder's `parents`, also shows up in
+/// the old folder's `parents`. A union file system (a mergerfs pool over the
+/// disk the new folder lives on) does that. Unlinking the pool's name would
+/// then delete the copy as well, so such folders count as one.
+fn shows_through(from: &Path, old_dir: &File, to: &Path, parents: &[&str], name: &str) -> bool {
+    let _ = to;
+    let visible = statat(old_dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok();
+    #[cfg(test)]
+    let visible = visible
+        || POOLS.lock().unwrap().iter().any(|(pool, member)| {
+            from.strip_prefix(pool).is_ok_and(|rest| {
+                let mut path = member.join(rest);
+                path.extend(parents);
+                to.starts_with(member) && path.join(name).exists()
+            })
+        });
+    #[cfg(not(test))]
+    let _ = (from, parents);
+    visible
+}
+
+/// Probe with a hidden file in the new folder whether the old folder shows it.
+fn pooled(from: &Path, old: &File, to: &Path, new: &File) -> bool {
+    let probe = format!(".hamster-probe-{}.part", Uuid::new_v4());
+    let created = openat(
+        new,
+        &probe,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    );
+    // A folder we cannot write to cannot take the files either; moving reports that.
+    if created.is_err() {
+        return false;
+    }
+    let seen = shows_through(from, old, to, &[], &probe);
+    let _ = unlinkat(new, &probe, AtFlags::empty());
+    seen
+}
+
+/// Staged copies being written by this process. Any other `.hamster-move-*`
+/// file was left by a move that died and is removed when a move passes by.
+static ACTIVE: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
+
+fn sweep(dir: &Path, fd: &File) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return vec![];
+    };
+    let active = ACTIVE.lock().unwrap();
+    let mut swept = vec![];
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let stale = (name.starts_with(".hamster-move-") || name.starts_with(".hamster-probe-"))
+            && name.ends_with(".part")
+            && !active.as_ref().is_some_and(|a| a.contains(&name));
+        if stale
+            && matches!(regular(fd, &name), Ok(Some(_)))
+            && unlinkat(fd, &name, AtFlags::empty()).is_ok()
+        {
+            swept.push(dir.join(&name).display().to_string());
+        }
+    }
+    swept
+}
+
 fn sync_dir(dir: &File) -> io::Result<()> {
     #[cfg(test)]
     if FAIL_DIR_SYNC.get() {
@@ -238,6 +304,10 @@ pub enum Status {
     Present,
     /// Different files exist under both folders. Never replaced.
     Conflict,
+    /// A copy under the new folder with the original's size and modification
+    /// time, as an interrupted move leaves it. Compared byte for byte and
+    /// kept if equal, a conflict otherwise.
+    Leftover,
 }
 
 #[derive(Debug)]
@@ -327,7 +397,7 @@ pub fn plan_with(
     let new = open_dir(to)?;
     let cross_device = old.metadata()?.dev() != new.metadata()?.dev();
     let free = available(&new)?;
-    let mut same_folder = dir_id(&old)? == dir_id(&new)?;
+    let mut same_folder = dir_id(&old)? == dir_id(&new)? || pooled(from, &old, to, &new);
     let mut seen = HashSet::new();
     let mut items = vec![];
     let tracked = paths.iter().map(|p| (p, false));
@@ -356,6 +426,7 @@ pub fn plan_with(
             (None, None) => Status::Missing,
             (None, Some(_)) => Status::Present,
             (Some(a), Some(b)) if a.same_file(&b) => Status::Present,
+            (Some(a), Some(b)) if (a.size, a.modified) == (b.size, b.modified) => Status::Leftover,
             (Some(_), Some(_)) => Status::Conflict,
             (Some(_), None) => Status::Move,
         };
@@ -398,8 +469,14 @@ pub struct Placement {
     /// Hard links left in the new folder by an earlier, interrupted move.
     /// Cleanup removes their old names too. Rollback leaves them alone.
     adopted: Vec<Placed>,
+    /// Staged copies of moves that died, removed on the way.
+    swept: Vec<String>,
 }
 impl Placement {
+    /// Leftovers of interrupted moves that this move removed.
+    pub fn swept(&self) -> &[String] {
+        &self.swept
+    }
     pub fn len(&self) -> usize {
         self.placed.len()
     }
@@ -439,6 +516,11 @@ fn stage(
         return Err(full());
     }
     let temp = format!(".hamster-move-{}.part", Uuid::new_v4());
+    ACTIVE
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashSet::new)
+        .insert(temp.clone());
     let mut target: File = openat(
         dir,
         &temp,
@@ -473,23 +555,33 @@ fn stage(
         target.sync_all()
     })();
     if let Err(e) = result {
-        let _ = unlinkat(dir, &temp, AtFlags::empty());
+        discard(dir, &temp);
         return Err(e);
     }
     Ok(temp)
 }
 
 /// Give a staged copy its real name. linkat never replaces an existing entry.
+/// The caller syncs the folder, and removes the name again if that fails.
 fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
     let linked = linkat(dir, temp, dir, name, AtFlags::empty());
-    let _ = unlinkat(dir, temp, AtFlags::empty());
+    discard(dir, temp);
     match linked {
-        Ok(()) => sync_dir(dir),
+        Ok(()) => Ok(()),
         Err(Errno::EXIST) => Err(io::ErrorKind::AlreadyExists.into()),
         Err(e) => Err(e.into()),
     }
 }
 
+/// Remove a staged copy and forget it.
+fn discard(dir: &File, temp: &str) {
+    let _ = unlinkat(dir, temp, AtFlags::empty());
+    if let Some(active) = ACTIVE.lock().unwrap().as_mut() {
+        active.remove(temp);
+    }
+}
+
+#[cfg(test)]
 fn copy(
     source: &mut File,
     meta: &std::fs::Metadata,
@@ -516,6 +608,7 @@ fn place_one(
     plan: &Plan,
     item: &Item,
     created: &mut Vec<PathBuf>,
+    swept: &mut Vec<String>,
     control: Control,
 ) -> io::Result<Placed> {
     let expected = item.source.ok_or_else(changed)?;
@@ -527,30 +620,97 @@ fn place_one(
         return Err(changed());
     }
     let target_dir = make_dirs(&plan.to, &parents, created)?;
+    let mut here = plan.to.clone();
+    here.extend(&parents);
+    swept.extend(sweep(&here, &target_dir));
     // linkat never replaces an existing entry.
     let copied = match link(&source_dir, name, &target_dir) {
         Ok(()) => false,
         Err(Errno::EXIST) => return Err(io::ErrorKind::AlreadyExists.into()),
         // Other devices, and file systems without hard links (FAT, many shares).
         Err(Errno::XDEV | Errno::PERM | Errno::NOTSUP | Errno::MLINK | Errno::NOSYS) => {
-            copy(&mut source, &meta, &target_dir, name, control, plan.reserve)?;
+            let temp = stage(&mut source, &meta, &target_dir, control, plan.reserve)?;
+            #[cfg(test)]
+            AFTER_COPY.with_borrow(|hook| hook.as_ref().map(|f| f()));
+            // The copy's random name showing up in the old folder means both
+            // paths are one storage, such as a pool and one of its disks.
+            if shows_through(&plan.from, &source_dir, &plan.to, &parents, &temp) {
+                discard(&target_dir, &temp);
+                return Err(same_folder());
+            }
+            // An edit while copying would leave a mix of old and new content.
+            if Identity::of(&source.metadata()?) != expected {
+                discard(&target_dir, &temp);
+                return Err(changed());
+            }
+            publish(&target_dir, &temp, name)?;
             true
         }
         Err(e) => return Err(e.into()),
     };
-    let target = regular(&target_dir, name)?.ok_or_else(changed)?.1;
-    let placed = Placed {
-        path: item.path.clone(),
-        source: expected,
-        target: Identity::of(&target),
-        copied,
+    // The new name exists now. Any failure from here on removes it again,
+    // so an error never leaves a file that blocks the next attempt.
+    let finish = || {
+        let target = regular(&target_dir, name)?.ok_or_else(changed)?.1;
+        let placed = Placed {
+            path: item.path.clone(),
+            source: expected,
+            target: Identity::of(&target),
+            copied,
+        };
+        if placed.target.same_file(&expected) == copied || target.len() != expected.size {
+            return Err(changed());
+        }
+        sync_dir(&target_dir)?;
+        Ok(placed)
     };
-    if placed.target.same_file(&expected) == copied || target.len() != expected.size {
+    finish().inspect_err(|_| {
         let _ = unlinkat(&target_dir, name, AtFlags::empty());
+    })
+}
+
+/// An earlier, interrupted move's complete copy: kept when it matches the
+/// original byte for byte, so a restart never blocks the retry.
+fn resume(
+    plan: &Plan,
+    item: &Item,
+    swept: &mut Vec<String>,
+    control: Control,
+) -> io::Result<Placed> {
+    let expected = item.source.ok_or_else(changed)?;
+    let (parents, name) = split(&item.path)?;
+    let open = |root: &Path| -> io::Result<(File, std::fs::Metadata)> {
+        let dir = find_dir(&open_dir(root)?, &parents)?.ok_or_else(changed)?;
+        regular(&dir, name)?.ok_or_else(changed)
+    };
+    if let Some(dir) = find_dir(&open_dir(&plan.to)?, &parents)? {
+        let mut here = plan.to.clone();
+        here.extend(&parents);
+        swept.extend(sweep(&here, &dir));
+    }
+    let ((mut a, meta), (mut b, copy)) = (open(&plan.from)?, open(&plan.to)?);
+    if Identity::of(&meta) != expected || copy.len() != meta.len() {
         return Err(changed());
     }
-    sync_dir(&target_dir)?;
-    Ok(placed)
+    let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
+    loop {
+        control.check()?;
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            break;
+        }
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        control.tick(n as u64);
+    }
+    Ok(Placed {
+        path: item.path.clone(),
+        source: expected,
+        target: Identity::of(&copy),
+        copied: true,
+    })
 }
 
 /// Put every movable file at its destination, or change nothing.
@@ -593,6 +753,7 @@ fn place_with(
         placed: vec![],
         created: vec![],
         adopted: vec![],
+        swept: vec![],
     };
     for (i, item) in plan
         .items
@@ -600,14 +761,32 @@ fn place_with(
         .filter(|i| i.status == Status::Move)
         .enumerate()
     {
-        let next = before(i)
-            .and_then(|_| control.check())
-            .and_then(|_| place_one(plan, item, &mut placement.created, control));
+        let next = before(i).and_then(|_| control.check()).and_then(|_| {
+            place_one(
+                plan,
+                item,
+                &mut placement.created,
+                &mut placement.swept,
+                control,
+            )
+        });
         match next {
             Ok(placed) => {
                 control.tick(1);
                 placement.placed.push(placed)
             }
+            Err(e) => {
+                rollback(placement);
+                return Err(e);
+            }
+        }
+    }
+    for item in plan.items.iter().filter(|i| i.status == Status::Leftover) {
+        let next = control
+            .check()
+            .and_then(|_| resume(plan, item, &mut placement.swept, control));
+        match next {
+            Ok(placed) => placement.placed.push(placed),
             Err(e) => {
                 rollback(placement);
                 return Err(e);
@@ -639,12 +818,17 @@ fn adopt(plan: &Plan, item: &Item) -> Option<Placed> {
     })
 }
 
-fn remove_entry(root: &Path, path: &str, expected: &Identity) -> io::Result<()> {
+/// `exact` also compares the modification time: an original that was edited
+/// after it was copied must stay, since the copy holds the old content.
+fn remove_entry(root: &Path, path: &str, expected: &Identity, exact: bool) -> io::Result<()> {
     let (parents, name) = split(path)?;
     let dir = find_dir(&open_dir(root)?, &parents)?.ok_or_else(changed)?;
     let (_, meta) = regular(&dir, name)?.ok_or_else(changed)?;
     let current = Identity::of(&meta);
-    if !current.same_file(expected) || current.size != expected.size {
+    if !current.same_file(expected)
+        || current.size != expected.size
+        || (exact && current.modified != expected.modified)
+    {
         return Err(changed());
     }
     unlinkat(&dir, name, AtFlags::empty())?;
@@ -677,7 +861,7 @@ pub fn rollback(placement: Placement) -> Vec<String> {
     let mut kept = vec![];
     for placed in placement.placed.iter().rev() {
         if !holds(&placement.from, &placed.path, &placed.source)
-            || remove_entry(&placement.to, &placed.path, &placed.target).is_err()
+            || remove_entry(&placement.to, &placed.path, &placed.target, false).is_err()
         {
             kept.push(placed.path.clone());
         }
@@ -723,9 +907,9 @@ pub fn cleanup(placement: Placement) -> Vec<String> {
         }
         // A hard link must still be the placed file. A copy's original must be unchanged.
         let ok = if placed.copied {
-            remove_entry(&placement.from, &placed.path, &placed.source)
+            remove_entry(&placement.from, &placed.path, &placed.source, true)
         } else {
-            remove_entry(&placement.from, &placed.path, &placed.target)
+            remove_entry(&placement.from, &placed.path, &placed.target, false)
         };
         if ok.is_err() {
             kept.push(placed.path.clone());

@@ -231,6 +231,34 @@ async fn preview_confirm_and_replay() -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+#[tokio::test]
+async fn files_of_a_title_that_is_moving_cannot_be_renamed() {
+    // Refused before any database work, so a lazy pool that never connects will do.
+    let pool = sqlx::PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap();
+    let id = Uuid::new_v4();
+    for (kind, owner) in [
+        (Kind::Movies, "movies"),
+        (Kind::Tv, "tv_shows"),
+        (Kind::Music, "artists"),
+        (Kind::Books, "authors"),
+    ] {
+        let moving = hamster_storage::moving::begin(owner, id).unwrap();
+        let (status, Json(error)) = execute(
+            pool.clone(),
+            Uuid::new_v4(),
+            kind,
+            id,
+            std::env::temp_dir(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(status, StatusCode::CONFLICT, "{owner} {error}");
+        assert_eq!(error["error"], hamster_storage::moving::BUSY);
+        drop(moving);
+    }
+}
+
 mod relocate_tests {
     use super::Temp;
     use crate::relocate::{self, Status};
@@ -664,6 +692,162 @@ mod relocate_tests {
         );
         fs::remove_dir_all(&real).unwrap();
         assert_eq!(result, (b"film".to_vec(), b"trailer".to_vec(), false));
+    }
+
+    /// The old folder is a pool that also shows the new folder, a member disk.
+    struct Pool(std::path::PathBuf);
+    impl Pool {
+        fn new(pool: &Path, member: &Path) -> Self {
+            relocate::POOLS
+                .lock()
+                .unwrap()
+                .push((pool.to_owned(), member.to_owned()));
+            Self(pool.to_owned())
+        }
+    }
+    impl Drop for Pool {
+        fn drop(&mut self) {
+            relocate::POOLS
+                .lock()
+                .unwrap()
+                .retain(|(p, _)| p != &self.0);
+        }
+    }
+
+    /// Runs with hard links unavailable, as between a pool and its disks.
+    fn without_hard_links<T>(f: impl FnOnce() -> T) -> T {
+        relocate::NO_HARD_LINKS.set(true);
+        let result = f();
+        relocate::NO_HARD_LINKS.set(false);
+        result
+    }
+
+    #[test]
+    fn a_pool_and_one_of_its_disks_count_as_one_folder() {
+        let (dir, old, new) = setup();
+        // /media/pool/movies (mergerfs over d1 and d2) to /media/d2/movies.
+        let _pool = Pool::new(&old, &new);
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert!(plan.same_folder, "the preview must already refuse");
+        let err = without_hard_links(|| relocate::place(&plan)).unwrap_err();
+        assert!(relocate::is_same_folder(&err), "{err}");
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(old.join(FILES[1])).unwrap(), b"trailer");
+    }
+
+    #[test]
+    fn a_pool_that_appears_after_the_preview_is_caught_while_copying() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert!(!plan.same_folder);
+        let _pool = Pool::new(&old, &new);
+        let err = without_hard_links(|| relocate::place(&plan)).unwrap_err();
+        assert!(relocate::is_same_folder(&err), "{err}");
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        // Rolled back: the folders it created are gone, staged copies too.
+        assert!(!new.join("Film (2020)").exists());
+    }
+
+    /// Rewrite a file in place with the same size and a later modification time.
+    fn edit(path: &Path, content: &[u8]) {
+        fs::write(path, content).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+    }
+
+    #[test]
+    fn an_original_edited_after_it_was_copied_is_kept() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = without_hard_links(|| relocate::place(&plan)).unwrap();
+        // A tag editor rewrites the original before the move commits.
+        edit(&old.join(FILES[0]), b"FILM");
+        assert_eq!(relocate::cleanup(placed), vec![FILES[0].to_string()]);
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"FILM");
+        assert!(!old.join(FILES[1]).exists());
+    }
+
+    #[test]
+    fn an_edit_while_copying_cancels_the_move() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let source = old.join(FILES[0]);
+        relocate::AFTER_COPY.set(Some(Box::new(move || edit(&source, b"FILM"))));
+        let result = without_hard_links(|| relocate::place(&plan));
+        relocate::AFTER_COPY.set(None);
+        assert!(result.is_err());
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"FILM");
+        assert!(!new.join(FILES[0]).exists());
+        assert_eq!(hidden(&new), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_failed_folder_sync_removes_the_new_name() {
+        for copy in [false, true] {
+            let (dir, old, new) = setup();
+            let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+            relocate::FAIL_DIR_SYNC.set(true);
+            relocate::NO_HARD_LINKS.set(copy);
+            let result = relocate::place(&plan);
+            relocate::FAIL_DIR_SYNC.set(false);
+            relocate::NO_HARD_LINKS.set(false);
+            assert!(result.is_err());
+            // Nothing is left that would block the next attempt.
+            assert!(!new.join(FILES[0]).exists(), "copy: {copy}");
+            assert!(!new.join(FILES[1]).exists(), "copy: {copy}");
+            assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+            let retry = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+            assert!(retry.conflicts().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_restart_mid_move_never_blocks_the_retry() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        // Copied, then the server restarts before committing, leaving complete
+        // copies and a half-written staged file.
+        drop(without_hard_links(|| relocate::place(&plan)).unwrap());
+        let stale = new.join("Film (2020)/.hamster-move-0b6c4f8e-3c5a-4d3e-9a43-6c5b8d6a1f20.part");
+        fs::write(&stale, b"fi").unwrap();
+        let retry = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert!(retry.conflicts().is_empty());
+        assert_eq!(retry.count(Status::Leftover), 2);
+        let placed = without_hard_links(|| relocate::place(&retry)).unwrap();
+        assert_eq!(placed.swept(), [stale.display().to_string()]);
+        assert!(relocate::cleanup(placed).is_empty());
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        assert!(!old.join("Film (2020)").exists());
+        assert!(!stale.exists());
+    }
+
+    #[test]
+    fn a_leftover_with_other_content_is_a_conflict() {
+        let (dir, old, new) = setup();
+        fs::create_dir(new.join("Film (2020)")).unwrap();
+        fs::write(new.join(FILES[0]), b"FILM").unwrap();
+        let modified = fs::metadata(old.join(FILES[0]))
+            .unwrap()
+            .modified()
+            .unwrap();
+        fs::File::options()
+            .write(true)
+            .open(new.join(FILES[0]))
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert_eq!(plan.count(Status::Leftover), 1);
+        let err = relocate::place(&plan).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"FILM");
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        assert!(!new.join(FILES[1]).exists());
     }
 
     #[test]

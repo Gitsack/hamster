@@ -129,6 +129,8 @@ export type TitleSettings = {
     present?: number
     missing?: number
     conflicts?: string[]
+    /** Complete copies an interrupted move left in the new folder, reused after a check. */
+    resumed?: number
     /** The folders are on different disks, so the files are copied first. */
     copy?: boolean
     /** Free bytes in the new folder. */

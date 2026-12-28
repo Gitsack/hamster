@@ -965,3 +965,71 @@ async fn a_cover_another_artist_still_shows_stays_put() {
         .unwrap();
     f.cleanup(&[]).await;
 }
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn copies_kept_by_a_failed_move_are_reported() {
+    let f = fixture().await;
+    let id = movie(&f, "Renamed").await;
+    // A file is renamed while the move copies, as an import or tool might.
+    let mut import = import_lock(&f, id).await;
+    let moving = spawn_move(&f, id);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let dir = f.media.join("movies/Renamed");
+    fs::rename(dir.join("Film.mkv"), dir.join("Feature.mkv")).unwrap();
+    sqlx::query("UPDATE movie_files SET relative_path='Renamed/Feature.mkv' WHERE movie_id=$1")
+        .bind(id)
+        .execute(&mut *import)
+        .await
+        .unwrap();
+    import.commit().await.unwrap();
+    let (code, body) = moving.await.unwrap();
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    // The copy of the renamed file is the only one under its old name: kept, and said so.
+    assert_eq!(body["kept"], json!(["Renamed/Film.mkv"]), "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("keeps 1 file"),
+        "{body}"
+    );
+    assert_eq!(
+        fs::read(f.media.join("archive/Renamed/Film.mkv")).unwrap(),
+        b"film"
+    );
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn a_file_imported_again_under_the_same_name_during_the_copy_cancels_the_move() {
+    let f = fixture().await;
+    let id = movie(&f, "Again").await;
+    let mut import = import_lock(&f, id).await;
+    let moving = spawn_move(&f, id);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    // Deleted and imported again: same path, new record, new content.
+    fs::remove_file(f.media.join("movies/Again/Film.mkv")).unwrap();
+    fs::write(f.media.join("movies/Again/Film.mkv"), b"new film").unwrap();
+    sqlx::raw_sql(&format!(
+        "DELETE FROM movie_files WHERE movie_id='{id}' AND relative_path='Again/Film.mkv';
+         INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) VALUES('{id}','Again/Film.mkv',8,now());"
+    ))
+    .execute(&mut *import)
+    .await
+    .unwrap();
+    import.commit().await.unwrap();
+    let (code, body) = moving.await.unwrap();
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+    assert_eq!(
+        fs::read(f.media.join("movies/Again/Film.mkv")).unwrap(),
+        b"new film"
+    );
+    // The copy holds the deleted file's content, the last there is: kept and reported.
+    assert_eq!(body["kept"], json!(["Again/Film.mkv"]), "{body}");
+    assert_eq!(
+        fs::read(f.media.join("archive/Again/Film.mkv")).unwrap(),
+        b"film"
+    );
+    f.cleanup(&[]).await;
+}

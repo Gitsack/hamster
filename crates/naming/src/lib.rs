@@ -332,6 +332,16 @@ async fn execute(
     media: PathBuf,
     token: Option<Uuid>,
 ) -> Reply {
+    // A rename while the files move to another folder would strand the copy.
+    let owner = match kind {
+        Kind::Movies => "movies",
+        Kind::Tv => "tv_shows",
+        Kind::Music => "artists",
+        Kind::Books => "authors",
+    };
+    if hamster_storage::moving::busy(owner, target) {
+        return Err(fail(StatusCode::CONFLICT, hamster_storage::moving::BUSY));
+    }
     let expected = token.map(|t| take(t, user, kind, target)).transpose()?;
     let spec = kind.spec();
     let mut tx = pool.begin().await.map_err(db)?;
