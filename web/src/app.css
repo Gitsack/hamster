@@ -609,9 +609,6 @@ dd {
   .search kbd {
     display: none;
   }
-  .tabs button:not([aria-pressed='true']) span {
-    display: none;
-  }
   .sheet-body {
     padding: 18px;
   }

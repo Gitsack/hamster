@@ -248,6 +248,29 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* A phone opens on what is happening now; the shelves follow. */
+@media (max-width: 639px) {
+  .home-status {
+    order: -1;
+  }
+  .home-dashboard > .setup-checklist {
+    order: -2;
+  }
+  /* Two shelves a line keep the summary short enough to leave the first row in sight. */
+  .home-status section:has(.home-shelf) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home-status section:has(.home-shelf) > :not(.home-shelf) {
+    grid-column: 1 / -1;
+  }
+  .home-shelf {
+    gap: 8px;
+    align-items: start;
+  }
+  .home-shelf :is(progress, a > span) {
+    display: none;
+  }
+}
 .home-result > .catalog-cover {
   width: 40px;
   flex: none;

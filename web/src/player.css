@@ -65,9 +65,6 @@
   box-shadow: 0 -4px 28px #0001;
   padding-bottom: env(safe-area-inset-bottom);
 }
-body:has(.player) main.wrap {
-  padding-bottom: calc(180px + env(safe-area-inset-bottom));
-}
 .player [role='alert'] {
   font-size: 13px;
   text-align: center;

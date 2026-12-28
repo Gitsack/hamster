@@ -36,7 +36,7 @@ def check_setup(page):
     # Steps tick off as soon as the dashboard is shown again.
     state['counts'] = dict(counts, folders=1)
     card.get_by_role('link', name='Add a library folder').click()
-    page.wait_for_url('**/#/tools/media')
+    page.wait_for_function("location.hash === '#/tools/media'")
     card.wait_for(state='detached')
     page.go_back()
     card.get_by_text('1 of 5 done').wait_for()

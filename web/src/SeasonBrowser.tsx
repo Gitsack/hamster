@@ -4,6 +4,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import {
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleMinus,
   CirclePlus,
   Clock3,
@@ -14,6 +16,7 @@ import {
 import type { Api } from './api'
 import { RefreshShow, TvRemoval } from './TvRemoval'
 import type { Season } from './seasons'
+import { useOverflow } from './useOverflow'
 import './seasons.css'
 import { artworkBox, artworkUrl } from './artwork'
 
@@ -77,6 +80,8 @@ function SeasonNav({
   searching: boolean
 }) {
   const ref = useRef<HTMLButtonElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const { back, next, move } = useOverflow(list, seasons)
   useEffect(() => {
     const tab = ref.current
     if (!tab) return
@@ -94,8 +99,8 @@ function SeasonNav({
       list.scrollTop = tab.offsetTop - 4
   }, [current.number])
   return (
-    <div className="season-nav">
-      <div className="season-tabs" role="group" aria-label="Season">
+    <div className="season-nav" data-back={back} data-next={next}>
+      <div ref={list} className="season-tabs" role="group" aria-label="Season">
         {seasons.map((s, index) => (
           <button
             key={s.number}
@@ -128,6 +133,16 @@ function SeasonNav({
           </button>
         ))}
       </div>
+      {back && (
+        <button className="season-scroll" aria-label="Previous seasons" onClick={() => move(-1)}>
+          <ChevronLeft />
+        </button>
+      )}
+      {next && (
+        <button className="season-scroll" aria-label="More seasons" onClick={() => move(1)}>
+          <ChevronRight />
+        </button>
+      )}
     </div>
   )
 }

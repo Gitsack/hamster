@@ -147,7 +147,7 @@
   }
   @keyframes enter-nav {
     from {
-      transform: translateX(-100%);
+      transform: translateX(var(--enter, -100%));
     }
   }
 }

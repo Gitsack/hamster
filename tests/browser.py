@@ -69,7 +69,7 @@ with sync_playwright() as pw:
     p.keyboard.press('Escape')
     assert not p.evaluate(r'''performance.getEntriesByType("resource").some(r=>
         /\/api\/v1\/(movies|tvshows|albums|artists|books|authors)(\?|$)/.test(r.name))''')
-    p.get_by_role('button',name='Open navigation').click()
+    p.get_by_role('button',name='More',exact=True).click()
     p.locator('.nav-drawer').get_by_role('link', name='Library', exact=True).click()
     p.locator('.movie').first.click()
     summary=p.locator('.file-section summary').filter(has_text='Files')
@@ -180,10 +180,10 @@ with sync_playwright() as pw:
     for name, check, expected in checks:
         run_check(browser, state, name, check, expected)
     p.set_viewport_size({'width':390,'height':844})
-    p.get_by_role('button', name='Open navigation').click()
+    p.get_by_role('button', name='More', exact=True).click()
     p.keyboard.press('Escape')
     p.locator('.nav-drawer').wait_for(state='hidden')
-    p.get_by_role('button', name='Open navigation').click()
+    p.get_by_role('button', name='More', exact=True).click()
     assert not errors,errors
     p.locator('.nav-drawer .account-trigger').click()
     p.locator('.nav-drawer').wait_for(state='hidden')
@@ -196,7 +196,7 @@ with sync_playwright() as pw:
         modes.get_by_role('button',name=mode).click()
         assert p.locator('html').get_attribute('data-theme')==mode.lower()
     assert not p.locator('header [aria-label^="Theme"]').count()
-    p.get_by_role('button', name='Open navigation').click()
+    p.get_by_role('button', name='More', exact=True).click()
     p.locator('.nav-drawer').get_by_role('button', name='Sign out', exact=True).click()
     p.locator('[name=email]').wait_for()
     print(f'Browser smoke passed with {len(checks)} checks')

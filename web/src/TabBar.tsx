@@ -1,0 +1,56 @@
+import type { Context } from './Tools'
+import { pages, type Page } from './navigation'
+import { LibraryBig, Menu } from 'lucide-react'
+import { SettingsFinder } from './SettingsFinder'
+
+const tabs = {
+  home: ['Overview', 'For you'],
+  library: ['Missing', 'Tracks'],
+  search: ['Discover', 'Releases'],
+  activity: ['Activity', 'Review', 'Imports'],
+} satisfies Record<string, Page[]>
+
+/** Which tab a page belongs to. Library routes have no page; anything else is under More. */
+function tabFor(page?: Page) {
+  if (!page) return 'library'
+  return Object.entries(tabs).find(([, list]) => (list as Page[]).includes(page))?.[0] ?? 'more'
+}
+
+/** Phone navigation. More opens the full navigation drawer. */
+export function TabBar({
+  page,
+  library,
+  context,
+  more,
+}: {
+  page?: Page
+  library: string
+  context?: Context
+  more: () => void
+}) {
+  const active = tabFor(page)
+  const Home = pages.Overview
+  const Activity = pages.Activity
+  const current = (tab: string) => (active === tab ? 'page' : undefined)
+  return (
+    <nav className="tab-bar" aria-label="Tabs">
+      <a href="#/tools/overview" aria-current={current('home')}>
+        <Home />
+        Home
+      </a>
+      <a href={library} aria-current={current('library')}>
+        <LibraryBig />
+        Library
+      </a>
+      {context && <SettingsFinder context={context} variant="tab" active={active === 'search'} />}
+      <a href="#/tools/activity" aria-current={current('activity')}>
+        <Activity />
+        Activity
+      </a>
+      <button aria-haspopup="dialog" data-active={active === 'more'} onClick={more}>
+        <Menu />
+        More
+      </button>
+    </nav>
+  )
+}
