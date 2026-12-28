@@ -562,3 +562,83 @@ fn proxy_addresses_only_allowed_images() {
         None
     );
 }
+
+#[test]
+fn only_public_addresses_are_dialled() {
+    for good in [
+        "93.184.216.34",
+        "151.101.1.1",
+        "2606:4700::6810:84e5",
+        "64:ff9b::5db8:d822",
+    ] {
+        assert!(public(good.parse().unwrap()), "{good}");
+    }
+    for bad in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.10",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "255.255.255.255",
+        "224.0.0.1",
+        "::1",
+        "::",
+        "fd00::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+        "::ffff:192.168.1.1",
+        "64:ff9b::a00:1",
+        "2002:c0a8:0101::1",
+    ] {
+        assert!(!public(bad.parse().unwrap()), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn names_resolving_to_private_addresses_are_refused() {
+    // localhost stands in for an allowed name that DNS points at the LAN.
+    let err = public_addrs("localhost").await.unwrap_err();
+    assert!(err.to_string().contains("no public address"), "{err}");
+    // The real client dials through the same resolver, so it never connects.
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path().to_owned(), 1 << 20);
+    let err = cache
+        .client
+        .get("https://localhost:9/x.jpg")
+        .send()
+        .await
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("no public address"), "{err:?}");
+}
+
+#[test]
+fn cache_files_are_named_by_hash_only() {
+    // The URL is parsed and normalized before hashing; nothing of it reaches the file name.
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path().to_owned(), 1 << 20);
+    for raw in [
+        "https://image.tmdb.org/t/p/w342/../../../../etc/passwd",
+        "https://image.tmdb.org/t/p/w342/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+        "https://comicvine.gamespot.com/a/uploads/..%5c..%5cx.jpg",
+    ] {
+        let url = sized(allowed(raw).unwrap(), Size::Thumb);
+        let name = key(&url);
+        assert!(
+            name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{raw}"
+        );
+        assert_eq!(cache.path(&name).parent(), Some(dir.path()), "{raw}");
+    }
+    // The same image asked for with different spellings shares one file.
+    let a = sized(
+        allowed("https://IMAGE.TMDB.ORG/t/p/original/./a.jpg").unwrap(),
+        Size::Thumb,
+    );
+    let b = sized(
+        allowed("https://image.tmdb.org/t/p/w500/a.jpg").unwrap(),
+        Size::Thumb,
+    );
+    assert_eq!(key(&a), key(&b));
+}

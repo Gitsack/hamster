@@ -14,13 +14,17 @@ use axum::{
 };
 use hamster_auth::User;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use reqwest::Url;
+use reqwest::{
+    Url,
+    dns::{Addrs, Name, Resolve, Resolving},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     env,
     fmt::Write as _,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -114,6 +118,74 @@ fn plain_https(url: &Url) -> bool {
         && url.password().is_none()
         && url.port().is_none()
         && url.domain().is_some()
+}
+
+/// Addresses an artwork host may resolve to. A poisoned or local DNS answer
+/// for an allowed name must not reach the LAN, the host or cloud metadata.
+fn public(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, c, _] = v4.octets();
+            !(v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_multicast()
+                || a == 0
+                || a >= 240
+                // Shared address space (carrier NAT, Tailscale) and benchmarking.
+                || (a == 100 && b & 0xc0 == 64)
+                || (a == 198 && b & 0xfe == 18)
+                || (a == 192 && b == 0 && c == 0))
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            let embedded = |v4: [u16; 2]| {
+                public(IpAddr::V4(Ipv4Addr::from(
+                    (u32::from(v4[0]) << 16) | u32::from(v4[1]),
+                )))
+            };
+            !(v6.is_unspecified()
+                || v6.is_loopback()
+                || v6.is_multicast()
+                || v6.is_unique_local()
+                || v6.is_unicast_link_local()
+                || s[0] & 0xffc0 == 0xfec0
+                || (s[0] == 0x2001 && s[1] == 0x0db8))
+                // NAT64 and 6to4 carry an IPv4 address that must be public too.
+                && !(s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && !embedded([s[6], s[7]]))
+                && !(s[0] == 0x2002 && !embedded([s[1], s[2]]))
+        }
+    }
+}
+
+/// The public addresses of a host name, or an error when it has none.
+async fn public_addrs(host: &str) -> Result<Vec<SocketAddr>, BoxError> {
+    let addrs: Vec<_> = tokio::net::lookup_host((host, 0))
+        .await?
+        .filter(|addr| public(addr.ip()))
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("{host} has no public address").into());
+    }
+    Ok(addrs)
+}
+
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// DNS for the artwork client. Checking the addresses actually connected to
+/// leaves no window for DNS rebinding between a check and the request.
+struct PublicOnly;
+
+impl Resolve for PublicOnly {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addrs = public_addrs(name.as_str()).await?;
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
 }
 
 /// The two archives store their images at the Internet Archive and redirect
@@ -281,6 +353,10 @@ impl Cache {
     fn with_timeout(dir: PathBuf, max_bytes: u64, total: Duration) -> Self {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            // Every connection, including each redirect hop, resolves through
+            // PublicOnly. A proxy would resolve the name itself, so none is used.
+            .dns_resolver(Arc::new(PublicOnly))
+            .no_proxy()
             .connect_timeout(total.min(Duration::from_secs(5)))
             .timeout(total)
             .user_agent(concat!("Hamster/", env!("CARGO_PKG_VERSION")))
