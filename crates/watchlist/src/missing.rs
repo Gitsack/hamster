@@ -74,17 +74,27 @@ struct Filter {
     offset: u32,
 }
 
-async fn combined(State(pool): State<PgPool>, Query(filter): Query<Filter>) -> Reply {
+async fn combined(
+    Extension(user): Extension<User>,
+    State(pool): State<PgPool>,
+    Query(filter): Query<Filter>,
+) -> Reply {
     if filter.q.len() > 800 || filter.sections.len() > 100 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    sqlx::query_scalar(include_str!("missing.sql"))
+    let mut page = sqlx::query_scalar::<_, Value>(include_str!("missing.sql"))
         .bind(filter.sections.split(',').collect::<Vec<_>>())
         .bind(filter.q.trim())
         .bind(filter.sort)
         .bind(i64::from(filter.offset))
         .fetch_one(&pool)
         .await
-        .map(Json)
-        .map_err(db)
+        .map_err(db)?;
+    // Search results name releases, indexers and clients. Only administrators see those.
+    if !user.is_admin {
+        for row in page["items"].as_array_mut().into_iter().flatten() {
+            row["search"] = Value::Null;
+        }
+    }
+    Ok(Json(page))
 }

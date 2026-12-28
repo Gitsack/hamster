@@ -99,7 +99,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
           {user.isAdmin && (page === 'Imports' || page === 'Review') && (
             <ImportNavigation user={user} request={request} />
           )}
-          {page === 'Missing' && <Missing context={context} open={open} />}
+          {page === 'Missing' && <Missing context={context} />}
           {page === 'Overview' && <Home context={context} />}
           {page === 'Watchlist' && (
             <Watchlist request={request} writable={writable} user={user} open={open} />

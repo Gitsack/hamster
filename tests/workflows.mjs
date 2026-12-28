@@ -67,6 +67,15 @@ export async function checkWorkflows(api, db, env, viewer, root, clip) {
     assert.equal((await api('requests/pending')).items[0].votes, 1)
     assert.equal((await api('requests/approve', approval)).id, id)
     assert.equal((await api('automation/preview', { itemId: id })).found, false)
+    // The Missing page searches in manual mode, but never sends without a confirmation.
+    await member('missing/search', { itemId: id }, 'POST', 403)
+    await member('missing/cutoff?sections=movies&q=&offset=0&sort=', undefined, 'GET', 403)
+    const wanted = await api('missing/search', { itemId: id })
+    assert.equal(wanted.found, true, JSON.stringify(wanted))
+    assert.equal(sends, 0)
+    const listed = 'missing?sections=movies&q=River&offset=0&sort='
+    assert.equal((await api(listed)).items[0].search.phase, 'suggested')
+    assert.equal((await member(listed)).items[0].search, null)
     const { revision } = await api('automation')
     const rules = Object.fromEntries(
       ['movies', 'albums', 'books', 'tvshows'].map((k) => [

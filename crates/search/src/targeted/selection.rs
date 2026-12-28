@@ -209,7 +209,7 @@ async fn run(
     Ok((
         StatusCode::OK,
         Json(
-            json!({"skipped":skipped,"found":false,"grabbed":false,"skippedIndexers":data["skippedIndexers"],"message":"No eligible match. Check profile rules, available clients and download history."}),
+            json!({"skipped":skipped,"found":false,"grabbed":false,"sources":data["sources"],"skippedIndexers":data["skippedIndexers"],"message":"No eligible match. Check profile rules, available clients and download history."}),
         ),
     ))
 }
