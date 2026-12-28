@@ -1,0 +1,9 @@
+{
+  "name": "hamster",
+  "private": true,
+  "description": "Test entry point. The web client and integration harness keep their own packages.",
+  "scripts": {
+    "test": "bash scripts/test.sh",
+    "test:full": "bash scripts/test.sh --full"
+  }
+}

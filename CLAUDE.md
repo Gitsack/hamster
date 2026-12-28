@@ -26,6 +26,20 @@ node tests/smoke.mjs
 node tests/fresh.mjs
 ```
 
+### Running tests locally
+
+Use `npm test` from the repository root. It needs only Docker:
+
+```bash
+npm test                      # web unit tests + cargo tests incl. PostgreSQL ones (~12 s warm)
+npm test -- --full            # what CI runs: + fmt, clippy, smoke with browser, fresh (~75 s warm)
+npm test -- smoke fresh       # named suites: lint web rust smoke fresh
+```
+
+When `cargo`, `cc`, FFmpeg, `bsdtar`, `pdftoppm`, `openssl` and (for smoke) Python Playwright are all on the host, it runs natively. Otherwise it runs inside `tests/toolchain.Dockerfile`, a Debian trixie image with all of them, built once per change to that file. Don't build your own toolchain container or install Playwright into `/tmp`. Inside the container, Cargo uses `target/toolchain/` so its build scripts never mix with host or `scripts/cargo.sh` builds, and the registry lives in the shared `hamster-test-cargo` volume. The first run compiles everything (~5 min); later runs are incremental.
+
+Each run starts a disposable PostgreSQL 16 on tmpfs and initializes it, so no setup is needed. If `DATABASE_URL` is set and the tools are native, the script uses that database instead; it must already be initialized as described above. Force a mode with `--native` or `--container`.
+
 Database tests need `DATABASE_URL` to point at a dedicated local database named `hamster_smoke`, initialized using the [development checks](README.md#development-and-checks).
 
 ## Architecture
