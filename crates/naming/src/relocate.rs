@@ -109,6 +109,26 @@ const SYNC_EVERY: u64 = 256 * 1024 * 1024;
 thread_local! {
     /// Test stand-in for a file system without hard links.
     pub(crate) static NO_HARD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test stand-in for a folder sync that fails.
+    pub(crate) static FAIL_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Runs between copying a file and giving the copy its name.
+    pub(crate) static AFTER_COPY: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test stand-in for a union file system such as mergerfs: the first folder
+/// is a pool that also shows every entry of the second, a member disk, and
+/// removing a name from the pool removes it from the member too.
+#[cfg(test)]
+pub(crate) static POOLS: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn sync_dir(dir: &File) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_DIR_SYNC.get() {
+        return Err(io::Error::other("injected folder sync failure"));
+    }
+    dir.sync_all()
 }
 
 fn changed() -> io::Error {
@@ -464,7 +484,7 @@ fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
     let linked = linkat(dir, temp, dir, name, AtFlags::empty());
     let _ = unlinkat(dir, temp, AtFlags::empty());
     match linked {
-        Ok(()) => dir.sync_all(),
+        Ok(()) => sync_dir(dir),
         Err(Errno::EXIST) => Err(io::ErrorKind::AlreadyExists.into()),
         Err(e) => Err(e.into()),
     }
@@ -479,6 +499,8 @@ fn copy(
     reserve: u64,
 ) -> io::Result<()> {
     let temp = stage(source, meta, dir, control, reserve)?;
+    #[cfg(test)]
+    AFTER_COPY.with_borrow(|hook| hook.as_ref().map(|f| f()));
     publish(dir, &temp, name)
 }
 
@@ -527,7 +549,7 @@ fn place_one(
         let _ = unlinkat(&target_dir, name, AtFlags::empty());
         return Err(changed());
     }
-    target_dir.sync_all()?;
+    sync_dir(&target_dir)?;
     Ok(placed)
 }
 
@@ -626,6 +648,12 @@ fn remove_entry(root: &Path, path: &str, expected: &Identity) -> io::Result<()> 
         return Err(changed());
     }
     unlinkat(&dir, name, AtFlags::empty())?;
+    #[cfg(test)]
+    for (pool, member) in POOLS.lock().unwrap().iter() {
+        if let Ok(rest) = root.strip_prefix(pool) {
+            let _ = std::fs::remove_file(member.join(rest).join(path));
+        }
+    }
     dir.sync_all()
 }
 
