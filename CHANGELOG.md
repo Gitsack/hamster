@@ -1,5 +1,40 @@
 # Changelog
 
+## [2.4.0](https://github.com/Gitsack/hamster/compare/hamster-v2.3.0...hamster-v2.4.0) (2026-12-28)
+
+
+### Features
+
+* **calendar:** show the full schedule and each release's status ([#175](https://github.com/Gitsack/hamster/issues/175)) ([1680504](https://github.com/Gitsack/hamster/commit/1680504339bfde09a5fcb4bd8fa50a26ab65bf1b))
+* give members a requests page and scope the queue to their titles ([#179](https://github.com/Gitsack/hamster/issues/179)) ([db6e376](https://github.com/Gitsack/hamster/commit/db6e3768db07287292d28cc0203bb2ff2e9bf5a2))
+* history and edit from a title's details ([#169](https://github.com/Gitsack/hamster/issues/169)) ([9f0277f](https://github.com/Gitsack/hamster/commit/9f0277f606b16e4292910f494d580675411f7ba8))
+* library-aware search results with inline actions ([#167](https://github.com/Gitsack/hamster/issues/167)) ([90fcbd1](https://github.com/Gitsack/hamster/commit/90fcbd184a0b8ceece16b0fcc4c7eee5b7ff3fc8))
+* **missing:** group wanted titles, search from the page and list unmet cutoffs ([#178](https://github.com/Gitsack/hamster/issues/178)) ([4bdac22](https://github.com/Gitsack/hamster/commit/4bdac22f36951218180666e6d7989c13fc8fea12))
+* **player:** speed, sleep timer, media keys, full screen and shortcuts ([#171](https://github.com/Gitsack/hamster/issues/171)) ([6cf9489](https://github.com/Gitsack/hamster/commit/6cf94898b09daca8aa9d33a2064485fcd331b85a))
+* serve artwork through a server-side image cache ([#163](https://github.com/Gitsack/hamster/issues/163)) ([84f309f](https://github.com/Gitsack/hamster/commit/84f309f86a86d76fdd0ed495212e9e7a09cb9de9))
+* track watched movies and episodes ([#172](https://github.com/Gitsack/hamster/issues/172)) ([ace8dae](https://github.com/Gitsack/hamster/commit/ace8dae604f559d538fbc2fa308e78c0aee21766))
+* **web:** first-run setup checklist and purposeful empty states ([#161](https://github.com/Gitsack/hamster/issues/161)) ([77bf997](https://github.com/Gitsack/hamster/commit/77bf9978fff48477524e1fcac39b9c2c69783bfd))
+* **web:** read comics, manga, magazines and PDFs in the browser ([#173](https://github.com/Gitsack/hamster/issues/173)) ([115c0d9](https://github.com/Gitsack/hamster/commit/115c0d9c635526f5b0ee0df5a685f6f4d65cf1f4))
+* **web:** request whole seasons from redesigned TV show details ([#158](https://github.com/Gitsack/hamster/issues/158)) ([5f0cb63](https://github.com/Gitsack/hamster/commit/5f0cb6303064e1df61ba854d87a2dc98e1cf6920))
+* **web:** select and edit several titles in library grids ([#181](https://github.com/Gitsack/hamster/issues/181)) ([a4b31bc](https://github.com/Gitsack/hamster/commit/a4b31bc9475932a056fe809c195b0305d2e68250))
+* **web:** share one date format, page width and vocabulary across screens ([#180](https://github.com/Gitsack/hamster/issues/180)) ([3a10e0a](https://github.com/Gitsack/hamster/commit/3a10e0afc3093319b45f05574a5336075189cedf))
+* **web:** show library status in the header search and open it from anywhere ([#170](https://github.com/Gitsack/hamster/issues/170)) ([6752653](https://github.com/Gitsack/hamster/commit/67526534c65fab9bda02d7a45ad8b2a822e28517))
+
+
+### Bug Fixes
+
+* **activity:** count only actionable failures and archive routine ones in one request ([#160](https://github.com/Gitsack/hamster/issues/160)) ([c0c878b](https://github.com/Gitsack/hamster/commit/c0c878b539c48400a3c7c2d2fe9a8ce56a78e7b6))
+* **activity:** treat unusable releases as failures and share their reason with History ([#174](https://github.com/Gitsack/hamster/issues/174)) ([d77e45b](https://github.com/Gitsack/hamster/commit/d77e45b9dcd2611eff9bfd2511aaf1924705404d))
+* **auth:** persist sessions across rebuilds and restore configured LAN access ([f25788f](https://github.com/Gitsack/hamster/commit/f25788f5e7cc4d5edaa3cfdb5a26c8f1f9130b5c))
+* **discovery:** queue and retry metadata provider lookups ([#165](https://github.com/Gitsack/hamster/issues/165)) ([84509b0](https://github.com/Gitsack/hamster/commit/84509b0a0c096eb71ff6bfa8917a534ea64ab4e1))
+* give new titles a quality profile by default ([#159](https://github.com/Gitsack/hamster/issues/159)) ([e951cf7](https://github.com/Gitsack/hamster/commit/e951cf7d869a44c66a98570724e1215aa7f0d9b1))
+* **imports:** put TV episodes in show and season folders ([8d34884](https://github.com/Gitsack/hamster/commit/8d3488480410535566c1ace97ce1054b6eab7ed3))
+* **music:** make the album regroup repair safe ([#183](https://github.com/Gitsack/hamster/issues/183)) ([cfaca31](https://github.com/Gitsack/hamster/commit/cfaca3179bacad9295d0ea8cab38ff1ac5c71093))
+* **music:** open on available albums, natural sort, album/artist play and repair mis-grouped albums ([#166](https://github.com/Gitsack/hamster/issues/166)) ([7350f63](https://github.com/Gitsack/hamster/commit/7350f6332fcaca2491aad614eeea7d182c76c87f))
+* **naming:** detect file changes made right after a rename preview ([#184](https://github.com/Gitsack/hamster/issues/184)) ([118d464](https://github.com/Gitsack/hamster/commit/118d4647485f6d5fc0a86d1e4601c8fd3e169443))
+* **playback:** transcode automatically when the browser cannot decode a file ([#162](https://github.com/Gitsack/hamster/issues/162)) ([2d05c15](https://github.com/Gitsack/hamster/commit/2d05c15ed0aa8a59bce05e651886f929e7d9c8cf))
+* **watchlist:** let admins approve album and book requests ([#164](https://github.com/Gitsack/hamster/issues/164)) ([04fc53d](https://github.com/Gitsack/hamster/commit/04fc53daff28f197eae2ece91b21446266cbedd3))
+
 ## [2.3.0](https://github.com/Gitsack/hamster/compare/hamster-v2.2.1...hamster-v2.3.0) (2026-12-28)
 
 
