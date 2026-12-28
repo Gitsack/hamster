@@ -604,6 +604,7 @@ async fn members_see_only_their_requests_without_internals() {
     let mine = get(1, "/queue").await;
     assert_eq!(titles(&mine), ["Harbor Lights", "Skyline"]);
     for row in mine.as_array().unwrap() {
+        assert!(row.get("downloadClient").is_none(), "{row}");
         if row["title"] == "Skyline" {
             assert_eq!(row["media"]["seasonNumber"], 2);
         } else {

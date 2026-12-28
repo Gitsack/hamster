@@ -119,17 +119,15 @@ pub fn scoped(sql: &str, user: &User, position: u8) -> String {
         return sql.into();
     }
     let member = include_str!("member.sql").replace("$user", &format!("${position}"));
-    // Searching a hidden error would still confirm the client or path it mentions.
+    // An error still decides a failure's severity, but members can neither read nor search it.
     sql.replacen("WITH ", &member, 1)
         .replace("d.error_message", "NULL::text")
 }
-/// The error decides a failure's severity in SQL, so it is only dropped on the way out.
+/// The scoped query knows no clients. Drop the "Unknown" placeholder it falls back to.
 fn for_member(mut rows: Value) -> Value {
     for row in rows.as_array_mut().into_iter().flatten() {
         if let Some(row) = row.as_object_mut() {
-            for key in ["errorMessage", "downloadClient", "clientType"] {
-                row.remove(key);
-            }
+            row.remove("downloadClient");
         }
     }
     rows
@@ -234,10 +232,7 @@ async fn history(
     if !user.is_admin {
         query = query.bind(user.id);
     }
-    let (total, mut data) = query.fetch_one(&pool).await.map_err(database)?;
-    if !user.is_admin {
-        data = for_member(data);
-    }
+    let (total, data) = query.fetch_one(&pool).await.map_err(database)?;
     Ok(f.response(total, data))
 }
 async fn summary(
