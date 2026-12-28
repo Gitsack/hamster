@@ -93,9 +93,23 @@ async fn private_requests_and_shared_missing_titles() -> Result<(), sqlx::Error>
     assert_eq!(get(b, &path).await["saved"], false);
     assert_eq!(get(a, "/me/watchlist").await["items"][0]["id"], json!(id));
     assert_eq!(get(admin, "/requests/pending").await["items"], json!([]));
+    // Someone else's transfer stays private until this member asks for the title too.
+    sqlx::query("INSERT INTO downloads(title,status,progress,movie_id,created_at) VALUES('Film.1080p','downloading',43,$1,now())")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let saved = get(a, "/me/watchlist").await["items"][0].clone();
+    assert_eq!(
+        (&saved["status"], &saved["progress"]),
+        (&json!("saved"), &Value::Null)
+    );
     let target = "/me/requests/movie/42";
     call(&pool, b, "PUT", target, 404).await;
     call(&pool, a, "PUT", target, 204).await;
+    let mine = get(a, "/me/requests").await["items"][0].clone();
+    assert_eq!(mine["status"], "downloading");
+    assert_eq!(mine["progress"].as_f64(), Some(43.));
+    sqlx::query("DELETE FROM downloads").execute(&pool).await?;
     call(&pool, b, "DELETE", target, 404).await;
     assert_eq!(get(a, &path).await["requested"], true);
     assert_eq!(get(b, "/me/requests").await["items"], json!([]));

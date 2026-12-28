@@ -70,9 +70,10 @@ SELECT json_build_object(
     'episodes',p.total,'onDisk',p.present,'progress',d.progress
 )
 FROM scoped p
+-- Saving is private and is not a request, so a saved title never shows someone else's transfer.
 LEFT JOIN LATERAL (
     SELECT status,progress FROM downloads d
-    WHERE p.id IS NOT NULL AND (
+    WHERE $2='requested' AND p.id IS NOT NULL AND (
         (p.media_type='movie' AND movie_id=p.id) OR (p.media_type='book' AND book_id=p.id)
         OR (p.media_type='album' AND album_id=p.id)
         OR (p.media_type='tv' AND tv_show_id=p.id AND (p.season IS NULL OR EXISTS(

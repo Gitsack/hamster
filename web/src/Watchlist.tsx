@@ -478,7 +478,10 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
             const label = review
               ? null
               : item.status
-                ? labels[item.status]
+                ? // A saved title may be wanted without this person ever asking for it.
+                  saved && item.status === 'requested'
+                  ? 'Requested'
+                  : labels[item.status]
                 : item.available
                   ? 'Available'
                   : item.inQueue

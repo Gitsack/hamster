@@ -30,6 +30,8 @@ def check_member_requests(page):
             return route.fulfill(json=dict(writable=True,jobs=False,media=['movies']))
         if path=='me/requests':
             return route.fulfill(json=dict(items=items))
+        if path=='me/watchlist':
+            return route.fulfill(json=dict(items=[items[1]]))
         if path=='requests/pending':
             return route.fulfill(json=dict(items=[] if writes else [dict(items[0],votes=2)]))
         if path=='requests/decline':
@@ -69,6 +71,11 @@ def check_member_requests(page):
             fits()
         page.get_by_label('Request status').select_option('declined')
         assert page.locator('.watchlist li').count()==1
+
+        # Saving is not a request, so a wanted title was never approved for this member.
+        page.goto(base+'#/tools/watchlist')
+        page.get_by_role('heading',name='Saved titles').wait_for()
+        assert page.locator('.watchlist li .watch-status').inner_text()=='Requested'
 
         # Only a title that is moving shows progress in its details.
         page.goto(base+'#/movies/'+ids[2])

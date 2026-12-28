@@ -558,7 +558,9 @@ async fn members_see_only_their_requests_without_internals() {
         INSERT INTO history(event_type,source_title,download_id,movie_id,data,created_at) VALUES
           ('grabbed','Harbor.Lights.1080p-GRP',pg_temp.k(41),pg_temp.k(10),'{\"indexer\":\"Secret indexer\"}',now()),
           ('grabbed','Private.Eyes.1080p-GRP',pg_temp.k(42),pg_temp.k(11),'{\"indexer\":\"Secret indexer\"}',now()),
-          ('import_completed','Harbor.Lights.1080p-GRP',pg_temp.k(41),pg_temp.k(10),'{\"filesImported\":2}',now());",
+          ('import_completed','Harbor.Lights.1080p-GRP',pg_temp.k(41),pg_temp.k(10),'{\"filesImported\":2}',now()),
+          ('download_failed','Stalled-GRP',pg_temp.k(45),pg_temp.k(12),'{\"error\":\"Basement SAB: disk full\"}',now()),
+          ('download_failed','Stalled-GRP',pg_temp.k(45),pg_temp.k(12),'{}',now());",
     )
     .execute(&pool)
     .await
@@ -623,11 +625,37 @@ async fn members_see_only_their_requests_without_internals() {
         assert_eq!(stats[key], count, "{key}");
     }
     assert_eq!(stats["unreachable"], json!([]));
-    assert_eq!(get(1, "/history").await["meta"]["total"], 2);
+    assert_eq!(get(1, "/history").await["meta"]["total"], 4);
     assert_eq!(
         get(1, "/history/summary").await["summary"],
-        json!({"grabbed":1,"import_completed":1})
+        json!({"grabbed":1,"import_completed":1,"download_failed":2})
     );
+    // A member learns that a request failed. The reason may name a client or a path, so only
+    // an operator reads it, whether the event or the download recorded it.
+    let failures = "/history?eventType=download_failed";
+    for (user, reasons) in [
+        (1, [None, None]),
+        (
+            3,
+            [
+                Some("Basement SAB: disk full"),
+                Some("Basement SAB: disk full at /downloads"),
+            ],
+        ),
+    ] {
+        let events = get(user, failures).await["data"].clone();
+        let mut found: Vec<_> = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                assert_eq!(e["media"]["movieTitle"], "Stalled");
+                e["errorMessage"].as_str()
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, reasons, "user {user}");
+    }
     // Searching must not confirm a client or release name either.
     for q in ["basement", "GRP", "private"] {
         let path = format!("/queue/history?status=failed&q={q}");
@@ -720,14 +748,14 @@ async fn unusable_releases_need_attention_and_history_shares_their_reason() {
     .execute(&pool)
     .await
     .unwrap();
-    let rows = failed(State(pool.clone())).await.unwrap().0;
+    let rows = failed(State(pool.clone()), operator()).await.unwrap().0;
     let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), expected.len());
     for row in rows {
         let (message, severity) = expected[&row["id"]];
         assert_eq!(row["severity"], severity, "{message}");
     }
-    let stats = counts(State(pool.clone())).await.unwrap().0;
+    let stats = counts(State(pool.clone()), operator()).await.unwrap().0;
     assert_eq!(
         (stats["failed"].as_i64(), stats["failedRoutine"].as_i64()),
         (Some(7), Some(4))
@@ -746,7 +774,7 @@ async fn unusable_releases_need_attention_and_history_shares_their_reason() {
     .execute(&pool)
     .await
     .unwrap();
-    let events = history(State(pool), Query(Filter::default()))
+    let events = history(State(pool), operator(), Query(Filter::default()))
         .await
         .unwrap()
         .0;
@@ -762,4 +790,121 @@ async fn unusable_releases_need_attention_and_history_shares_their_reason() {
     assert_eq!(reasons["empty reason"], "Unpack failed: CRC error");
     assert_eq!(reasons["not a failure"], &Value::Null);
     assert_eq!(reasons["download removed"], &Value::Null);
+}
+
+/// Rows every node of an `EXPLAIN (ANALYZE, FORMAT JSON)` plan read, including discarded ones.
+fn rows_read(plan: &Value) -> f64 {
+    let number = |key: &str| plan[key].as_f64().unwrap_or(0.);
+    let own = number("Actual Rows")
+        + number("Rows Removed by Filter")
+        + number("Rows Removed by Join Filter");
+    let children = plan["Plans"].as_array().into_iter().flatten();
+    own * number("Actual Loops") + children.map(rows_read).sum::<f64>()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
+async fn member_queries_do_not_compare_every_download_with_every_request() {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    for table in [
+        "downloads",
+        "history",
+        "users",
+        "recommendation_feedback",
+        "movies",
+        "tv_shows",
+        "episodes",
+        "albums",
+        "books",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS INCLUDING INDEXES)"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // 3000 downloads and 200 requests, spread evenly over the four kinds. Most are finished.
+    sqlx::raw_sql(
+        "CREATE FUNCTION pg_temp.k(n int) RETURNS uuid LANGUAGE sql IMMUTABLE AS
+           $$ SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid $$;
+        INSERT INTO users(id,email,password,created_at) VALUES(pg_temp.k(1),'a@example.invalid','',now());
+        INSERT INTO movies(id,tmdb_id,title,created_at) SELECT pg_temp.k(10000+n),n::text,'Title '||n,now() FROM generate_series(1,750) n;
+        INSERT INTO tv_shows(id,tmdb_id,title,created_at) SELECT pg_temp.k(20000+n),n::text,'Title '||n,now() FROM generate_series(1,750) n;
+        INSERT INTO episodes(id,tv_show_id,season_id,season_number,episode_number,created_at)
+          SELECT pg_temp.k(30000+n),pg_temp.k(20000+n),pg_temp.k(1),1,1,now() FROM generate_series(1,750) n;
+        INSERT INTO albums(id,artist_id,title,created_at) SELECT pg_temp.k(40000+n),pg_temp.k(1),'Title '||n,now() FROM generate_series(1,750) n;
+        INSERT INTO books(id,author_id,title,created_at) SELECT pg_temp.k(50000+n),pg_temp.k(1),'Title '||n,now() FROM generate_series(1,750) n;
+        INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,created_at)
+          SELECT pg_temp.k(1),kind,CASE kind WHEN 'album' THEN pg_temp.k(40000+n)::text WHEN 'book' THEN pg_temp.k(50000+n)::text ELSE n::text END,'requested',now()
+          FROM generate_series(1,50) n,unnest(ARRAY['movie','tv','album','book']) kind;
+        INSERT INTO downloads(title,status,movie_id,episode_id,album_id,book_id,created_at)
+          SELECT 'Release',CASE WHEN n=1 THEN 'downloading' ELSE 'completed' END,
+            CASE kind WHEN 1 THEN pg_temp.k(10000+n) END,CASE kind WHEN 2 THEN pg_temp.k(30000+n) END,
+            CASE kind WHEN 3 THEN pg_temp.k(40000+n) END,CASE kind WHEN 4 THEN pg_temp.k(50000+n) END,now()
+          FROM generate_series(1,750) n,generate_series(1,4) kind;
+        INSERT INTO history(event_type,download_id,movie_id,episode_id,album_id,book_id,created_at)
+          SELECT 'grabbed',id,movie_id,episode_id,album_id,book_id,now() FROM downloads;
+        ANALYZE;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let member = User {
+        id: Uuid::from_u128(0x4000_8000_0000_0000_0001),
+        full_name: None,
+        email: String::new(),
+        is_admin: false,
+    };
+    let active = "ARRAY['queued','downloading','paused']";
+    let done = "ARRAY['completed','failed']";
+    let list = include_str!("history.sql");
+    let finder = include_str!("../../server/src/finder.sql");
+    let events = |q| {
+        [
+            "ARRAY[]::text[]",
+            "NULL",
+            "NULL",
+            "NULL",
+            "NULL",
+            "NULL",
+            "50",
+            "0",
+            q,
+        ]
+    };
+    for (name, sql, binds) in [
+        (
+            "queue",
+            ROWS,
+            &[active, "'all'", "true", "NULL", "NULL", "''"][..],
+        ),
+        (
+            "completed",
+            ROWS,
+            &[done, "'all'", "false", "50", "0", "''"],
+        ),
+        ("counts", COUNTS, &["ARRAY[]::uuid[]"]),
+        ("history", list, &events("''")),
+        ("history search", list, &events("'title 1'")),
+        ("summary", SUMMARY, &["7"]),
+        ("header search", finder, &["'title 1'"]),
+    ] {
+        let mut sql = scoped(sql, &member, 10).replace("$10", &format!("'{}'::uuid", member.id));
+        for (i, value) in binds.iter().enumerate() {
+            sql = sql.replace(&format!("${}", i + 1), value);
+        }
+        let plan: Value = sqlx::query_scalar(&format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // Comparing each download with each request alone reads 600,000 rows.
+        let read = rows_read(&plan[0]["Plan"]);
+        assert!(read > 3000. && read < 200_000., "{name} read {read} rows");
+        println!("{name} read {read} rows");
+    }
 }
