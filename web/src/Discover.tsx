@@ -33,6 +33,7 @@ import './discover.css'
 
 type Props = {
   userId: string
+  admin?: boolean
   request: Api
   writable: boolean
   refresh: () => void
@@ -402,6 +403,7 @@ function trackLength(seconds: number) {
 
 function Catalog({
   userId,
+  admin,
   request,
   writable,
   refresh,
@@ -527,6 +529,7 @@ function Catalog({
         <Explore
           saves={saves}
           userId={userId}
+          admin={admin}
           request={request}
           kind={kind}
           choose={choose}

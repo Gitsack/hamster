@@ -41,6 +41,7 @@ import { SettingsFinder } from './SettingsFinder'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
 import { ToolPage, ItemFiles, ItemTags, EditionActions } from './Tools'
 import { pages, toolSlug, type Page } from './navigation'
+import { useSetup } from './SetupChecklist'
 import './sidebar.css'
 import './tabs.css'
 import { Playback, MediaActions } from './Player'
@@ -945,6 +946,37 @@ type View = {
 }
 type Views = Partial<Record<Section, View>>
 
+function LibraryEmpty({
+  context,
+  section,
+  noun,
+}: {
+  context: NonNullable<Props['context']>
+  section: Section
+  noun: string
+}) {
+  const { missing } = useSetup(context.request, context.user)
+  if (missing('folders'))
+    return (
+      <>
+        <p>Add a library folder so Hamster knows where your {noun} live.</p>
+        <a className="empty-action" href="#/tools/media">
+          Add a library folder
+        </a>
+      </>
+    )
+  return (
+    <>
+      <p>
+        {noun[0].toUpperCase() + noun.slice(1)} you add or import from your folders appear here.
+      </p>
+      <a className="empty-action" href={'#/tools/discover/' + section}>
+        Find {noun}
+      </a>
+    </>
+  )
+}
+
 function Collection({
   movies: all,
   section,
@@ -1217,7 +1249,7 @@ function Collection({
           {movies.length ? (
             <button onClick={clearFilters}>Clear filters</button>
           ) : (
-            <p>Add {noun} in Hamster, then refresh this library.</p>
+            context && <LibraryEmpty context={context} section={section} noun={noun} />
           )}
         </div>
       )}

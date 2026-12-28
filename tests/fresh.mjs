@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { passwordHash } from './password.mjs'
+import { setupSteps } from '../web/src/settingsStatus.ts'
 
 const url = new URL(process.env.DATABASE_URL)
 assert.ok(['localhost', '127.0.0.1'].includes(url.hostname))
@@ -40,6 +41,7 @@ const env = {
   HAMSTER_WRITABLE: 'true',
   HAMSTER_JOBS: 'false',
   HAMSTER_NOTIFICATIONS: 'false',
+  TMDB_API_KEY: '',
   HAMSTER_MEDIA_ROOT: join(dir, 'media'),
   HAMSTER_DOWNLOAD_ROOT: join(dir, 'downloads'),
   BIND_ADDR: '127.0.0.1:43338',
@@ -329,8 +331,16 @@ try {
   assert.equal(await lookup('settings'), 403)
   await api('apikeys/' + key.id, undefined, 'DELETE', 204)
   assert.equal(await lookup('movies'), 401)
+  // The dashboard's first-run checklist reads the same overview as Settings.
+  const pending = async () =>
+    setupSteps(await api('settings/overview'))
+      .filter((step) => !step.done)
+      .map((step) => step.key)
+  // --init seeds quality profiles, so a fresh install starts one step in.
+  assert.deepEqual(await pending(), ['folders', 'metadata', 'indexers', 'clients'])
   const media = env.HAMSTER_MEDIA_ROOT
   const root = await api('rootfolders', { mediaType: 'movies', path: media, name: 'Movies' })
+  assert.deepEqual(await pending(), ['metadata', 'indexers', 'clients'])
   const movie = await api(
     'discovery',
     { kind: 'movies', rootFolderId: root.id, title: 'Bright River', year: 2025 },

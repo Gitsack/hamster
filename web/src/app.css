@@ -381,6 +381,25 @@ dd {
 .empty h2 {
   margin: 10px 0;
 }
+/* The one next step on an empty screen. */
+:root a.empty-action {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 16px;
+  margin-top: 6px;
+  border-radius: 0.425rem;
+  background: var(--primary);
+  color: var(--primary-text);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+:root a.empty-action:hover {
+  background: color-mix(in srgb, var(--primary) 88%, var(--ink));
+  color: var(--primary-text);
+  text-decoration: none;
+}
 .login,
 .login form,
 .sheet-body,
