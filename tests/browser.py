@@ -955,6 +955,113 @@ def check_season_requests(page):
         page.unroute('**/api/v1/**',mock)
         page.set_viewport_size(original)
 
+def check_watched(page):
+    from urllib.parse import urlsplit
+
+    original=page.viewport_size
+    base='http://127.0.0.1:43337/'
+    show='00000000-0000-0000-0000-000000000004'
+    films=[dict(id=f'00000000-0000-0000-0000-0000000001{n:02}',title=title,year=2024,runtime=100,hasFile=owned)
+           for n,(title,owned) in enumerate((('Amber',True),('Basalt',True),('Cobalt',True),('Dune Grass',False)))]
+    episodes=[dict(id=f'e{n}',episodeNumber=n,title=f'Part {n}',hasFile=n<4,episodeFileId=f'f{n}' if n<4 else None,
+                   airDate='2999-01-01' if n==5 else '2020-01-01') for n in range(1,6)]
+    series=dict(id=show,title='Harbor Lights',episodeCount=5,downloadedEpisodeCount=3,
+                seasons=[dict(seasonNumber=1,episodes=episodes)])
+    other=dict(id=show[:-1]+'5',title='Skyfall Bay',episodeCount=2,downloadedEpisodeCount=2)
+    seen=dict(movie={films[0]['id']},episode=set())
+    resume=[dict(id='file',kind='movie',itemId=films[1]['id'],title='Basalt',section='movies',
+                 at='2026-01-01T00:00:00Z',start=1500,duration=6000,transcode=False)]
+    writes=[]
+    def mock(route):
+        path=urlsplit(route.request.url).path.removeprefix('/api/v1/')
+        if path=='capabilities':
+            return route.fulfill(json=dict(writable=True,jobs=False,media=['movies','tv']))
+        if path=='user/watched' and route.request.method=='PUT':
+            body=route.request.post_data_json
+            body.pop('userId')
+            writes.append(body)
+            change=seen[body['kind']].update if body['watched'] else seen[body['kind']].difference_update
+            change(body['ids'])
+            return route.fulfill(status=204)
+        if path=='user/watched':
+            count=len(seen['episode']&{'e1','e2','e3'})
+            return route.fulfill(json=dict(movies=[dict(id=i,watchedAt='2026-01-01T00:00:00Z') for i in seen['movie']],
+                shows=[dict(id=show,watched=count,available=3)] if count else []))
+        if path=='user/watched/'+show:
+            return route.fulfill(json=[dict(id=i,watchedAt='2026-01-01T00:00:00Z') for i in seen['episode']])
+        if path=='user/resume':
+            return route.fulfill(json=resume)
+        data={'movies':films,'tvshows':[series,other],'tvshows/'+show:series,
+              'movies/'+films[1]['id']:films[1]}.get(path)
+        if data is not None:
+            return route.fulfill(json=data)
+        if path.startswith(('tags','me/library')):
+            return route.fulfill(json=[])
+        return route.fallback()
+
+    page.route('**/api/v1/**',mock)
+    try:
+        for size in (dict(width=390,height=844),dict(width=1440,height=900)):
+            page.set_viewport_size(size)
+            seen.update(movie={films[0]['id']},episode=set())
+            writes.clear()
+            page.goto(base+'?qa=watched-'+str(size['width'])+'#/movies')
+            def tile(title):
+                return page.locator('.library-entry').filter(has_text=title)
+            chips=page.get_by_role('group',name='Filter library')
+            tile('Amber').locator('.watched-mark').wait_for()
+            assert not tile('Basalt').locator('.watched-mark').count()
+            assert tile('Basalt').get_by_label('25% played').evaluate('p=>p.value')==0.25
+            chips.get_by_role('button',name='Unwatched').click()
+            # Watched films and films without a file are both out.
+            assert page.locator('.movie strong').all_inner_texts()==['Basalt','Cobalt']
+            tile('Basalt').locator('.movie').click()
+            page.get_by_role('button',name='Mark Basalt watched',exact=True).click()
+            page.get_by_role('button',name='Mark Basalt unwatched',exact=True).wait_for()
+            assert writes==[dict(kind='movie',ids=[films[1]['id']],watched=True)],writes
+            check_width(page)
+            page.keyboard.press('Escape')
+            page.locator('dialog[open]').wait_for(state='detached')
+            assert page.locator('.movie strong').all_inner_texts()==['Cobalt']
+            # The library remembers the chip, so put it back.
+            chips.get_by_role('button',name='All').click()
+            assert page.evaluate('document.body.scrollWidth <= window.innerWidth')
+
+            page.goto(base+'#/tvshows/'+show)
+            guide=page.locator('.episode-list')
+            def button(name):
+                return guide.get_by_role('button',name=name,exact=True)
+            # Nobody has started this show, so the air date stays in front.
+            guide.locator('.episode-upcoming').filter(has_text='S01E05').wait_for()
+            button('Mark S01E01 watched').click()
+            guide.locator('.episode-upcoming').filter(has_text='Next up').get_by_text('S01E02 · Part 2').wait_for()
+            check_width(page)
+            button('Mark Season 1 watched').click()
+            button('Mark Season 1 unwatched').wait_for()
+            # Episode 5 has not aired. Episode 4 has no file but was broadcast.
+            assert writes[-1]==dict(kind='episode',ids=['e1','e2','e3','e4'],watched=True),writes
+            guide.get_by_text('4 watched',exact=False).first.wait_for()
+            guide.locator('.episode-upcoming').filter(has_text='S01E05').wait_for()
+            button('Mark S01E02 unwatched').click()
+            button('Mark S01E02 watched').wait_for()
+            # Next up never goes back to a gap before the episode seen last.
+            guide.locator('.episode-upcoming').filter(has_text='S01E05').wait_for()
+            check_width(page)
+            page.keyboard.press('Escape')
+            tile('Harbor Lights').get_by_label('2 of 3 episodes watched').wait_for()
+            chips.get_by_role('button',name='Unwatched').click()
+            assert page.locator('.movie strong').all_inner_texts()==['Harbor Lights','Skyfall Bay']
+            chips.get_by_role('button',name='All').click()
+            seen['episode'].add('e2')
+            page.goto(base+'?qa=done-'+str(size['width'])+'#/tvshows')
+            tile('Harbor Lights').locator('.watched-mark').wait_for()
+            chips.get_by_role('button',name='Unwatched').click()
+            assert page.locator('.movie strong').all_inner_texts()==['Skyfall Bay']
+            chips.get_by_role('button',name='All').click()
+    finally:
+        page.unroute('**/api/v1/**',mock)
+        page.set_viewport_size(original)
+
 def check_request_approval(page):
     from urllib.parse import urlsplit
 
@@ -1161,10 +1268,22 @@ def check_auto_transcode(page):
         capture_output=True, check=True, timeout=60).stdout
     def serve(route):
         if urlparse(route.request.url).query: return route.abort()
-        route.fulfill(content_type='video/x-matroska', body=playable)
+        # Chromium only seeks when the server answers ranges.
+        first = int(re.match(r'bytes=(\d+)', route.request.headers.get('range', 'bytes=0-'))[1])
+        route.fulfill(status=206, content_type='video/x-matroska', body=playable[first:], headers={
+            'Accept-Ranges': 'bytes', 'Content-Range': f'bytes {first}-{len(playable) - 1}/{len(playable)}'})
     page.route(re.compile(r'.*/api/v1/playback/movie/[0-9a-f-]{36}(\?.*)?$'), serve)
     page.route('**/api/v1/playback/movie/*/info', lambda r: r.fulfill(json={
         'duration': 6, 'container': 'video/x-matroska', 'codecs': ['vp09.00.40.08', 'opus']}))
+    marks = []
+    def record_mark(route):
+        if route.request.method != 'PUT': return route.fulfill(json=[])
+        marks.append(route.request.post_data_json)
+        route.fulfill(status=204)
+    page.route('**/api/v1/user/resume', record_mark)
+    page.route('**/api/v1/capabilities', lambda r: r.fulfill(json={
+        'writable': True, 'jobs': False, 'media': ['movies', 'tv', 'music', 'books']}))
+    page.reload()
     open_movie()
     page.get_by_role('button', name=re.compile('^Play( from beginning)? Silver River$')).click()
     pause.wait_for()
@@ -1172,7 +1291,62 @@ def check_auto_transcode(page):
     assert not transcoded(), requests
     assert not note.count()
     page.get_by_role('button', name='Transcode', exact=True).wait_for()
+    # Reports carry the measured length, so the server can mark a finished film.
+    for _ in range(60):
+        if marks and marks[-1]['start'] >= marks[-1].get('duration', 99) * 0.9: break
+        page.wait_for_timeout(250)
+    assert marks[-1]['kind'] == 'movie' and 5.9 < marks[-1]['duration'] < 6.2, marks
+    assert marks[-1]['start'] >= marks[-1]['duration'] * 0.9, marks
     close()
+    # Closing the player during the credits must not bring the position back.
+    open_movie()
+    page.get_by_role('button', name='Play Silver River', exact=True).wait_for()
+    assert not page.get_by_role('button', name=re.compile('^Resume Silver River')).count()
+    # A mark made by hand while the player is paused outlives closing it.
+    seen = []
+    def record_watched(route):
+        if route.request.method != 'PUT':
+            return route.fulfill(json={'movies': [{'id': i, 'watchedAt': '2026-01-01T00:00:00Z'} for i in seen], 'shows': []})
+        body = route.request.post_data_json
+        seen[:] = body['ids'] if body['watched'] else []
+        route.fulfill(status=204)
+    page.route('**/api/v1/user/watched', record_watched)
+    page.reload()
+    video = page.locator('video')
+    for action, opposite in (('watched', 'unwatched'), ('unwatched', 'watched')):
+        open_movie()
+        page.get_by_role('button', name='Play Silver River', exact=True).click()
+        page.wait_for_function("document.querySelector('video')?.currentTime > 1.2")
+        pause.click()
+        page.wait_for_function("document.querySelector('video').paused")
+        page.wait_for_timeout(300)
+        assert marks[-1]['start'] > 1, marks
+        page.get_by_role('button', name='Minimize video').click()
+        open_movie()
+        page.get_by_role('button', name=f'Mark Silver River {action}', exact=True).click()
+        page.get_by_role('button', name=f'Mark Silver River {opposite}', exact=True).wait_for()
+        page.keyboard.press('Escape')
+        page.locator('dialog[open]').wait_for(state='detached')
+        # Moving a paused player is not playing it.
+        before = len(marks)
+        video.evaluate('v => { v.currentTime = 2 }')
+        page.wait_for_timeout(300)
+        assert video.evaluate('v => v.paused && v.currentTime') == 2
+        if action == 'unwatched':
+            # Playing on is, so the position counts again.
+            video.evaluate('v => v.play()')
+            page.wait_for_function("document.querySelector('video').currentTime > 2.3")
+        close()
+        page.wait_for_timeout(300)
+        if action == 'watched':
+            assert len(marks) == before, marks[before:]
+            assert not page.evaluate('''Object.keys(localStorage).filter(k => k.startsWith('hamster.playback'))
+                .some(k => JSON.parse(localStorage[k]).recent.length)''')
+        else:
+            assert len(marks) > before and marks[-1]['start'] > 2, marks
+    page.unroute('**/api/v1/user/watched', record_watched)
+    page.unroute('**/api/v1/capabilities')
+    page.unroute('**/api/v1/user/resume', record_mark)
     page.unroute(re.compile(r'.*/api/v1/playback/movie/[0-9a-f-]{36}(\?.*)?$'))
     page.unroute('**/api/v1/playback/movie/*/info')
     page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('hamster.playback')).forEach(k => localStorage.removeItem(k))")
@@ -1760,6 +1934,7 @@ with sync_playwright() as pw:
     # The partial-failure scenario deliberately rejects one season request.
     errors.remove(('http://127.0.0.1:43337/api/v1/tvshows/00000000-0000-0000-0000-000000000003/season/5/request', 409))
     check_tv_removal(p)
+    check_watched(p)
     check_request_approval(p)
     p.route('**/api/v1/settings/watch-providers?*',lambda route:route.fulfill(json={'providers':[]}))
     for slug in ('overview','watchlist','for-you','calendar','discover','releases','activity',

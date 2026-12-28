@@ -36,11 +36,13 @@ const validPath = (src: string) =>
 // credential, query string or arbitrary URL received from another page.
 function historyFor(
   userId: string,
-  publish: (src: string, start: number, transcode: boolean) => void
+  publish: (src: string, start: number, transcode: boolean, duration?: number) => void
 ) {
   const key = 'hamster.playback.v1.' + userId
   let recent: Bookmark[] = []
   let saved: Queue | undefined
+  // Changed by hand and not played since. An open player must not undo that.
+  const held = new Set<string>()
   const fresh = (updated: number) => Number.isFinite(updated) && Date.now() - updated < retention
   try {
     const raw = JSON.parse(localStorage.getItem(key) || 'null')
@@ -114,21 +116,38 @@ function historyFor(
       remember()
     },
     remove(src: string) {
+      held.add(src)
       recent = recent.filter((b) => b.src !== src)
       save()
     },
-    mark(src: string, start: number, transcode: boolean, finished = false) {
-      if (!validPath(src) || !Number.isFinite(start) || (!finished && start < 1)) return
+    played(src: string) {
+      held.delete(src)
+    },
+    mark(src: string, start: number, transcode: boolean, total = 0, ended = false) {
+      if (!validPath(src) || !Number.isFinite(start) || (!ended && start < 1)) return
+      if (held.has(src)) return
+      // The server applies the same rule to mark a movie or episode as watched.
+      const watched = /\/(movie|episode)\//.test(src) && total > 0 && start >= total * 0.9
+      const finished = ended || watched
       recent = recent.filter((b) => b.src !== src)
       if (!finished) recent.unshift({ src, start, transcode, updated: Date.now() })
       recent = recent.slice(0, 50)
-      publish(src, finished ? 0 : start, transcode)
+      // A file that breaks off early is over, but it was not watched.
+      publish(src, finished && !watched ? 0 : start, transcode, total || undefined)
       if (finished && saved && saved.index === saved.tracks.length - 1) saved = undefined
       save()
     },
   }
 }
 type Journal = ReturnType<typeof historyFor>
+
+/** Drops saved positions on this device after a title is marked by hand. */
+export function usePlaybackHistory() {
+  const { journal } = useContext(Commands)!
+  return (sources: (string | undefined)[]) => {
+    for (const src of sources) if (src) journal.remove(src)
+  }
+}
 
 const Commands = createContext<{
   journal: Journal
@@ -156,7 +175,7 @@ export function Playback({
   send.current = sync
   const [journal] = useState(() => {
     // Coalesce slow writes, retaining the final position after pause or completion.
-    const pending = new Map<string, { start: number; transcode: boolean }>()
+    const pending = new Map<string, { start: number; transcode: boolean; duration?: number }>()
     let writing = false
     async function flush() {
       writing = true
@@ -168,6 +187,8 @@ export function Playback({
           if (send.current) {
             await send.current('user/resume', { userId, kind, id, ...mark }, undefined, 'PUT')
             void cache.invalidateQueries({ queryKey: ['resume', userId] })
+            if (mark.duration && mark.start >= mark.duration * 0.9)
+              void cache.invalidateQueries({ queryKey: ['watched', userId] })
           }
         } catch {
           /* Local history works when the server is unreachable. */
@@ -175,9 +196,9 @@ export function Playback({
       }
       writing = false
     }
-    return historyFor(userId, (src, start, transcode) => {
+    return historyFor(userId, (src, start, transcode, duration) => {
       if (!send.current || !/\/[0-9a-f-]{36}$/i.test(src)) return
-      pending.set(src, { start, transcode })
+      pending.set(src, { start, transcode, duration })
       if (!writing) void flush()
     })
   })
@@ -538,6 +559,8 @@ function Transport({
   const Element = video ? 'video' : 'audio'
   const offset = source.transcode && !source.hls ? source.start : 0
   const next = queue.index + 1 < queue.tracks.length
+  const length = useRef(total)
+  length.current = total
   // Direct video play waits for the codec check. Audio has no /info endpoint.
   const [checked, setChecked] = useState(!video || source.transcode)
   const known = useRef(false)
@@ -609,7 +632,7 @@ function Transport({
     function flush() {
       const node = media.current
       if (node && !node.ended && node.currentTime > 0)
-        journal.mark(track.src, offset + node.currentTime, source.transcode)
+        journal.mark(track.src, offset + node.currentTime, source.transcode, length.current)
     }
     window.addEventListener('pagehide', flush)
     return () => window.removeEventListener('pagehide', flush)
@@ -691,7 +714,7 @@ function Transport({
       closed = true
       release()
       if (!node.ended && node.currentTime > 0)
-        journal.mark(track.src, offset + node.currentTime, source.transcode)
+        journal.mark(track.src, offset + node.currentTime, source.transcode, length.current)
       node.pause()
       node.removeAttribute('src')
       node.load()
@@ -730,9 +753,11 @@ function Transport({
           const node = event.currentTarget
           const elapsed = offset + node.currentTime
           setPosition(elapsed)
+          // Seeking a paused player also lands here.
+          if (!node.paused) journal.played(track.src)
           if (!node.ended && node.currentTime > 0 && Date.now() - lastSaved.current > 5000) {
             lastSaved.current = Date.now()
-            journal.mark(track.src, elapsed, source.transcode)
+            journal.mark(track.src, elapsed, source.transcode, total)
           }
         }}
         onPlaying={(event) => {
@@ -748,12 +773,13 @@ function Transport({
         onPause={(event) => {
           const node = event.currentTarget
           if (!node.ended && node.currentTime > 0)
-            journal.mark(track.src, offset + node.currentTime, source.transcode)
+            journal.mark(track.src, offset + node.currentTime, source.transcode, total)
           setPlaying(false)
           setWaiting(false)
         }}
-        onEnded={() => {
-          journal.mark(track.src, 0, false, true)
+        onEnded={(event) => {
+          const end = offset + event.currentTarget.currentTime
+          journal.mark(track.src, end, source.transcode, total || end, true)
           if (next) select(queue.index + 1)
         }}
         onError={(event) => {
@@ -881,8 +907,9 @@ function Transport({
   )
 }
 
-type Position = {
+export type Position = {
   id: string
+  itemId?: string | null
   kind: 'stream' | 'movie' | 'episode' | 'audiobook'
   title: string
   subtitle?: string

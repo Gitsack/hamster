@@ -259,9 +259,14 @@ export function SeasonBrowser({
   busy,
   onBusy,
   searching,
+  watched,
+  mark,
   header,
   children,
 }: {
+  /** Watched episodes in the current season. */
+  watched: number
+  mark: ReactNode
   title: string
   showId: string
   request?: Api
@@ -386,6 +391,7 @@ export function SeasonBrowser({
                 <h2>{current.name}</h2>
                 <small>
                   {coverage(current)}
+                  {watched > 0 && ' · ' + watched + ' watched'}
                   {current.upcoming > 0 && ' · ' + current.upcoming + ' upcoming'}
                 </small>
               </div>
@@ -405,6 +411,7 @@ export function SeasonBrowser({
                   Request season <span>({current.remaining})</span>
                 </button>
               )}
+              {mark}
               {request && current.requested && (
                 <button
                   className="unrequest-season"

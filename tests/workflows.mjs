@@ -114,6 +114,17 @@ export async function checkWorkflows(api, db, env, viewer, root, clip) {
     assert.equal((await member('user/resume'))[0].title, 'River')
     await member('user/resume', { ...mark, start: 0 }, 'PUT', 204)
     assert.deepEqual(await member('user/resume'), [])
+    const watched = async (user) => (await user('user/watched')).movies.map((m) => m.id)
+    await member('user/resume', { ...mark, start: 85, duration: 100 }, 'PUT', 204)
+    assert.deepEqual(await watched(member), [])
+    await member('user/resume', { ...mark, start: 90, duration: 100 }, 'PUT', 204)
+    assert.deepEqual(await watched(member), [id])
+    assert.deepEqual(await member('user/resume'), [])
+    assert.deepEqual(await watched(api), [])
+    const unwatch = { userId: viewer.user.id, kind: 'movie', ids: [id], watched: false }
+    await api('user/watched', unwatch, 'PUT', 403)
+    await member('user/watched', unwatch, 'PUT', 204)
+    assert.deepEqual(await watched(member), [])
     console.log(
       'Passed private save, approval, assisted dispatch, local import, availability and playback isolation'
     )

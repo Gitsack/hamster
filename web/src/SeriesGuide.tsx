@@ -1,10 +1,11 @@
 import { useContext, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { BellPlus, BellRing, CalendarClock, CirclePlus, RefreshCw } from 'lucide-react'
+import { BellPlus, BellRing, CalendarClock, CirclePlus, Play, RefreshCw } from 'lucide-react'
 import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
 import { countdown, distance } from './releaseDay'
 import { RefreshShow } from './TvRemoval'
+import { nextUp } from './watched'
 
 export function episodeCode(row: DetailRow) {
   return (
@@ -25,15 +26,22 @@ export function episodeState(row: DetailRow) {
           ? 'Upcoming'
           : 'Missing'
 }
-export function NextEpisode({ rows, show }: { rows: DetailRow[]; show: (row: DetailRow) => void }) {
-  const next = rows
-    .filter((r) => r.seasonNumber && distance(r.airDate) >= 0 && !r.available)
-    .sort((a, b) => distance(a.airDate) - distance(b.airDate))[0]
-  if (!next) return null
+export function NextEpisode({
+  rows,
+  watched,
+  show,
+}: {
+  rows: DetailRow[]
+  watched?: ReadonlyMap<string, string>
+  show: (row: DetailRow) => void
+}) {
+  const up = nextUp(rows, watched)
+  if (!up) return null
+  const next = up.row
   return (
     <button className="episode-upcoming" onClick={() => show(next)}>
-      <CalendarClock />
-      <strong>{countdown(next.airDate)}</strong>
+      {up.ready ? <Play /> : <CalendarClock />}
+      <strong>{up.ready ? 'Next up' : countdown(next.airDate)}</strong>
       <span>
         {episodeCode(next)} · {next.title}
       </span>

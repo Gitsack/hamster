@@ -1,0 +1,77 @@
+/* The eye keeps watched apart from the green tick that means a file is on disk. */
+.watched-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 400;
+}
+.watched-mark svg {
+  width: 14px;
+  height: 14px;
+}
+.watched-progress {
+  width: 90px;
+  height: 4px;
+  accent-color: var(--accent);
+}
+.library-collection .grid .watched-mark {
+  position: absolute;
+  right: 8px;
+  bottom: calc(100% + 8px);
+  border-radius: 7px;
+  background: #0d0e13e0;
+  color: white;
+  padding: 5px 6px;
+}
+.library-collection .grid .watched-mark svg {
+  width: 16px;
+  height: 16px;
+}
+.library-collection .grid .watched-mark span {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.library-collection .grid .watched-progress {
+  position: absolute;
+  inset: auto 0 100%;
+  width: 100%;
+  appearance: none;
+  border: 0;
+  background: #0d0e13b3;
+}
+.library-collection .grid .watched-progress::-webkit-progress-bar {
+  background: #0d0e13b3;
+}
+.library-collection .grid .watched-progress::-webkit-progress-value {
+  background: #a59bff;
+}
+.library-collection .grid .watched-progress::-moz-progress-bar {
+  background: #a59bff;
+}
+.icon.watched-toggle {
+  color: var(--dim);
+}
+.entry .icon.watched-toggle svg {
+  color: inherit !important;
+}
+.icon.watched-toggle[data-watched] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.icon.watched-toggle[data-watched] {
+  color: var(--accent);
+}
+.entry .icon.watched-toggle {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+.watched-error {
+  color: var(--red);
+  font-size: 12px;
+}
+.episode-map button[data-watched][data-state] {
+  background: transparent;
+  color: var(--dim);
+}
