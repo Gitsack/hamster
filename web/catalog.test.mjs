@@ -160,7 +160,14 @@ test('series count issues and list them by date', () => {
   }
   const detail = asDetail('authors', series)
   assert.equal(detail.progress, '1 volume')
-  assert.equal(detail.rows[0].meta, '1990-11-26')
+  assert.equal(
+    detail.rows[0].meta,
+    new Date(1990, 10, 26).toLocaleDateString(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  )
   assert.equal(detail.providerLinked, true)
 })
 

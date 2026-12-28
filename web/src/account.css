@@ -1,5 +1,5 @@
 .account-panel {
-  width: min(100%, 720px);
+  width: min(100%, var(--column-width));
   margin-inline: auto;
 }
 .account-panel > p {

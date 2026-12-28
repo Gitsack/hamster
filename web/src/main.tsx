@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
+import { SkipLink } from './SkipLink'
 import { sections, type Section, type User, type ScanPreview } from './types'
 import { asItem, asDetail, type RecordData } from './catalog'
 
@@ -101,7 +102,11 @@ function Library() {
     : null
   const hash = useSyncExternalStore(subscribe, getRoute)
   const [, part, id] = hash.split('?')[0].split('/')
-  const page = !part ? 'Overview' : toolRoute(part, id, !!user?.isAdmin)
+  const selectedId = /^[a-f0-9-]{36}$/i.test(id ?? '') ? id : undefined
+  const inLibrary = sections.some((key) => key === part) && (!id || !!selectedId)
+  const page = !part
+    ? 'Overview'
+    : (toolRoute(part, id, !!user?.isAdmin) ?? (inLibrary ? undefined : 'Not found'))
   const section =
     sections.find((key) => key === part && (id || enabled.includes(key))) ??
     enabled.find((key) => key !== 'artists' && key !== 'authors') ??
@@ -114,7 +119,6 @@ function Library() {
       void cache.invalidateQueries({ queryKey: ['profile'] })
     }
   }, [page])
-  const selectedId = /^[a-f0-9-]{36}$/i.test(id ?? '') ? id : undefined
   const movies = useQuery({
     queryKey: ['library', user?.id, section],
     enabled: !!user && !page,
@@ -125,7 +129,7 @@ function Library() {
     },
   })
   if (loading) return <p role="status">Opening library…</p>
-  return (
+  const app = (
     <App
       enabled={enabled}
       api={request}
@@ -139,7 +143,7 @@ function Library() {
         context ? <Tools item={item} section={section} context={context} /> : null
       }
       section={section}
-      selectedId={selectedId}
+      selectedId={page ? undefined : selectedId}
       navigate={navigate}
       key={user?.id ?? 'guest'}
       user={user}
@@ -170,6 +174,12 @@ function Library() {
         request<ScanPreview>('scan-preview', { rootFolderId, lookup })
       }
     />
+  )
+  return (
+    <>
+      {user && <SkipLink />}
+      {app}
+    </>
   )
 }
 

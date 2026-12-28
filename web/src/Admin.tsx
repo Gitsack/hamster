@@ -13,6 +13,7 @@ import {
   ArrowUp,
 } from 'lucide-react'
 import type { Api } from './api'
+import { clientNames } from './labels'
 import './admin.css'
 
 const tabs = {
@@ -60,14 +61,6 @@ const labels: Partial<Record<Page, string>> = {
   indexers: 'indexer',
   downloadclients: 'client',
   users: 'user',
-}
-const clients = {
-  sabnzbd: 'SABnzbd',
-  nzbget: 'NZBGet',
-  qbittorrent: 'qBittorrent',
-  transmission: 'Transmission',
-  deluge: 'Deluge',
-  rtorrent: 'rTorrent',
 }
 const presets: Record<Kind, string[]> = {
   movies: [
@@ -251,7 +244,7 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
         filtered.map((row) => {
           const title = row.fullName || row.name || row.email || 'Enabled libraries'
           const note = row.enabledMediaTypes?.map((k) => media[k]).join(' · ') || summary(row)
-          const client = clients[row.type as keyof typeof clients]
+          const client = clientNames[row.type ?? '']
           const detail = connections
             ? [
                 client || (row.type === 'prowlarr' ? 'Prowlarr' : 'Newznab'),
@@ -650,7 +643,7 @@ function Editor({
                     onChange={(e) => setType(e.target.value)}
                     disabled={!!row.id}
                   >
-                    {Object.entries(clients).map(([v, n]) => (
+                    {Object.entries(clientNames).map(([v, n]) => (
                       <option key={v} value={v}>
                         {n}
                       </option>

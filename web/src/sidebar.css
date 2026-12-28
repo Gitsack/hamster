@@ -15,7 +15,7 @@
 }
 .content-pane > .wrap,
 .content-pane > header .wrap {
-  width: min(calc(100% - 64px), 1480px);
+  width: min(calc(100% - 64px), var(--page-width));
 }
 .content-pane > header .wrap {
   gap: 12px;
@@ -294,7 +294,7 @@
 .ws-body[data-settings='true'],
 .settings-overview,
 .library-search {
-  max-width: 860px;
+  max-width: var(--column-width);
   margin-inline: auto;
 }
 .ws-body > .section-tabs {

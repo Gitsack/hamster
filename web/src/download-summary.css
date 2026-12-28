@@ -10,7 +10,7 @@
   color: var(--red);
 }
 .download-flyout {
-  inset: 56px max(16px, calc((100vw - 1480px) / 2)) auto auto;
+  inset: 56px max(16px, calc((100vw - var(--page-width)) / 2)) auto auto;
   width: min(354px, 100vw - 32px);
   max-height: calc(100dvh - 74px);
   margin: 0;

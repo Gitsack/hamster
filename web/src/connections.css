@@ -1,5 +1,5 @@
 .simkl-connection {
-  max-width: 680px;
+  max-width: var(--column-width);
   margin-inline: auto;
   display: grid;
   gap: 14px;

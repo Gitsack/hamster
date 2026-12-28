@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Cable, RefreshCw } from 'lucide-react'
 import type { Api } from './api'
+import { TimeAgo } from './TimeAgo'
+import { clientNames } from './labels'
 import './search.css'
 
 type Props = { request: Api; writable: boolean }
@@ -170,7 +172,11 @@ export default function Prowlarr({ request, writable }: Props) {
           )}
         </form>
       )}
-      {cfg?.lastSyncedAt && <p>Last sync · {new Date(cfg.lastSyncedAt).toLocaleString()}</p>}
+      {cfg?.lastSyncedAt && (
+        <p>
+          Last synced <TimeAgo date={cfg.lastSyncedAt} />
+        </p>
+      )}
       {snapshot && (
         <ul>
           {snapshot.indexers.map((i) => (
@@ -214,7 +220,7 @@ export default function Prowlarr({ request, writable }: Props) {
               ?.filter((i) => i.type !== 'rtorrent')
               .map((i) => (
                 <option key={i.id} value={'downloadclients:' + i.id}>
-                  {i.name} · {i.type}
+                  {i.name} · {clientNames[i.type] ?? i.type}
                 </option>
               ))}
           </select>

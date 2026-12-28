@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, Disc3, Film, Tv, RefreshCw, Search, ArrowRight } from 'lucide-react'
 import type { Context } from './Tools'
+import { formatDate } from './formatDate'
 import './automation.css'
 
 const libraries = [
@@ -342,10 +343,7 @@ export default function Automation({ context }: { context: Context }) {
             <a href={'#/' + row.section + '/' + row.parentId}>{row.title}</a>
             <p>
               <strong>{labels[row.phase]}</strong> · {row.upgrade ? 'Upgrade' : 'Request'} ·{' '}
-              {new Date(row.checkedAt).toLocaleString(undefined, {
-                dateStyle: 'short',
-                timeStyle: 'short',
-              })}
+              {formatDate(row.checkedAt, 'long')}
             </p>
             {row.release && (
               <>

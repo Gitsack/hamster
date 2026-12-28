@@ -269,9 +269,6 @@
 .library-collection .list .poster {
   border-radius: 6px;
 }
-.library-collection .list .poster span {
-  display: none;
-}
 .library-collection .list .genres {
   font-weight: 400;
   color: var(--dim);
@@ -364,9 +361,6 @@
   padding: 6px 7px 8px;
 }
 .library-collection .compact .movie strong {
-  font-size: 12px;
-}
-.library-collection .compact .poster span {
   font-size: 12px;
 }
 /* Three across leaves room for the cover, title and status. The rest is one tap away. */

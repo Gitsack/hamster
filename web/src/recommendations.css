@@ -1,5 +1,5 @@
 .rec-view {
-  max-width: 860px;
+  max-width: var(--column-width);
   margin-inline: auto;
 }
 .rec-bar,

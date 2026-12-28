@@ -11,6 +11,7 @@ import {
   Image as Artwork,
 } from 'lucide-react'
 import type { Api } from './api'
+import { formatDate } from './formatDate'
 import type { User } from './types'
 import './recommendations.css'
 import { Deck, StartStage, types, type Card, type Kind, type Decision } from './Deck'
@@ -419,7 +420,7 @@ export default function Recommendations({ request, writable, user, compact = fal
         <>
           <p className="rec-note">
             {personal && data.builtAt
-              ? 'Recommendations from ' + new Date(data.builtAt).toLocaleDateString() + ' · '
+              ? 'Recommendations from ' + formatDate(data.builtAt) + ' · '
               : ''}
             {writable ? 'Only you can see your saves and skips.' : 'Your lists are read only.'}
           </p>

@@ -95,7 +95,7 @@ export type Props = {
   writable?: boolean
   checkSession?: () => Promise<void>
   context?: import('./Tools').Context
-  page?: import('./Tools').Page
+  page?: import('./navigation').Route
   actions?: (item: ItemDetail, section: Section) => ReactNode
   section: Section
   selectedId?: string

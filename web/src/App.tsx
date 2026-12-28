@@ -6,6 +6,7 @@ import { BulkBar } from './BulkEdit'
 import { toggleRange } from './selection'
 import { DownloadIndicator } from './DownloadSummary'
 import { CoverAction } from './CoverAction'
+import { formatDate } from './formatDate'
 import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
 import {
@@ -345,10 +346,7 @@ function Poster({ movie, section }: { movie: LibraryItem; section: Section }) {
           onError={() => setFailed(src)}
         />
       ) : (
-        <>
-          <Icon />
-          <span>{movie.title}</span>
-        </>
+        <Icon />
       )}
     </span>
   )
@@ -565,6 +563,7 @@ function Details({
 }) {
   const [item, setItem] = useState<ItemDetail>()
   const [error, setError] = useState('')
+  const [gone, setGone] = useState(false)
   const [attempt, retry] = useState(0)
   const watch = useWatchStates(section, context)
   const transfer = useTransfers(section, context).get(id)
@@ -576,7 +575,9 @@ function Details({
         if (active) setItem(result)
       })
       .catch((err) => {
-        if (active) setError(message(err))
+        if (!active) return
+        setGone(err?.status === 404)
+        setError(message(err))
       })
     return () => {
       active = false
@@ -585,19 +586,26 @@ function Details({
   const data = item ?? movie
   if (!data)
     return error ? (
-      <p role="alert">
-        {error} <button onClick={() => retry(attempt + 1)}>Retry</button>
+      <p className="detail-pending" role="alert">
+        {error}{' '}
+        {gone ? (
+          <button onClick={() => navigate(section)}>Back to library</button>
+        ) : (
+          <button onClick={() => retry(attempt + 1)}>Retry</button>
+        )}
       </p>
     ) : (
-      <p role="status">Loading details…</p>
+      <p className="detail-pending" role="status">
+        Loading details…
+      </p>
     )
   const creator = data.creator
   const facts = [...(item?.facts ?? [])]
   if (isCreator(section) || section === 'movies' || section === 'tvshows')
-    facts.push({ label: 'Monitored', value: data.monitored ? 'Yes' : 'No' })
+    facts.push({ label: 'Following', value: data.monitored ? 'Yes' : 'No' })
   if (!isCreator(section)) facts.push({ label: 'Requested', value: data.requested ? 'Yes' : 'No' })
   if (data.addedAt)
-    facts.push({ label: 'Added', value: new Date(data.addedAt).toLocaleDateString() })
+    facts.push({ label: 'Added', value: formatDate(data.addedAt) })
   return (
     <>
       <RefreshShow.Provider
@@ -925,9 +933,8 @@ function sortDetail(movie: LibraryItem, sort: string, files: boolean) {
       .join(' · ')
   const imported = sort === 'Recently Imported'
   if (imported || sort === 'Recently Added' || sort === 'Oldest Added') {
-    const date = Date.parse((imported ? movie.fileAddedAt : movie.addedAt) ?? '')
-    if (Number.isFinite(date))
-      return (imported ? 'Imported ' : 'Added ') + new Date(date).toLocaleDateString()
+    const date = formatDate(imported ? movie.fileAddedAt : movie.addedAt)
+    if (date) return (imported ? 'Imported ' : 'Added ') + date
   }
 }
 
@@ -1399,7 +1406,7 @@ function Collection({
               remember({ group: name })
             }}
           >
-            {name}
+            {name === 'Monitored' ? 'Following' : name === 'Unmonitored' ? 'Not following' : name}
             <span>{count}</span>
           </button>
         ))}

@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, ListChecks, LoaderCircle, Search } from 'lucide-react'
 import type { Context } from './Tools'
-import { age } from './releaseDay'
+import { formatDate } from './formatDate'
 import { useSort } from './useSort'
 import { grouped, outcome, type Kind, type Wanted } from './wanted'
 import './home.css'
@@ -108,7 +108,7 @@ function Row({
               : row.downloading
                 ? 'Downloading'
                 : check
-                  ? ['Last searched ' + age(check.checkedAt), !match && result]
+                  ? ['Last searched ' + formatDate(check.checkedAt, 'relative'), !match && result]
                       .filter(Boolean)
                       .join(' · ')
                   : 'Not searched yet'}

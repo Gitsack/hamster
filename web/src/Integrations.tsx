@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Plus, ChevronRight } from 'lucide-react'
 import type { Api } from './api'
+import { formatDate } from './formatDate'
 import './integrations.css'
 
 const tabs = { webhooks: 'Webhooks', notifications: 'Notifications', mediaservers: 'Media servers' }
@@ -451,7 +452,7 @@ function Panel({ page, request, writable }: Props & { page: Resource }) {
                   <div key={h.id} className="integration-row">
                     <span>
                       {h.name} · {h.eventType}
-                      <small>{new Date(h.createdAt).toLocaleString()}</small>
+                      <small>{formatDate(h.createdAt, 'long')}</small>
                     </span>
                     <strong className={h.success ? 'ok' : 'fail'}>
                       {h.success ? 'Delivered' : 'Failed'}

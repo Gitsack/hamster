@@ -8,7 +8,7 @@ import type { Context } from './Tools'
 import { DownloadSummary } from './DownloadSummary'
 import { DetailStrip } from './DetailStrip'
 import { SetupChecklist, useSetup } from './SetupChecklist'
-import { age } from './releaseDay'
+import { TimeAgo } from './TimeAgo'
 import './home.css'
 import { artworkBox, artworkUrl } from './artwork'
 
@@ -76,7 +76,7 @@ function Recent({ item, request }: { item: Addition; request: Context['request']
         />
       )}
       <strong>{item.title}</strong>
-      <time dateTime={item.imported}>{age(item.imported)}</time>
+      <TimeAgo date={item.imported} />
     </a>
   )
 }
