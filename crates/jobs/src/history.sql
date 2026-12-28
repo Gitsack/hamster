@@ -1,15 +1,21 @@
 WITH filtered AS (
     SELECT h.* FROM history h
+    LEFT JOIN episodes he ON he.id=h.episode_id
     WHERE (cardinality($1::text[]) = 0 OR event_type = ANY($1))
     AND ($2::uuid IS NULL OR movie_id=$2)
-    AND ($3::uuid IS NULL OR tv_show_id=$3)
+    -- Older rows can carry only the episode, so scope by the episode's show too.
+    AND ($3::uuid IS NULL OR coalesce(h.tv_show_id,he.tv_show_id)=$3)
+    AND ($12::int IS NULL OR he.season_number=$12)
     AND ($4::uuid IS NULL OR episode_id=$4)
     AND ($5::uuid IS NULL OR album_id=$5)
     AND ($6::uuid IS NULL OR book_id=$6)
+    AND ($10::uuid IS NULL OR h.artist_id=$10
+        OR EXISTS(SELECT 1 FROM albums a WHERE a.id=h.album_id AND a.artist_id=$10))
+    AND ($11::uuid IS NULL OR EXISTS(SELECT 1 FROM books b WHERE b.id=h.book_id AND b.author_id=$11))
     AND ($9::text = '' OR strpos(lower(h.source_title),lower($9)) > 0
         OR EXISTS(SELECT 1 FROM movies m WHERE m.id=h.movie_id AND strpos(lower(m.title),lower($9))>0)
-        OR EXISTS(SELECT 1 FROM episodes e WHERE e.id=h.episode_id AND strpos(lower(e.title),lower($9))>0)
-        OR EXISTS(SELECT 1 FROM tv_shows s WHERE s.id=coalesce(h.tv_show_id,(SELECT e.tv_show_id FROM episodes e WHERE e.id=h.episode_id)) AND strpos(lower(s.title),lower($9))>0)
+        OR strpos(lower(he.title),lower($9)) > 0
+        OR EXISTS(SELECT 1 FROM tv_shows s WHERE s.id=coalesce(h.tv_show_id,he.tv_show_id) AND strpos(lower(s.title),lower($9))>0)
         OR EXISTS(SELECT 1 FROM albums a WHERE a.id=h.album_id AND strpos(lower(a.title),lower($9))>0)
         OR EXISTS(SELECT 1 FROM books b WHERE b.id=h.book_id AND strpos(lower(b.title),lower($9))>0))
 ), page AS (

@@ -69,6 +69,9 @@ struct Filter {
     episode_id: Option<Uuid>,
     album_id: Option<Uuid>,
     book_id: Option<Uuid>,
+    artist_id: Option<Uuid>,
+    author_id: Option<Uuid>,
+    season_number: Option<i32>,
 }
 impl Filter {
     fn limit(&self) -> i64 {
@@ -199,6 +202,12 @@ async fn history(
     Extension(user): Extension<User>,
     Query(f): Query<Filter>,
 ) -> Reply {
+    if f.season_number.is_some() && f.tv_show_id.is_none() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "seasonNumber requires tvShowId",
+        ));
+    }
     let events = f
         .event_type
         .as_deref()
@@ -218,7 +227,8 @@ async fn history(
             )
         })
         .collect::<Vec<_>>();
-    let sql = scoped(include_str!("history.sql"), &user, 10);
+    // $10 to $12 are the artist, author and season filters.
+    let sql = scoped(include_str!("history.sql"), &user, 13);
     let mut query = sqlx::query_as::<_, (i64, Value)>(&sql)
         .bind(events)
         .bind(f.movie_id)
@@ -228,7 +238,10 @@ async fn history(
         .bind(f.book_id)
         .bind(f.limit())
         .bind(f.offset())
-        .bind(f.q.as_deref().map(str::trim).unwrap_or(""));
+        .bind(f.q.as_deref().map(str::trim).unwrap_or(""))
+        .bind(f.artist_id)
+        .bind(f.author_id)
+        .bind(f.season_number);
     if !user.is_admin {
         query = query.bind(user.id);
     }

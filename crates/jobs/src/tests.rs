@@ -908,3 +908,132 @@ async fn member_queries_do_not_compare_every_download_with_every_request() {
         println!("{name} read {read} rows");
     }
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
+async fn history_scopes_to_artist_author_and_season() {
+    // One session with shadow tables, so the fixture never touches real rows.
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE history (LIKE public.history INCLUDING DEFAULTS);
+        CREATE TEMP TABLE movies (LIKE public.movies INCLUDING DEFAULTS);
+        CREATE TEMP TABLE tv_shows (LIKE public.tv_shows INCLUDING DEFAULTS);
+        CREATE TEMP TABLE episodes (LIKE public.episodes INCLUDING DEFAULTS);
+        CREATE TEMP TABLE albums (LIKE public.albums INCLUDING DEFAULTS);
+        CREATE TEMP TABLE books (LIKE public.books INCLUDING DEFAULTS);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let [show, other_show, s1e1, s2e1, other_ep] = [(); 5].map(|_| Uuid::new_v4());
+    let [artist, album, other_album, author, book, other_book] = [(); 6].map(|_| Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO tv_shows(id,title,created_at) VALUES($1,'Show',now()),($2,'Other show',now())",
+    )
+    .bind(show)
+    .bind(other_show)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO episodes(id,tv_show_id,season_id,season_number,episode_number,title,created_at)
+         VALUES($1,$4,gen_random_uuid(),1,1,'Pilot',now()),($2,$4,gen_random_uuid(),2,1,'Return',now()),
+               ($3,$5,gen_random_uuid(),1,1,'Elsewhere',now())",
+    )
+    .bind(s1e1).bind(s2e1).bind(other_ep).bind(show).bind(other_show)
+    .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO albums(id,artist_id,title,created_at) VALUES($1,$3,'Record',now()),($2,gen_random_uuid(),'Not theirs',now())")
+        .bind(album).bind(other_album).bind(artist).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO books(id,author_id,title,created_at) VALUES($1,$3,'Novel',now()),($2,gen_random_uuid(),'Not theirs',now())")
+        .bind(book).bind(other_book).bind(author).execute(&pool).await.unwrap();
+    // Season 1 carries the show; season 2 is a legacy row with only the episode.
+    sqlx::query(
+        "INSERT INTO history(event_type,source_title,tv_show_id,episode_id,album_id,artist_id,book_id,created_at) VALUES
+         ('grabbed','Show.S01E01',$1,$2,NULL,NULL,NULL,now()),
+         ('import_failed','Show.S02E01',NULL,$3,NULL,NULL,NULL,now()),
+         ('grabbed','Other.S01E01',$4,$5,NULL,NULL,NULL,now()),
+         ('grabbed','Record',NULL,NULL,$6,NULL,NULL,now()),
+         ('grabbed','Discography',NULL,NULL,NULL,$7,NULL,now()),
+         ('grabbed','Not theirs',NULL,NULL,$8,NULL,NULL,now()),
+         ('download_failed','Novel',NULL,NULL,NULL,NULL,$9,now()),
+         ('grabbed','Not theirs',NULL,NULL,NULL,NULL,$10,now())",
+    )
+    .bind(show).bind(s1e1).bind(s2e1).bind(other_show).bind(other_ep)
+    .bind(album).bind(artist).bind(other_album).bind(book).bind(other_book)
+    .execute(&pool).await.unwrap();
+    let titles = |filter: Filter| {
+        let pool = pool.clone();
+        async move {
+            let page = history(State(pool), operator(), Query(filter))
+                .await
+                .unwrap()
+                .0;
+            let mut titles: Vec<String> = page["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["sourceTitle"].as_str().unwrap().to_owned())
+                .collect();
+            titles.sort();
+            assert_eq!(page["meta"]["total"], titles.len());
+            titles
+        }
+    };
+    assert_eq!(
+        titles(Filter {
+            tv_show_id: Some(show),
+            ..Default::default()
+        })
+        .await,
+        ["Show.S01E01", "Show.S02E01"]
+    );
+    assert_eq!(
+        titles(Filter {
+            tv_show_id: Some(show),
+            season_number: Some(2),
+            ..Default::default()
+        })
+        .await,
+        ["Show.S02E01"]
+    );
+    assert_eq!(
+        titles(Filter {
+            artist_id: Some(artist),
+            ..Default::default()
+        })
+        .await,
+        ["Discography", "Record"]
+    );
+    assert_eq!(
+        titles(Filter {
+            author_id: Some(author),
+            ..Default::default()
+        })
+        .await,
+        ["Novel"]
+    );
+    assert_eq!(
+        titles(Filter {
+            author_id: Some(author),
+            event_type: Some("grabbed".into()),
+            ..Default::default()
+        })
+        .await,
+        Vec::<String>::new()
+    );
+    let orphan = history(
+        State(pool.clone()),
+        operator(),
+        Query(Filter {
+            season_number: Some(1),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(orphan.0, StatusCode::BAD_REQUEST);
+}
