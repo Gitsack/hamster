@@ -12,6 +12,7 @@ import {
   Files,
   ChevronDown,
   Trash2,
+  Pencil,
 } from 'lucide-react'
 import type { Route } from './navigation'
 export type { Page } from './navigation'
@@ -57,6 +58,7 @@ const Activity = lazy(() => import('./Activity'))
 const Admin = lazy(() => import('./Admin'))
 const Search = lazy(() => import('./Search'))
 const Imports = lazy(() => import('./Imports'))
+const EditItem = lazy(() => import('./EditItem'))
 export type Context = {
   request: Api
   writable: boolean
@@ -268,6 +270,7 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
   const [error, setError] = useState('')
   const cache = useQueryClient()
   const [reviewShow, setReviewShow] = useState(false)
+  const [editing, setEditing] = useState(false)
   const removable =
     !item.hasFile && !item.rows?.length && !(creator ? item.monitored : item.requested)
   async function remove() {
@@ -356,6 +359,12 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
             />
           </Suspense>
         )}
+        {manage && (
+          <button aria-haspopup="dialog" onClick={() => setEditing(true)}>
+            <Pencil />
+            Edit
+          </button>
+        )}
         {manage && (creator || video) && (
           <button disabled={busy} aria-pressed={item.monitored} onClick={() => change('monitored')}>
             <Bell />
@@ -393,6 +402,17 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
           </Suspense>
         )}
       </div>
+      {editing && manage && (
+        <Suspense fallback={null}>
+          <EditItem
+            request={request}
+            item={item}
+            section={section}
+            refresh={refresh}
+            close={() => setEditing(false)}
+          />
+        </Suspense>
+      )}
       {reviewShow && manage && section === 'tvshows' && (
         <TvRemoval
           request={request}

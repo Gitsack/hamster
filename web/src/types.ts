@@ -110,3 +110,25 @@ export type Props = {
   roots: () => Promise<{ id: string; name: string }[]>
   scan: (id: string, lookup: boolean) => Promise<ScanPreview>
 }
+/** GET /{movies,tvshows,artists,authors}/{id}/settings */
+export type TitleSettings = {
+  qualityProfileId: string | null
+  rootFolderId: string | null
+  rootFolderPath: string | null
+  monitored: boolean
+  mediaType: string
+  files: number
+  bytes: number
+  /** Present with ?rootFolderId= for a different folder. */
+  move?: {
+    rootFolderId: string
+    from: string | null
+    to: string
+    files?: number
+    bytes?: number
+    present?: number
+    missing?: number
+    conflicts?: string[]
+    unavailable?: string
+  }
+}

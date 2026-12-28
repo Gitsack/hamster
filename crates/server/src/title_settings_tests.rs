@@ -72,6 +72,36 @@ async fn fixture() -> Fixture {
     }
 }
 
+impl Fixture {
+    /// Remove every row this fixture created, so other suites see a clean library.
+    async fn cleanup(&self, creators: &[Uuid]) {
+        let roots = vec![self.old, self.new, self.tv];
+        sqlx::query("DELETE FROM media_versions WHERE movie_id IN (SELECT id FROM movies WHERE root_folder_id=ANY($1))")
+            .bind(&roots).execute(&self.pool).await.unwrap();
+        for sql in [
+            "DELETE FROM movies WHERE root_folder_id=ANY($1)",
+            "DELETE FROM tv_shows WHERE root_folder_id=ANY($1)",
+            "DELETE FROM artists WHERE id=ANY($1)",
+            "DELETE FROM authors WHERE id=ANY($1)",
+            "DELETE FROM root_folders WHERE id=ANY($1)",
+            "DELETE FROM quality_profiles WHERE id=ANY($1)",
+        ] {
+            let ids = if sql.contains("artists") || sql.contains("authors") {
+                creators.to_vec()
+            } else if sql.contains("quality") {
+                vec![self.movie_profile, self.tv_profile]
+            } else {
+                roots.clone()
+            };
+            sqlx::query(sql)
+                .bind(ids)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+    }
+}
+
 /// A movie in the old folder with a file and a ready version on disk.
 async fn movie(f: &Fixture, name: &str) -> Uuid {
     let id = Uuid::new_v4();
@@ -190,6 +220,7 @@ async fn validates_media_type_and_move_choice() {
     assert_eq!(body["qualityProfileId"], json!(f.movie_profile));
     assert_eq!(body["monitored"], true);
     assert_eq!(body["rootFolderId"], json!(f.old));
+    f.cleanup(&[]).await;
 }
 
 #[tokio::test]
@@ -212,6 +243,7 @@ async fn keep_files_only_updates_the_folder() {
     assert_eq!(root_of(&f, id).await, Some(f.new));
     assert!(f.media.join("movies/Keep/Film.mkv").exists());
     assert!(!f.media.join("archive/Keep").exists());
+    f.cleanup(&[]).await;
 }
 
 #[tokio::test]
@@ -259,6 +291,7 @@ async fn move_files_previews_then_moves_everything() {
         b"copy"
     );
     assert!(!f.media.join("movies/Move").exists());
+    f.cleanup(&[]).await;
 }
 
 #[tokio::test]
@@ -327,6 +360,7 @@ async fn conflicts_move_nothing() {
     assert_eq!(body["conflicts"], json!(["Shared/Film.mkv"]));
     assert!(f.media.join("movies/Shared/Film.mkv").exists());
     assert_eq!(root_of(&f, other).await, Some(f.old));
+    f.cleanup(&[]).await;
 }
 
 #[tokio::test]
@@ -394,4 +428,5 @@ async fn creators_and_shows_list_their_files() {
             .await
             .unwrap();
     assert!(since.is_some());
+    f.cleanup(&[artist, author]).await;
 }
