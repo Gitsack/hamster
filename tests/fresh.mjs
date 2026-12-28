@@ -186,6 +186,25 @@ try {
     jobs: false,
     media: ['music', 'movies', 'tv', 'books'],
   })
+  // A fresh install starts with conventional profiles, and new titles get the first per media type.
+  const seeded = await api('qualityprofiles')
+  assert.deepEqual(seeded.map((p) => p.mediaType + ' ' + p.name).sort(), [
+    'books Audiobook',
+    'books eBook',
+    'movies HD-1080p',
+    'movies Ultra-HD',
+    'music Lossless',
+    'music Standard',
+    'tv HD-1080p',
+    'tv Ultra-HD',
+  ])
+  const starter = (media, name) => seeded.find((p) => p.mediaType === media && p.name === name).id
+  assert.deepEqual(await api('qualityprofiles/defaults'), {
+    movies: starter('movies', 'HD-1080p'),
+    tv: starter('tv', 'HD-1080p'),
+    music: starter('music', 'Standard'),
+    books: starter('books', 'eBook'),
+  })
   const memberEmail = 'member@example.test'
   const member = await api('users', { email: memberEmail, password, isAdmin: false }, 'POST', 201)
   await api('settings/local-access', { userId: member.id, enabled: true }, 'PUT')

@@ -173,6 +173,8 @@ impl Input {
             entries: std::mem::take(&mut self.entries),
             number: self.number,
             fetch_tracks: self.fetch_tracks,
+            requester: None,
+            defaulted: false,
         })
     }
 
@@ -325,8 +327,8 @@ impl DeckRequest {
     }
 
     pub async fn apply(self, conn: &mut sqlx::PgConnection) -> Result<Uuid, Error> {
-        if let Some((input, addition, groups)) = self.addition {
-            let id = store::insert(conn, &addition, &groups).await?;
+        if let Some((input, mut addition, groups)) = self.addition {
+            let id = store::insert(conn, &mut addition, &groups).await?;
             input.configure(conn, self.kind, id).await?;
             return Ok(id);
         }
@@ -346,6 +348,7 @@ impl DeckRequest {
 async fn create(
     Extension(kind): Extension<Kind>,
     State(pool): State<PgPool>,
+    user: Option<Extension<hamster_auth::User>>,
     Json(mut input): Json<Input>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
     if input.song.is_some() {
@@ -389,9 +392,10 @@ async fn create(
         tx.commit().await.map_err(db)?;
     }
     let mut addition = input.addition(&pool, kind, source).await?;
+    addition.requester = user.map(|u| u.id);
     let groups = prepare(&pool, &mut addition).await?;
     let mut tx = pool.begin().await.map_err(db)?;
-    let id = store::insert(&mut tx, &addition, &groups).await?;
+    let id = store::insert(&mut tx, &mut addition, &groups).await?;
     let reply = input.configure(&mut tx, kind, id).await?;
     tx.commit().await.map_err(db)?;
     Ok((StatusCode::CREATED, Json(reply)))

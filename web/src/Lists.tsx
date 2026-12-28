@@ -331,7 +331,7 @@ function ListForm({
       <label>
         Quality profile
         <select name="profile" key={'profile' + media} defaultValue={row?.qualityProfileId ?? ''}>
-          <option value="">No profile</option>
+          <option value="">Library default</option>
           {profiles.data?.filter(compatible).map((f) => (
             <option key={f.id} value={f.id}>
               {f.name}

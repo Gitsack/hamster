@@ -180,14 +180,26 @@ def check_discovery(page):
     check_width(page)
     page.get_by_label('Close library options').click()
     assert not additions
+    # With profiles, the dialog preselects what the server would apply and offers no "None".
+    page.unroute('**/api/v1/qualityprofiles')
+    page.route('**/api/v1/qualityprofiles',lambda r:r.fulfill(json=[
+        dict(id='any',name='Any',mediaType=None),dict(id='hd',name='HD-1080p',mediaType='movies'),
+        dict(id='uhd',name='Ultra-HD',mediaType='movies'),dict(id='series',name='Series',mediaType='tv')]))
+    page.route('**/api/v1/qualityprofiles/defaults',lambda r:r.fulfill(json=dict(movies='uhd',tv='series')))
     page.get_by_role('button',name='Add to library').click()
+    profile=form.get_by_label('Quality profile')
+    profile.wait_for()
+    assert profile.input_value()=='uhd'
+    assert profile.locator('option').evaluate_all('os=>os.map(o=>o.value)')==['any','hd','uhd']
+    check_width(page)
     form.locator('summary').click()
     form.get_by_label('Year (optional)').fill('2025')
     form.get_by_role('button',name='Add to library').click()
     form.wait_for(state='detached')
     assert len(additions)==1 and additions[0]['title']=='Long Way Home'
     assert additions[0]['year']==2025 and additions[0]['rootFolderId']=='films'
-    assert 'qualityProfileId' not in additions[0]
+    assert additions[0]['qualityProfileId']=='uhd',additions
+    page.unroute('**/api/v1/qualityprofiles/defaults')
     for path in ('discovery','rootfolders','qualityprofiles'):
         page.unroute('**/api/v1/'+path)
     assert page.get_by_label('Search catalog').input_value()=='Long way'

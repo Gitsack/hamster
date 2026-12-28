@@ -9,7 +9,7 @@ pub use show::alternate_titles;
 mod store;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Query, State},
     http::StatusCode,
     routing::{get, post},
@@ -97,6 +97,12 @@ struct Addition {
     number: Option<i32>,
     #[serde(default)]
     fetch_tracks: bool,
+    /// Whose saved default profile applies when the request names none.
+    #[serde(skip)]
+    requester: Option<Uuid>,
+    /// The profile came from the default, not from the request.
+    #[serde(skip)]
+    defaulted: bool,
 }
 
 struct Group {
@@ -180,11 +186,13 @@ async fn search(
 
 async fn add(
     State(pool): State<PgPool>,
+    user: Option<Extension<hamster_auth::User>>,
     Json(mut item): Json<Addition>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
+    item.requester = user.map(|u| u.id);
     let groups = prepare(&pool, &mut item).await?;
     let mut tx = pool.begin().await.map_err(db)?;
-    let id = store::insert(&mut tx, &item, &groups).await?;
+    let id = store::insert(&mut tx, &mut item, &groups).await?;
     tx.commit().await.map_err(db)?;
     Ok((StatusCode::CREATED, Json(json!({"id":id}))))
 }
@@ -250,6 +258,8 @@ pub async fn import_video(
         entries: Vec::new(),
         number: None,
         fetch_tracks: false,
+        requester: None,
+        defaulted: false,
     };
     addition.validate()?;
     let table = if is_show { "tv_shows" } else { "movies" };
@@ -268,7 +278,7 @@ pub async fn import_video(
     {
         return Ok(false);
     }
-    let id = match store::insert(conn, &addition, &[]).await {
+    let id = match store::insert(conn, &mut addition, &[]).await {
         Err((StatusCode::CONFLICT, _)) => return Ok(false),
         result => result?,
     };
@@ -337,6 +347,9 @@ mod tests {
             .await?;
         }
         let root:Uuid=sqlx::query_scalar("INSERT INTO root_folders(name,path,created_at) VALUES('Library','/test',now()) RETURNING id").fetch_one(&db).await?;
+        // An addition without a profile gets the default, never null.
+        let any:Uuid=sqlx::query_scalar("INSERT INTO quality_profiles(name,cutoff,created_at) VALUES('Any',1,now()) RETURNING id").fetch_one(&db).await?;
+        let hd:Uuid=sqlx::query_scalar("INSERT INTO quality_profiles(name,media_type,cutoff,created_at) VALUES('HD','movies',2,now()) RETURNING id").fetch_one(&db).await?;
         for kind in [Movies, Tvshows, Artists, Albums, Authors, Books] {
             let mut data = json!({"kind":kind,"rootFolderId":root,"title":"Test","year":2024,"creator":"Test"});
             if matches!(kind, Tvshows | Albums) {
@@ -344,6 +357,7 @@ mod tests {
             }
             let (status, _) = add(
                 State(db.clone()),
+                None,
                 Json(serde_json::from_value(data.clone()).unwrap()),
             )
             .await
@@ -352,6 +366,7 @@ mod tests {
             assert_eq!(
                 add(
                     State(db.clone()),
+                    None,
                     Json(serde_json::from_value(data).unwrap())
                 )
                 .await
@@ -360,6 +375,42 @@ mod tests {
                 StatusCode::CONFLICT
             );
         }
+        for (table, profile) in [
+            ("movies", hd),
+            ("tv_shows", any),
+            ("artists", any),
+            ("authors", any),
+        ] {
+            assert_eq!(
+                sqlx::query_scalar::<_, Vec<Option<Uuid>>>(&format!(
+                    "SELECT array_agg(quality_profile_id) FROM {table}"
+                ))
+                .fetch_one(&db)
+                .await?,
+                [Some(profile)],
+                "{table}"
+            );
+        }
+        // An explicit choice is kept.
+        let (_, Json(chosen)) = add(
+            State(db.clone()),
+            None,
+            Json(
+                serde_json::from_value(json!({"kind":Movies,"rootFolderId":root,"title":"Chosen","qualityProfileId":any}))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT quality_profile_id FROM movies WHERE id=$1"
+            )
+            .bind(Uuid::deserialize(&chosen["id"]).unwrap())
+            .fetch_one(&db)
+            .await?,
+            Some(any)
+        );
         for (table, n) in [
             ("episodes", 2),
             ("tracks", 2),
@@ -373,6 +424,30 @@ mod tests {
                 n
             );
         }
+        // An existing creator without a profile is not rewritten by a defaulted addition.
+        sqlx::query("INSERT INTO artists(name,sort_name,root_folder_id,created_at) VALUES('Legacy','legacy',$1,now())")
+            .bind(root)
+            .execute(&db)
+            .await?;
+        let (status, _) = add(
+            State(db.clone()),
+            None,
+            Json(
+                serde_json::from_value(json!({"kind":Albums,"rootFolderId":root,"title":"Old Songs","creator":"Legacy"}))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT quality_profile_id FROM artists WHERE name='Legacy'"
+            )
+            .fetch_one(&db)
+            .await?,
+            None
+        );
         db.close().await;
         Ok(())
     }

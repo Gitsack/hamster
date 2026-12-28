@@ -49,14 +49,19 @@ export function LibraryDialog({
   const options = useQuery({
     queryKey: ['discovery-options'],
     queryFn: ({ signal }) =>
-      Promise.all(
-        ['rootfolders', 'qualityprofiles'].map((path) => request<Choice[]>(path, undefined, signal))
-      ),
+      Promise.all([
+        request<Choice[]>('rootfolders', undefined, signal),
+        request<Choice[]>('qualityprofiles', undefined, signal),
+        request<Record<string, string | null>>('qualityprofiles/defaults', undefined, signal),
+      ]),
     staleTime: 0,
   })
-  const [roots = [], profiles = []] = (options.data ?? []).map((rows) =>
+  const [allRoots = [], allProfiles = [], defaults = {}] = options.data ?? []
+  const [roots, profiles] = [allRoots, allProfiles].map((rows) =>
     rows.filter((r) => !r.mediaType || r.mediaType === media)
   )
+  // The server applies the same default when a request names no profile.
+  const profile = profiles.find((p) => p.id === defaults[media])?.id ?? profiles[0]?.id
   const [summary, setSummary] = useState({
     title: draft.title,
     creator: draft.creator,
@@ -151,8 +156,7 @@ export function LibraryDialog({
             {profiles.length > 0 && (
               <label>
                 Quality profile
-                <select name="profile">
-                  <option value="">None</option>
+                <select name="profile" defaultValue={profile}>
                   {profiles.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name}

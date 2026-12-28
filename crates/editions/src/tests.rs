@@ -142,14 +142,30 @@ async fn additions_use_the_migrated_schema() -> Result<(), sqlx::Error> {
     let books = root("books").fetch_one(&pool).await?;
     let movies = root("movies").fetch_one(&pool).await?;
     let state = || State(pool.clone());
+    // Requests without a profile get the library default instead of null.
+    let ebook: Uuid = sqlx::query_scalar(
+        "INSERT INTO quality_profiles(name,media_type,cutoff,created_at) VALUES('eBook','books',1,now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
 
     // A magazine has no provider, so its issues are entered by hand.
     let magazine =
         json!({"kind":"magazine","title":"Der Spiegel","rootFolderId":books,"issues":"52/2026"});
-    let id = body(add_series(state(), new(magazine.clone())).await).await["id"].clone();
+    let id = body(add_series(state(), None, new(magazine.clone())).await).await["id"].clone();
     let id: Uuid = serde_json::from_value(id).unwrap();
     assert_eq!(
-        add_series(state(), new(magazine)).await.unwrap_err().0,
+        sqlx::query_scalar::<_, Option<Uuid>>("SELECT quality_profile_id FROM authors WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?,
+        Some(ebook)
+    );
+    assert_eq!(
+        add_series(state(), None, new(magazine))
+            .await
+            .unwrap_err()
+            .0,
         StatusCode::CONFLICT
     );
     let more = |issues: &str| {
@@ -225,20 +241,20 @@ async fn additions_use_the_migrated_schema() -> Result<(), sqlx::Error> {
     .fetch_one(&pool)
     .await?;
     let edition = json!({"bookId":ebook,"narrator":"Simon Vance","durationMinutes":1262});
-    body(add_audiobook(state(), new(edition)).await).await;
+    body(add_audiobook(state(), None, new(edition)).await).await;
     let same = json!({"title":"dune","author":"frank herbert","rootFolderId":books});
     assert_eq!(
-        add_audiobook(state(), new(same)).await.unwrap_err().0,
+        add_audiobook(state(), None, new(same)).await.unwrap_err().0,
         StatusCode::CONFLICT
     );
     let other = json!({"title":"Emma","author":"Jane Austen","rootFolderId":movies});
-    assert!(add_audiobook(state(), new(other)).await.is_err());
+    assert!(add_audiobook(state(), None, new(other)).await.is_err());
 
     let video =
         json!({"title":"Sabotage","artist":"Beastie Boys","year":1994,"rootFolderId":movies});
-    body(add_video(state(), new(video.clone())).await).await;
+    body(add_video(state(), None, new(video.clone())).await).await;
     assert_eq!(
-        add_video(state(), new(video)).await.unwrap_err().0,
+        add_video(state(), None, new(video)).await.unwrap_err().0,
         StatusCode::CONFLICT
     );
     let (title, kind): (String, String) = sqlx::query_as("SELECT title,kind FROM movies")
