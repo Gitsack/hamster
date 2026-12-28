@@ -20,6 +20,7 @@ import {
   LayoutGrid,
   SlidersHorizontal,
   List,
+  LogIn,
   LogOut,
   PanelLeft,
   Menu,
@@ -90,6 +91,7 @@ function LibraryNav({
     queryKey: ['profile', user.id],
     queryFn: skipToken,
   })
+  const accountAction = user.localAccess ? 'Sign in with a password' : 'Sign out'
   const name = profile.data ? profile.data.fullName : user.fullName
   function link(key: Page, active = page === key, label = titleFor(key)) {
     const Icon = pages[key]
@@ -168,19 +170,21 @@ function LibraryNav({
           </span>
           <span>
             {name || user.email}
-            <small>{name ? user.email : user.isAdmin ? 'Administrator' : 'Member'}</small>
+            <small>
+              {user.localAccess ? 'Local access' : name ? user.email : user.isAdmin ? 'Administrator' : 'Member'}
+            </small>
           </span>
         </a>
         <button
           className="icon"
-          aria-label="Sign out"
-          title="Sign out"
+          aria-label={accountAction}
+          title={accountAction}
           onClick={() => {
             close()
             logout()
           }}
         >
-          <LogOut />
+          {user.localAccess ? <LogIn /> : <LogOut />}
         </button>
       </div>
     </>

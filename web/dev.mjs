@@ -49,7 +49,7 @@ try {
         host: env.HOST || '127.0.0.1',
         port,
         strictPort: true,
-        proxy: { '/api': 'http://' + api, '/health': 'http://' + api },
+        proxy: { '/api': { target: 'http://' + api, xfwd: true }, '/health': 'http://' + api },
       },
     })
     if (!stopping) await vite.listen()

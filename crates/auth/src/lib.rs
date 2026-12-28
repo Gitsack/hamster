@@ -1,6 +1,9 @@
 //! Session and catalog-key authentication for existing Hamster accounts.
 mod api_keys;
-pub mod household;
+mod household;
+mod local;
+mod sessions;
+pub use sessions::Sessions;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -8,7 +11,7 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
@@ -42,17 +45,8 @@ struct Credentials {
     password: String,
 }
 
-struct Session {
-    household: Option<Uuid>,
-    user_id: Uuid,
-    password_fingerprint: [u8; 32],
-    expires: Instant,
-}
-
 type Key = [u8; 32];
-type Sessions = HashMap<Key, Session>;
 
-static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(Mutex::default);
 // Each verification requires about 16 MiB. Keep permits until blocking work finishes,
 // including when the client disconnects.
 static VERIFIERS: Semaphore = Semaphore::const_new(2);
@@ -62,8 +56,15 @@ pub fn router() -> Router<PgPool> {
     Router::new()
         .route("/login", post(login).layer(DefaultBodyLimit::max(8192)))
         .route("/logout", post(logout))
-        .route("/me", get(me))
+}
+
+pub fn protected() -> Router<PgPool> {
+    Router::new()
+        .merge(household::router())
+        .merge(local::router())
         .merge(api_keys::router())
+        .route_layer(axum::middleware::from_fn(require_session))
+        .route("/me", get(me))
 }
 
 // Stored hashes use n (cost), not ln (log2 of cost). Validate before allocating.
@@ -124,28 +125,9 @@ fn random_token() -> Result<String, StatusCode> {
     getrandom::fill(&mut bytes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
-fn new_session(id: Uuid, phc: &str) -> Result<String, StatusCode> {
-    let token = random_token()?;
-    let now = Instant::now();
-    let mut sessions = SESSIONS.lock().expect("session lock");
-    sessions.retain(|_, s| now < s.expires);
-    if sessions.len() >= 4096 {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    sessions.insert(
-        Sha256::digest(&token).into(),
-        Session {
-            household: None,
-            user_id: id,
-            password_fingerprint: Sha256::digest(phc).into(),
-            expires: now + TTL,
-        },
-    );
-    Ok(token)
-}
-
 async fn login(
     State(pool): State<PgPool>,
+    Extension(sessions): Extension<Sessions>,
     Json(credentials): Json<Credentials>,
 ) -> Result<Response, StatusCode> {
     let permit = VERIFIERS
@@ -173,7 +155,7 @@ async fn login(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::UNAUTHORIZED)?;
-    let token = new_session(id, &phc)?;
+    let token = sessions.create(&pool, id, &phc).await?;
     let user = User {
         id,
         full_name,
@@ -205,21 +187,20 @@ fn key(headers: &HeaderMap) -> Result<Key, StatusCode> {
     let token = if let Some(auth) = headers.get(header::AUTHORIZATION) {
         auth.to_str().ok().and_then(|v| v.strip_prefix("Bearer "))
     } else {
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .find_map(|s| s.trim().strip_prefix("hamster_session="))
+        session_cookie(headers)
     }
     .filter(|value| value.len() == 43)
     .ok_or(StatusCode::UNAUTHORIZED)?;
     Ok(Sha256::digest(token).into())
 }
 
-async fn logout(headers: HeaderMap) -> Result<Response, StatusCode> {
+async fn logout(
+    State(pool): State<PgPool>,
+    Extension(sessions): Extension<Sessions>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
     let key = key(&headers)?;
-    SESSIONS.lock().expect("session lock").remove(&key);
+    sessions.revoke(&pool, key).await?;
     Ok((
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, cookie("", 0))],
@@ -227,66 +208,84 @@ async fn logout(headers: HeaderMap) -> Result<Response, StatusCode> {
         .into_response())
 }
 
-fn session(key: Key) -> Result<(Uuid, Key, Option<Uuid>), StatusCode> {
-    let mut sessions = SESSIONS.lock().expect("session lock");
-    let session = sessions.get(&key).ok_or(StatusCode::UNAUTHORIZED)?;
-    if Instant::now() >= session.expires {
-        sessions.remove(&key);
-        return Err(StatusCode::UNAUTHORIZED);
+#[derive(Clone)]
+struct LocalAccess;
+
+async fn require_session(req: Request, next: Next) -> Result<Response, StatusCode> {
+    if req.extensions().get::<LocalAccess>().is_some() {
+        return Err(StatusCode::FORBIDDEN);
     }
-    Ok((
-        session.user_id,
-        session.password_fingerprint,
-        session.household,
-    ))
+    Ok(next.run(req).await)
 }
 
-async fn authenticated(pool: &PgPool, headers: &HeaderMap) -> Result<User, StatusCode> {
-    let (id, fingerprint, household) = session(key(headers)?)?;
-    // Recheck the account and its privileges on each request. Password changes
-    // and account deletion invalidate outstanding tokens without a schema change.
-    let (full_name, email, is_admin, phc) =
-        sqlx::query_as::<_, (Option<String>, String, bool, String)>(
-            "SELECT full_name, email, is_admin, password FROM users WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_optional(pool)
-        .await
-        .map_err(unavailable)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    if let Some(rev) = household
-        && (is_admin || household::revision(pool, id).await? != Some(rev))
-    {
-        return Err(StatusCode::UNAUTHORIZED);
+async fn me(
+    Extension(user): Extension<User>,
+    local: Option<Extension<LocalAccess>>,
+) -> Json<serde_json::Value> {
+    let mut data = json!(user);
+    if local.is_some() {
+        data["localAccess"] = json!(true);
     }
-    if fingerprint != Key::from(Sha256::digest(phc)) {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-    Ok(User {
-        id,
-        full_name,
-        email,
-        is_admin,
-    })
+    Json(data)
 }
 
-async fn me(State(pool): State<PgPool>, headers: HeaderMap) -> Result<Json<User>, StatusCode> {
-    authenticated(&pool, &headers).await.map(Json)
+fn session_cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .find_map(|s| s.trim().strip_prefix("hamster_session="))
 }
 
-pub async fn require_user(State(pool): State<PgPool>, mut req: Request, next: Next) -> Response {
-    let user = if req.headers().contains_key("x-api-key") {
-        api_keys::authenticate(&pool, req.method(), req.uri().path(), req.headers()).await
-    } else {
-        authenticated(&pool, req.headers()).await
-    };
-    match user {
-        Ok(user) => {
-            req.extensions_mut().insert(user);
-            next.run(req).await
+pub async fn require_user(
+    State(pool): State<PgPool>,
+    Extension(sessions): Extension<Sessions>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let headers = req.headers();
+    if headers.contains_key("x-api-key") {
+        let user = api_keys::authenticate(&pool, req.method(), req.uri().path(), headers).await?;
+        req.extensions_mut().insert(user);
+        return Ok(next.run(req).await);
+    }
+    let cookie_present = session_cookie(headers).is_some();
+    let bearer = headers.contains_key(header::AUTHORIZATION);
+    if bearer || cookie_present {
+        let result = match key(headers) {
+            Ok(key) => sessions.authenticate(&pool, key).await,
+            Err(status) => Err(status),
+        };
+        match result {
+            Ok(user) => {
+                req.extensions_mut().insert(user);
+                return Ok(next.run(req).await);
+            }
+            // Only the browser's identity check can recover from an old cookie.
+            // Never replay an action, bearer or API key as the LAN account.
+            Err(StatusCode::UNAUTHORIZED) if !bearer && req.uri().path() == "/me" => (),
+            Err(status) => return Err(status),
         }
-        Err(status) => status.into_response(),
     }
+    local::check(&req)?;
+    let user = local::account(&pool).await?;
+    let path = req.uri().path();
+    if path == "/user/password"
+        || (!req.method().is_safe() && (path == "/users" || path.starts_with("/users/")))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    req.extensions_mut().insert(LocalAccess);
+    req.extensions_mut().insert(user);
+    let mut response = next.run(req).await;
+    if cookie_present {
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            cookie("", 0).parse().expect("static cookie"),
+        );
+    }
+    Ok(response)
 }
 
 #[cfg(test)]
@@ -310,28 +309,18 @@ mod tests {
         assert!(parse_hash("$scrypt$n=16384,r=8,p=1$bad$!").is_none());
     }
 
-    #[tokio::test]
-    async fn rejects_expired_and_revoked_bearers() {
-        assert_eq!(key(&HeaderMap::new()), Err(StatusCode::UNAUTHORIZED));
-        let id = Uuid::new_v4();
-        for expired in [true, false] {
-            let token = new_session(id, PHC).unwrap();
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                header::AUTHORIZATION,
-                format!("Bearer {token}").parse().unwrap(),
-            );
-            let k = key(&headers).unwrap();
-            assert_eq!(session(k).unwrap().0, id);
-            if expired {
-                SESSIONS.lock().unwrap().get_mut(&k).unwrap().expires = Instant::now();
-            } else {
-                assert_eq!(
-                    logout(headers).await.unwrap().status(),
-                    StatusCode::NO_CONTENT
-                );
-            }
-            assert_eq!(session(k), Err(StatusCode::UNAUTHORIZED));
-        }
+    #[test]
+    fn rejects_missing_or_malformed_credentials() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(key(&headers), Err(StatusCode::UNAUTHORIZED));
+        headers.insert(
+            header::COOKIE,
+            format!("hamster_session={}", "x".repeat(43))
+                .parse()
+                .unwrap(),
+        );
+        assert!(key(&headers).is_ok());
+        headers.insert(header::AUTHORIZATION, "invalid".parse().unwrap());
+        assert_eq!(key(&headers), Err(StatusCode::UNAUTHORIZED));
     }
 }

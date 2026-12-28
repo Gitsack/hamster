@@ -151,9 +151,13 @@ function Library() {
         setUser((await request<{ user: User }>('login', { email, password })).user)
       }
       logout={async () => {
+        if (user?.localAccess) {
+          clearSession()
+          return
+        }
         await request('logout', {})
-        history.replaceState(null, '', location.pathname)
-        clearSession()
+        // Re-evaluate the network policy and discard the previous account's cache.
+        location.replace('/')
       }}
       movies={movies.data}
       error={page ? undefined : movies.error?.message}

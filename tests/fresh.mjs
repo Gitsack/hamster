@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -109,6 +110,13 @@ try {
     const count = async () => (await fresh.query('SELECT count(*)::int AS n FROM adonis_schema')).rows[0].n
     run('--check', 0)
     assert.equal((await fresh.query("SELECT to_regclass('adonis_schema') AS t")).rows[0].t, null)
+    const sessionTable = async () =>
+      (await fresh.query("SELECT to_regclass('hamster_sessions') AS t")).rows[0].t
+    assert.equal(await sessionTable(), 'hamster_sessions')
+    await fresh.query('DROP TABLE hamster_sessions')
+    run('--migrate', 0)
+    assert.equal(await sessionTable(), 'hamster_sessions')
+    await fresh.query('DROP TABLE hamster_sessions')
     await fresh.query('UPDATE hamster_schema SET version=67')
     run('--migrate', 1, /Unsupported/)
     await fresh.query('UPDATE hamster_schema SET version=66')
@@ -142,6 +150,7 @@ try {
     run('--migrate', 0)
     run('--migrate', 0)
     assert.equal(await count(), 66)
+    assert.equal(await sessionTable(), 'hamster_sessions')
     await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
@@ -153,17 +162,22 @@ try {
   } finally {
     await fresh.end()
   }
-  server = spawn(binary, [], { env, stdio: 'inherit' })
-  for (let i = 0; i < 80; i++) {
-    assert.equal(server.exitCode, null)
-    if (
-      await fetch(base + '/health')
-        .then((r) => r.ok)
-        .catch(() => false)
-    )
-      break
-    await sleep(100)
+  async function start() {
+    server = spawn(binary, [], { env, stdio: 'inherit' })
+    for (let i = 0; i < 80; i++) {
+      assert.equal(server.exitCode, null)
+      if (await fetch(base + '/health').then((r) => r.ok).catch(() => false)) return
+      await sleep(100)
+    }
+    throw new Error('Server did not start')
   }
+  async function restart() {
+    const stopped = once(server, 'exit')
+    server.kill()
+    await stopped
+    await start()
+  }
+  await start()
   const { audit } = await import('./routes.mjs')
   await audit(base)
   token = (await api('login', { email, password })).token
@@ -193,8 +207,83 @@ try {
   const extended = enrolled.headers.get('set-cookie').split(';')[0]
   assert.equal((await browser('me', cookie)).status, 401)
   assert.equal((await browser('me', extended)).status, 200)
+  const standard = (await browser('login', null, { email, password })).headers.get('set-cookie').split(';')[0]
+  await restart()
+  assert.equal((await api('me')).email, email)
+  assert.equal((await (await browser('me', standard)).json()).email, email)
+  assert.equal((await (await browser('me', extended)).json()).email, memberEmail)
+  assert.equal((await browser('logout', standard, {})).status, 204)
   await api('settings/local-access', { enabled: false }, 'PUT')
   assert.equal((await browser('me', extended)).status, 401)
+  const authDb = new pg.Client({ connectionString: url.href })
+  await authDb.connect()
+  try {
+    const stale = (await api('login', { email: memberEmail, password })).token
+    const digest = createHash('sha256').update(stale).digest()
+    const result = await authDb.query(
+      "UPDATE hamster_sessions SET expires_at=now() WHERE token_hash=$1", [digest]
+    )
+    assert.equal(result.rowCount, 1)
+    await api('me', undefined, 'GET', 401, stale)
+    const resetToken = (await api('login', { email: memberEmail, password })).token
+    assert.equal(reset(memberEmail, password), 0)
+    await restart()
+    await api('me', undefined, 'GET', 401, resetToken)
+    assert.equal((await browser('me', standard)).status, 401)
+    assert.equal((await browser('me', extended)).status, 401)
+    const local = (path, headers = {}, method = 'GET') =>
+      fetch(base + '/api/v1/' + path, { headers, method })
+    assert.equal((await local('me')).status, 401)
+    // An existing 1.x setting takes effect without re-enrollment.
+    await authDb.query("INSERT INTO app_settings(key,value,created_at) VALUES('localAccess',$1,now())",
+      [{ enabled: true, userId: member.id }])
+    await restart()
+    const identity = await local('me')
+    assert.equal(identity.headers.has('set-cookie'), false)
+    const who = await identity.json()
+    assert.equal(who.id, member.id)
+    assert.equal(who.localAccess, true)
+    assert.equal((await api('me')).email, email)
+    assert.equal((await local('capabilities')).status, 200)
+    assert.equal((await local('users')).status, 403)
+    assert.equal((await local('user/household', { 'X-Hamster': '1' }, 'POST')).status, 403)
+    assert.equal((await local('apikeys')).status, 403)
+    assert.equal((await local('user/profile', {}, 'PUT')).status, 403)
+    assert.equal((await local('me', { 'Sec-Fetch-Site': 'cross-site' })).status, 403)
+    for (const headers of [
+      { 'X-Forwarded-For': '203.0.113.4, 192.168.10.2' },
+      { 'X-Real-IP': '203.0.113.4' },
+      { Forwarded: 'for=unknown' },
+      { 'X-Forwarded-Proto': 'https' },
+      { Authorization: 'Bearer invalid' },
+    ]) assert.equal((await local('me', headers)).status, 401)
+    assert.equal((await local('movies', { 'X-Api-Key': 'invalid' })).status, 401)
+    const cleared = await browser('me', standard)
+    assert.equal((await cleared.json()).id, member.id)
+    assert.match(cleared.headers.get('set-cookie'), /Max-Age=0/)
+    assert.equal((await browser('capabilities', standard)).status, 401)
+    const legacy = async (userId) =>
+      authDb.query("UPDATE app_settings SET value=$1 WHERE key='localAccess'", [{ enabled: true, userId }])
+    await authDb.query("UPDATE app_settings SET value=$1 WHERE key='localAccess'", [{ enabled: true }])
+    assert.equal((await local('me')).status, 401)
+    await legacy(randomUUID())
+    assert.equal((await local('me')).status, 401)
+    await legacy(null)
+    assert.equal((await (await local('me')).json()).email, email)
+    assert.equal((await local('settings/network-access')).status, 403)
+    assert.equal((await local('users', { 'X-Hamster': '1' }, 'POST')).status, 403)
+    await api('settings/network-access', { enabled: true, userId: randomUUID() }, 'PUT', 422)
+    const memberToken = (await api('login', { email: memberEmail, password })).token
+    await api('settings/network-access', { enabled: false }, 'PUT', 403, memberToken)
+    assert.equal((await api('me', undefined, 'GET', 200, memberToken)).id, member.id)
+    await api('settings/network-access', { enabled: true, userId: member.id }, 'PUT')
+    assert.equal((await api('settings/network-access')).options.userId, member.id)
+    assert.equal((await (await local('me')).json()).id, member.id)
+    await api('settings/network-access', { enabled: false }, 'PUT')
+    assert.equal((await local('me')).status, 401)
+  } finally {
+    await authDb.end()
+  }
   await api(
     'settings/subtitle-pruning',
     { enabled: true, maxTracks: 4, keepLanguages: ['deu', 'eng'] },
@@ -304,6 +393,7 @@ try {
   const restored = new pg.Client({ connectionString: recoveryUrl.href })
   await restored.connect()
   try {
+    assert.equal((await restored.query('SELECT * FROM hamster_sessions')).rowCount, 0)
     assert.equal(
       (await restored.query('SELECT title FROM movies WHERE id=$1', [movie.id])).rows[0].title,
       'Bright River'

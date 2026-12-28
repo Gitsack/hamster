@@ -268,3 +268,26 @@
   overflow-wrap: anywhere;
   margin-bottom: 16px;
 }
+
+.network-access {
+  margin-top: 24px;
+  padding: 24px 0 0;
+  border-top: 1px solid var(--line);
+}
+.network-access p {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.network-access p:not([role]) {
+  color: var(--dim);
+}
+.network-access .settings-title,
+.network-access .setting-actions {
+  position: static;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.network-access [role='status'] {
+  margin: 0;
+}

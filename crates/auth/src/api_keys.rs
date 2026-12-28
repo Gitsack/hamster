@@ -100,18 +100,11 @@ pub(super) async fn authenticate(
     })
 }
 
-async fn owner(pool: &PgPool, headers: &HeaderMap) -> Result<Uuid, StatusCode> {
-    if headers.contains_key("x-api-key") {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    authenticated(pool, headers).await.map(|u| u.id)
-}
-
 async fn list(
     State(pool): State<PgPool>,
-    headers: HeaderMap,
+    Extension(user): Extension<User>,
 ) -> Result<Json<Vec<Value>>, StatusCode> {
-    let id = owner(&pool, &headers).await?;
+    let id = user.id;
     let rows=sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'name',name,'keyPrefix',left(key,8)||'…','createdAt',created_at,'lastUsedAt',last_used_at,'legacy',true)
          FROM api_keys WHERE user_id=$1
@@ -128,10 +121,10 @@ struct Name {
 }
 async fn issue(
     State(pool): State<PgPool>,
-    headers: HeaderMap,
+    Extension(user): Extension<User>,
     Json(input): Json<Name>,
 ) -> Result<(StatusCode, Json<Value>), StatusCode> {
-    let user = owner(&pool, &headers).await?;
+    let user = user.id;
     let name = input.name.trim();
     if name.is_empty() || name.chars().count() > 255 {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
@@ -156,10 +149,10 @@ async fn issue(
 
 async fn revoke(
     State(pool): State<PgPool>,
-    headers: HeaderMap,
+    Extension(user): Extension<User>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, StatusCode> {
-    let owner = owner(&pool, &headers).await?;
+    let owner = user.id;
     let count=sqlx::query("UPDATE users SET preferences=preferences #- ARRAY['rustApiKeys',$2::text],updated_at=now() WHERE id=$1 AND preferences->'rustApiKeys' ? $2::text")
         .bind(owner).bind(id.to_string()).execute(&pool).await.map_err(unavailable)?.rows_affected();
     if count == 0
@@ -217,14 +210,15 @@ mod tests {
         let mut people = vec![];
         for name in ["one", "two"] {
             let user:Uuid=sqlx::query_scalar("INSERT INTO users(email,password,is_admin,created_at) VALUES($1,'temporary',true,now()) RETURNING id").bind(name).fetch_one(&pool).await?;
-            let mut session = HeaderMap::new();
-            session.insert(
-                header::AUTHORIZATION,
-                format!("Bearer {}", new_session(user, "temporary").unwrap())
-                    .parse()
-                    .unwrap(),
-            );
-            people.push((user, session))
+            people.push((
+                user,
+                Extension(User {
+                    id: user,
+                    email: name.into(),
+                    full_name: None,
+                    is_admin: true,
+                }),
+            ))
         }
         let (user, session) = people[0].clone();
         let other = people[1].1.clone();

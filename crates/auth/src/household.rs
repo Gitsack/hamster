@@ -1,7 +1,5 @@
-//! A member can extend an existing signed-in browser. IP or forwarded
-//! headers never grant access. Changing the policy revokes enrolled sessions.
+//! Only a signed-in member can enroll a browser. Policy changes revoke enrollment.
 use super::*;
-use axum::Extension;
 use serde_json::Value;
 const AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 pub fn router() -> Router<PgPool> {
@@ -89,15 +87,23 @@ async fn enroll(
         .ok_or(StatusCode::FORBIDDEN)?;
     let old = key(&headers)?;
     let token = random_token()?;
-    let mut sessions = SESSIONS.lock().expect("session lock");
-    let mut s = sessions.remove(&old).ok_or(StatusCode::UNAUTHORIZED)?;
-    if s.household.is_some() || s.user_id != user.id || Instant::now() >= s.expires {
-        sessions.insert(old, s);
+    // Rotate atomically so concurrent logout or a second enrollment cannot revive a token.
+    let changed = sqlx::query(
+        "UPDATE hamster_sessions SET token_hash=$1,household_revision=$2,
+        expires_at=now()+make_interval(secs => $3)
+        WHERE token_hash=$4 AND user_id=$5 AND household_revision IS NULL AND expires_at>now()",
+    )
+    .bind(Sha256::digest(&token).as_slice())
+    .bind(rev)
+    .bind(AGE.as_secs_f64())
+    .bind(old.as_slice())
+    .bind(user.id)
+    .execute(&pool)
+    .await
+    .map_err(unavailable)?;
+    if changed.rows_affected() != 1 {
         return Err(StatusCode::CONFLICT);
     }
-    s.household = Some(rev);
-    s.expires = Instant::now() + AGE;
-    sessions.insert(Sha256::digest(&token).into(), s);
     Ok((
         [(header::SET_COOKIE, cookie(&token, AGE.as_secs()))],
         Json(json!({"days":30})),

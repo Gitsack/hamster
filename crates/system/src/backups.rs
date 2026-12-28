@@ -203,6 +203,8 @@ pub(super) async fn create(
         .await
         .map_err(|_| invalid_db())?;
     let mut cmd = client("pg_dump", version);
+    // Restoring an archive must not resurrect signed-out browsers.
+    cmd.arg("--exclude-table-data=public.hamster_sessions");
     configure(&mut cmd, &crate::database_url().map_err(|_| invalid_db())?)?;
     let backup = dump(cmd, &directory().await?).await?;
     Ok((StatusCode::CREATED, Json(json!({"backup":backup}))))

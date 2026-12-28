@@ -20,7 +20,13 @@ export type DetailRow = Playable & {
   available?: boolean
   target?: Target
 }
-export type User = { id: string; email: string; fullName: string | null; isAdmin: boolean }
+export type User = {
+  id: string
+  email: string
+  fullName: string | null
+  isAdmin: boolean
+  localAccess?: boolean
+}
 export type LibraryItem = {
   tmdbId?: number | string | null
   seasonCount?: number

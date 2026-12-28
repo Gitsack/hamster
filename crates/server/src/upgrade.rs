@@ -63,8 +63,20 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
     if !sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT FROM pg_index WHERE indexrelid=to_regclass('public.downloads_client_external_id_active_unique') AND indrelid='public.downloads'::regclass AND indisvalid AND indisunique)").fetch_one(&mut *tx).await? {
         return Err("Missing active-download index. Check database integrity.".into());
     }
+    // This additive table is independent of the frozen 1.x migration ledger.
+    if migrate && !has_sessions(&mut tx).await? {
+        sqlx::raw_sql(include_str!("sessions.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     Ok(())
+}
+
+pub async fn has_sessions(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT to_regclass('public.hamster_sessions') IS NOT NULL")
+        .fetch_one(conn)
+        .await
 }
 
 // Preserve the ledger on upgraded installations so the previous image can

@@ -42,6 +42,7 @@ export default function Account({ request, writable, user }: Props) {
       <h1>Profile</h1>
       <p>
         {user.email} · {user.isAdmin ? 'Administrator' : 'Member'}
+        {user.localAccess && ' · Local access'}
         {writable ? '' : ' · Read only'}
       </p>
       <DisplayMode />
@@ -52,9 +53,15 @@ export default function Account({ request, writable, user }: Props) {
         refresh={() => profile.refetch()}
       />
       <Services request={request} writable={writable} />
-      {writable && <Household request={request} user={user} />}
-      <ApiKeys request={request} writable={writable} user={user} />
-      {writable && <PasswordForm request={request} />}
+      {user.localAccess ? (
+        <p>Sign in with a password from the sidebar to manage account security.</p>
+      ) : (
+        <>
+          {writable && <Household request={request} user={user} />}
+          <ApiKeys request={request} writable={writable} user={user} />
+          {writable && <PasswordForm request={request} />}
+        </>
+      )}
     </section>
   )
 }
@@ -427,7 +434,7 @@ function Household({ request, user }: Pick<Props, 'request' | 'user'>) {
       <p>
         {user.isAdmin
           ? 'Choose a member who can keep a signed-in browser for up to 30 days. Saving revokes existing enrollments.'
-          : 'Only enroll a browser you trust. Signing out or restarting the server ends access.'}
+          : 'Only enroll a browser you trust. Sign out to end access on this browser.'}
       </p>
       {user.isAdmin && (
         <fieldset>
