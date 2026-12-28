@@ -12,15 +12,13 @@ use serde_json::{Value, json};
 use std::{sync::LazyLock, time::Duration};
 use tokio::{
     sync::{Mutex, Semaphore},
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 
 pub type Error = (StatusCode, Json<Value>);
 
 /// MusicBrainz asks for an application name, a version and a contact.
 const USER_AGENT: &str = "Hamster/2.0 ( https://github.com/Gitsack/hamster )";
-/// Longest `Retry-After` honoured before giving the user an answer.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
@@ -39,12 +37,16 @@ pub struct Policy {
     pub interval: Duration,
     /// Time allowed for each attempt, including the body.
     pub timeout: Duration,
-    /// Attempts for answers that may succeed later (429, 502-504, timeouts).
+    /// Attempts for answers that may succeed later (429, 502-504, network
+    /// errors). A timeout is retried at most once.
     pub attempts: u32,
     /// Delay before the first retry without `Retry-After`. Doubles each time.
     pub backoff: Duration,
-    /// Longest wait for a free connection slot.
-    pub queue: Duration,
+    /// One budget for queueing, pacing, every attempt and every backoff, so the
+    /// caller gets an answer before its own limits (12 s and more) cut in.
+    pub deadline: Duration,
+    /// A longer `Retry-After` is answered with "busy" straight away.
+    pub max_retry_after: Duration,
 }
 
 struct Limit {
@@ -75,21 +77,22 @@ impl Provider {
     pub fn policy(self) -> Policy {
         let (interval, timeout) = match self {
             // https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting
-            Self::MusicBrainz => (1100, 10),
+            Self::MusicBrainz => (1100, 8),
             // TMDB allows about 50 requests per second.
-            Self::Tmdb => (100, 8),
-            Self::OpenLibrary => (350, 10),
-            Self::MangaDex => (250, 12),
+            Self::Tmdb => (100, 6),
+            Self::OpenLibrary => (350, 8),
+            Self::MangaDex => (250, 8),
             // ComicVine allows 200 requests per hour and resource.
-            Self::ComicVine => (1100, 12),
-            Self::Audible => (0, 12),
+            Self::ComicVine => (1100, 8),
+            Self::Audible => (0, 8),
         };
         Policy {
             interval: Duration::from_millis(interval),
             timeout: Duration::from_secs(timeout),
             attempts: 3,
-            backoff: Duration::from_millis(800),
-            queue: Duration::from_secs(20),
+            backoff: Duration::from_millis(500),
+            deadline: Duration::from_secs(10),
+            max_retry_after: Duration::from_secs(5),
         }
     }
 
@@ -167,7 +170,14 @@ pub async fn bytes(
     req: reqwest::RequestBuilder,
     limit: usize,
 ) -> Result<Vec<u8>, Error> {
-    send(provider, &provider.policy(), req, limit).await
+    send(
+        provider,
+        &provider.policy(),
+        &LIMITS[provider as usize],
+        req,
+        limit,
+    )
+    .await
 }
 
 #[derive(Debug)]
@@ -268,15 +278,30 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
         .trim()
         .parse()
         .ok()?;
-    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+    Some(Duration::from_secs(seconds))
 }
 
-async fn pace(next: &Mutex<Option<Instant>>, gap: Duration) {
-    let mut next = next.lock().await;
-    if let Some(at) = *next {
-        sleep_until(at).await
-    }
-    *next = Some(Instant::now() + gap);
+/// Reserve the next send time for this provider. Fails when that time falls
+/// after the deadline, for example while the provider asked everyone to wait.
+async fn pace(state: &Limit, gap: Duration, deadline: Instant) -> Result<(), ()> {
+    let at = {
+        let mut next = state.next.lock().await;
+        let at = next.map_or_else(Instant::now, |at| at.max(Instant::now()));
+        if at > deadline {
+            return Err(());
+        }
+        *next = Some(at + gap);
+        at
+    };
+    sleep_until(at).await;
+    Ok(())
+}
+
+/// The provider said "not before": hold back every request to it.
+async fn pause(state: &Limit, wait: Duration) {
+    let until = Instant::now() + wait;
+    let mut next = state.next.lock().await;
+    *next = Some(next.map_or(until, |at| at.max(until)));
 }
 
 async fn attempt(req: reqwest::RequestBuilder, limit: usize) -> Result<Vec<u8>, Failure> {
@@ -298,6 +323,7 @@ async fn attempt(req: reqwest::RequestBuilder, limit: usize) -> Result<Vec<u8>, 
 async fn send(
     provider: Provider,
     policy: &Policy,
+    state: &Limit,
     req: reqwest::RequestBuilder,
     limit: usize,
 ) -> Result<Vec<u8>, Error> {
@@ -309,29 +335,57 @@ async fn send(
         .map(|r| r.url().path().to_owned())
         .unwrap_or_default();
     let started = Instant::now();
-    let state = &LIMITS[provider as usize];
-    let Ok(Ok(_slot)) = timeout(policy.queue, state.slots.acquire()).await else {
-        tracing::warn!(
-            provider = name,
-            path,
-            waited_ms = started.elapsed().as_millis() as u64,
-            "metadata provider queue full"
-        );
-        return Err(Failure::Queue.error(provider));
-    };
-    let mut tries = 1;
+    let deadline = started + policy.deadline;
+    let mut last = None;
+    let (mut tries, mut timeouts) = (0, 0);
     loop {
-        pace(&state.next, policy.interval).await;
+        // Wait for a slot and a send time within the one deadline. Giving up
+        // here reports the previous failure, or "busy" when nothing was sent.
+        let slot = match timeout_at(deadline, state.slots.acquire()).await {
+            Ok(Ok(slot)) => Some(slot),
+            _ => None,
+        };
+        if slot.is_none() || pace(state, policy.interval, deadline).await.is_err() {
+            tracing::warn!(
+                provider = name,
+                path,
+                waited_ms = started.elapsed().as_millis() as u64,
+                attempt = tries,
+                "metadata provider request not sent before its deadline"
+            );
+            return Err(last.unwrap_or(Failure::Queue).error(provider));
+        }
         let Some(request) = req.try_clone() else {
             return Err(Failure::Body.error(provider));
         };
+        tries += 1;
         let sent = Instant::now();
-        let failure = match timeout(policy.timeout, attempt(request, limit)).await {
+        let budget = policy.timeout.min(deadline.saturating_duration_since(sent));
+        let result = timeout(budget, attempt(request, limit)).await;
+        // Never hold a slot while waiting to retry.
+        drop(slot);
+        let failure = match result {
             Ok(Ok(body)) => return Ok(body),
             Ok(Err(failure)) => failure,
             Err(_) => Failure::Timeout,
         };
-        let retrying = failure.transient() && tries < policy.attempts;
+        let wait = match failure {
+            Failure::Status(code, Some(wait)) => {
+                if matches!(code.as_u16(), 429 | 503) {
+                    pause(state, wait).await;
+                }
+                wait
+            }
+            _ => policy.backoff * 2u32.pow(tries - 1),
+        };
+        if matches!(failure, Failure::Timeout) {
+            timeouts += 1;
+        }
+        let retrying = failure.transient()
+            && tries < policy.attempts
+            && timeouts < 2
+            && wait <= policy.max_retry_after
+            && Instant::now() + wait < deadline;
         tracing::warn!(
             provider = name,
             path,
@@ -345,12 +399,8 @@ async fn send(
         if !retrying {
             return Err(failure.error(provider));
         }
-        let delay = match failure {
-            Failure::Status(_, Some(wait)) => wait,
-            _ => policy.backoff * 2u32.pow(tries - 1),
-        };
-        sleep(delay).await;
-        tries += 1;
+        last = Some(failure);
+        sleep(wait).await;
     }
 }
 

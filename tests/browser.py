@@ -70,7 +70,16 @@ def check_browse_without_rate_limits(page):
     assert tmdb_calls,'browse session never reached the TMDB mock'
     limited=[url for status,url in statuses if status==429]
     assert not limited,limited
-    print(f'Browse session: {len(statuses)} API responses, {len(tmdb_calls)} TMDB lookups, no 429')
+    # Deterministic burst: a grid of cards asks where to watch a dozen titles at
+    # once, more than there are provider slots. Every request must still succeed.
+    before=len(tmdb_calls)
+    burst=page.evaluate("""() => Promise.all(Array.from({length: 12}, (_, i) =>
+        fetch('/api/v1/watch-providers/links?type=movie&tmdbId=' + (9101 + i) + '&title=Burst',
+              {credentials: 'same-origin'}).then(r => r.status)))""")
+    assert burst==[200]*12,burst
+    assert len(tmdb_calls)-before>=12,'burst did not reach the TMDB mock'
+    print(f'Browse session: {len(statuses)} API responses, {len(tmdb_calls)} TMDB lookups, '
+          f'12 concurrent watch lookups, no 429')
 
 def check_width(page):
     widths = page.locator('dialog[open]').evaluate_all('ds => ds.map(d => [d.clientWidth,d.scrollWidth])')
