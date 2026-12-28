@@ -56,7 +56,11 @@ export function useLibraryStatus(request: Api, section: Section, ids: (string | 
     enabled: keys.length > 0,
     staleTime: 30_000,
     queryFn: ({ signal }) =>
-      request<Lookup>('me/library/status', { section, ids: keys }, signal, 'POST'),
+      request<Lookup>(
+        'me/library/status?' + new URLSearchParams({ section, ids: keys.join(',') }),
+        undefined,
+        signal
+      ),
   })
   return { items: query.data?.items ?? {}, defaults: query.data?.defaults ?? null }
 }

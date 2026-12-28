@@ -22,7 +22,7 @@ fn db(err: sqlx::Error) -> StatusCode {
 
 pub fn router() -> Router<PgPool> {
     missing::router()
-        .route("/me/library/status", axum::routing::post(status::lookup))
+        .route("/me/library/status", get(status::lookup))
         .route("/me/library/{section}/{id}", get(state))
         .route("/me/requests", get(requests))
         .route("/me/watchlist", get(saved))

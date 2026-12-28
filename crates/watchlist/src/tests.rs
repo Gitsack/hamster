@@ -192,29 +192,12 @@ fn library_status_prefers_transfers_then_coverage() {
     assert_eq!(label(0, 0, false, false), "missing");
 }
 
-async fn lookup(pool: &PgPool, user: Uuid, body: Value) -> Value {
-    let response = router()
-        .with_state(pool.clone())
-        .layer(Extension(User {
-            id: user,
-            email: "a@example.invalid".into(),
-            full_name: None,
-            is_admin: user.is_nil(),
-        }))
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/me/library/status")
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65536).await.unwrap();
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
-    serde_json::from_slice(&bytes).unwrap()
+async fn lookup(pool: &PgPool, user: Uuid, section: &str, ids: &[&str]) -> Value {
+    let url = format!(
+        "/me/library/status?section={section}&ids={}",
+        ids.join(",").replace('/', "%2F")
+    );
+    call(pool, user, "GET", &url, 200).await
 }
 
 #[tokio::test]
@@ -222,30 +205,20 @@ async fn library_status_rejects_oversized_batches() {
     let pool = PgPoolOptions::new()
         .connect_lazy("postgres://localhost/no_database")
         .unwrap();
-    for body in [
-        json!({"section":"games","ids":["1"]}),
-        json!({"section":"movies","ids":vec!["1"; 101]}),
-        json!({"section":"movies","ids":[""]}),
+    let many = vec!["1"; 101].join(",");
+    for query in [
+        "section=games&ids=1".to_owned(),
+        format!("section=movies&ids={many}"),
+        "section=movies&ids=1,,2".to_owned(),
     ] {
-        let response = router()
-            .with_state(pool.clone())
-            .layer(Extension(User {
-                id: Uuid::nil(),
-                email: "a@example.invalid".into(),
-                full_name: None,
-                is_admin: true,
-            }))
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/me/library/status")
-                    .header("content-type", "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 422, "{body}");
+        call(
+            &pool,
+            Uuid::nil(),
+            "GET",
+            &format!("/me/library/status?{query}"),
+            422,
+        )
+        .await;
     }
 }
 
@@ -320,8 +293,13 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
     let root: Uuid = sqlx::query_scalar("INSERT INTO root_folders(name,path,media_type,created_at) VALUES('Films','/films','movies',now()) RETURNING id")
         .fetch_one(&pool)
         .await?;
-    let ids = json!(["1", "2", "3", "4", "5", "6"]);
-    let page = lookup(&pool, Uuid::nil(), json!({"section":"movies","ids":ids})).await;
+    let page = lookup(
+        &pool,
+        Uuid::nil(),
+        "movies",
+        &["1", "2", "3", "4", "5", "6"],
+    )
+    .await;
     let items = &page["items"];
     assert_eq!(items["1"]["status"], "available");
     assert_eq!(items["1"]["libraryId"], json!(owned));
@@ -344,14 +322,9 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
         .bind(generic)
         .execute(&pool)
         .await?;
-    let page = lookup(&pool, Uuid::nil(), json!({"section":"movies","ids":["1"]})).await;
+    let page = lookup(&pool, Uuid::nil(), "movies", &["1"]).await;
     assert_eq!(page["defaults"]["qualityProfileId"], json!(generic));
-    let member = lookup(
-        &pool,
-        Uuid::new_v4(),
-        json!({"section":"movies","ids":["1"]}),
-    )
-    .await;
+    let member = lookup(&pool, Uuid::new_v4(), "movies", &["1"]).await;
     assert_eq!(member["defaults"], Value::Null);
 
     let show: Uuid = sqlx::query_scalar(
@@ -366,22 +339,12 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
         .execute(&pool)
         .await?;
     // Episode 1 is on disk and aired, episode 2 and 3 have not aired yet.
-    let tv = lookup(
-        &pool,
-        Uuid::nil(),
-        json!({"section":"tvshows","ids":["10"]}),
-    )
-    .await;
+    let tv = lookup(&pool, Uuid::nil(), "tvshows", &["10"]).await;
     assert_eq!(tv["items"]["10"]["status"], "available", "{tv}");
     sqlx::query("UPDATE episodes SET air_date=current_date - 1")
         .execute(&pool)
         .await?;
-    let tv = lookup(
-        &pool,
-        Uuid::nil(),
-        json!({"section":"tvshows","ids":["10"]}),
-    )
-    .await;
+    let tv = lookup(&pool, Uuid::nil(), "tvshows", &["10"]).await;
     assert_eq!(tv["items"]["10"]["status"], "partial");
     assert_eq!(tv["items"]["10"]["files"], 1);
     assert_eq!(tv["items"]["10"]["total"], 3);
@@ -398,20 +361,10 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
     .bind(author)
     .execute(&pool)
     .await?;
-    let books = lookup(
-        &pool,
-        Uuid::nil(),
-        json!({"section":"books","ids":["/works/OL1W","/works/OL2W"]}),
-    )
-    .await;
+    let books = lookup(&pool, Uuid::nil(), "books", &["/works/OL1W", "/works/OL2W"]).await;
     assert_eq!(books["items"]["/works/OL1W"]["status"], "available");
     assert_eq!(books["items"]["/works/OL2W"]["status"], "requested");
-    let authors = lookup(
-        &pool,
-        Uuid::nil(),
-        json!({"section":"authors","ids":["/authors/OL1A"]}),
-    )
-    .await;
+    let authors = lookup(&pool, Uuid::nil(), "authors", &["/authors/OL1A"]).await;
     assert_eq!(authors["items"]["/authors/OL1A"]["status"], "partial");
     pool.close().await;
     Ok(())

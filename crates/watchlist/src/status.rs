@@ -1,6 +1,7 @@
 //! Library state for a page of provider results in one query, so search and
 //! Explore cards can show a badge and a one-click action without a request per card.
 use super::*;
+use axum::extract::Query;
 
 const SECTIONS: [(&str, &str); 6] = [
     ("movies", "movies"),
@@ -11,11 +12,12 @@ const SECTIONS: [(&str, &str); 6] = [
     ("authors", "books"),
 ];
 
+/// A GET, so read-only servers answer too. Provider IDs never contain commas.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Lookup {
     section: String,
-    ids: Vec<String>,
+    ids: String,
 }
 
 /// Downloads win over files, so a running upgrade still offers progress.
@@ -36,14 +38,14 @@ pub(super) fn label(files: i32, total: i32, wanted: bool, downloading: bool) -> 
 pub(super) async fn lookup(
     Extension(user): Extension<User>,
     State(pool): State<PgPool>,
-    Json(input): Json<Lookup>,
+    Query(input): Query<Lookup>,
 ) -> Result<Json<Value>, StatusCode> {
     let Some((section, media)) = SECTIONS.into_iter().find(|(s, _)| *s == input.section) else {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     };
-    if input.ids.len() > 100
-        || input
-            .ids
+    let ids: Vec<&str> = input.ids.split(',').collect();
+    if ids.len() > 100
+        || ids
             .iter()
             .any(|id| id.is_empty() || id.len() > 255 || id.chars().any(char::is_control))
     {
@@ -53,7 +55,7 @@ pub(super) async fn lookup(
         include_str!("status.sql"),
     )
     .bind(section)
-    .bind(&input.ids)
+    .bind(&ids)
     .fetch_all(&pool)
     .await
     .map_err(db)?;
