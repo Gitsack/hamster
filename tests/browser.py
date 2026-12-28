@@ -64,8 +64,8 @@ with sync_playwright() as pw:
     p.get_by_role('button', name='Done', exact=True).click()
     assert p.locator('.home-rows').evaluate("e => e.innerText.indexOf('Tonight') < e.innerText.indexOf('Recently imported')")
     p.keyboard.press('Control+k')
-    p.get_by_role('combobox', name='Find settings and pages').fill('Silver')
-    p.get_by_role('option', name='Silver River Movie').wait_for()
+    p.get_by_role('combobox', name='Search Hamster').fill('Silver')
+    p.get_by_role('option', name='Silver River Movie · 2022 Available').wait_for()
     p.keyboard.press('Escape')
     assert not p.evaluate(r'''performance.getEntriesByType("resource").some(r=>
         /\/api\/v1\/(movies|tvshows|albums|artists|books|authors)(\?|$)/.test(r.name))''')
@@ -163,8 +163,8 @@ with sync_playwright() as pw:
         'Dashboard','Library','Watchlist','Calendar','Search','Activity','Settings']
     sidebar.get_by_role('link', name='Settings', exact=True).click()
     p.locator('.settings-overview .settings-fact').first.wait_for()
-    p.get_by_role('button',name='Find settings and pages').click()
-    finder=p.get_by_role('combobox',name='Find settings and pages')
+    p.get_by_role('button',name='Search Hamster').click()
+    finder=p.get_by_role('combobox',name='Search Hamster')
     finder.fill('backups')
     finder.press('Enter')
     p.locator('a[href="#/tools/system/backups"][aria-current="page"]').wait_for()

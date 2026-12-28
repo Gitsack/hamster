@@ -4,13 +4,18 @@ import { ArrowRight, Search, X } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import type { Context } from './Tools'
 import type { Section } from './types'
+import { Availability, type Owned } from './Availability'
 import { CatalogCover } from './CatalogCover'
 import { pageHref, pages, toolSlug, toolRoute } from './navigation'
 import { findSettings } from './settingsIndex'
+import { settingsArea } from './Settings'
+import { isSeries, kindNames } from './kinds'
+
+const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+const shortcut = mac ? '⌘ K' : 'Ctrl K'
 
 export function SettingsFinder({ overview, context }: { overview: boolean; context: Context }) {
   const [open, setOpen] = useState(false)
-  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (
@@ -19,8 +24,14 @@ export function SettingsFinder({ overview, context }: { overview: boolean; conte
         e.shiftKey ||
         e.key.toLowerCase() !== 'k' ||
         e.defaultPrevented ||
-        document.querySelector('dialog[open]') ||
-        (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable]'))
+        e.isComposing ||
+        // Leave dialogs with unsaved work alone. Title details are a page and stay searchable.
+        document.querySelector('dialog[open]:not([data-finder])') ||
+        // Ctrl-K deletes to the end of the line in macOS text fields.
+        (mac &&
+          !e.metaKey &&
+          e.target instanceof Element &&
+          e.target.closest('input,textarea,[contenteditable]'))
       )
         return
       e.preventDefault()
@@ -40,17 +51,15 @@ export function SettingsFinder({ overview, context }: { overview: boolean; conte
     <>
       <button
         className={overview ? 'finder-trigger' : 'icon finder-small'}
-        aria-label={context.user.isAdmin ? 'Find settings and pages' : 'Search Hamster'}
+        aria-label="Search Hamster"
         aria-haspopup="dialog"
-        title={'Find settings and pages (' + shortcut + ')'}
+        aria-keyshortcuts="Control+K Meta+K"
+        title={'Search Hamster (' + shortcut + ')'}
         onClick={() => setOpen(true)}
       >
         <Search />
-        {overview && (
-          <>
-            Search Hamster<kbd>{shortcut}</kbd>
-          </>
-        )}
+        <span>Search Hamster</span>
+        <kbd>{shortcut}</kbd>
       </button>
       {open &&
         createPortal(
@@ -76,8 +85,10 @@ type Hit = {
   note?: string
   art?: string
   tmdbId?: string
-}
+  kind?: string
+} & Owned
 type Option = {
+  id: string
   name: string
   href: string
   group: string
@@ -85,11 +96,22 @@ type Option = {
   image?: string
   section?: Section
   icon?: typeof Search
+  owned?: Owned
+}
+
+function kindLabel({ section, kind }: { section: Section; kind?: string }) {
+  if (section === 'authors' && isSeries(kind)) return kindNames[kind!] + ' series'
+  return kindNames[kind ?? ''] ?? sections[section]
+}
+// Artists and authors only carry a status once something of theirs is owned or requested.
+function status(item: Hit) {
+  const creator = item.section === 'artists' || item.section === 'authors'
+  return !creator || item.hasFile || item.requested ? item : undefined
 }
 function FinderDialog({ close, context }: { close: () => void; context: Context }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [query, setQuery] = useState('')
-  const [active, setActive] = useState(0)
+  const [active, setActive] = useState('')
   const { request, user, enabled } = context
   const term = query.trim()
   const [submitted, setSubmitted] = useState('')
@@ -104,16 +126,17 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
       request<Hit[]>('finder?q=' + encodeURIComponent(submitted), undefined, signal),
     staleTime: 5000,
   })
-  const results: Option[] = findSettings(term)
+  const results: Option[] = []
+  const destinations: Option[] = findSettings(term)
     .filter(([page]) => toolRoute('tools', toolSlug(page), user.isAdmin))
-    .map(([page, name, , suffix]) => ({
-      name,
-      icon: pages[page],
-      href: pageHref(page) + (suffix ?? ''),
-      group: 'Pages',
-    }))
+    .map(([page, name, , suffix]) => {
+      const href = pageHref(page) + (suffix ?? '')
+      const setting = user.isAdmin && (page === 'Settings' || settingsArea(page))
+      return { id: href, href, name, icon: pages[page], group: setting ? 'Settings' : 'Pages' }
+    })
+  const suggestions: Option[] = []
   if (Array.from(term).length >= 2) {
-    const related: Option[] = []
+    const transfers: Option[] = []
     if (submitted === term)
       for (const item of matches.data ?? []) {
         if (item.section === 'transfer') {
@@ -123,7 +146,8 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
               : item.note === 'importing'
                 ? '/importing'
                 : '?download=' + item.id
-          results.push({
+          transfers.push({
+            id: item.id,
             group: 'Activity',
             name: item.title,
             href: '#/tools/activity' + suffix,
@@ -132,36 +156,49 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
             section: 'movies',
           })
         } else if (enabled.includes(item.section)) {
-          if (related.length < 2 && item.tmdbId && /^[1-9]\d{0,8}$/.test(item.tmdbId)) {
-            related.push({
+          if (suggestions.length < 2 && item.tmdbId && /^[1-9]\d{0,8}$/.test(item.tmdbId)) {
+            const href = '#/tools/discover/' + item.section + '?lane=similar&id=' + item.tmdbId
+            suggestions.push({
+              id: href,
               group: 'Explore',
               name: 'More like ' + item.title,
-              href: '#/tools/discover/' + item.section + '?lane=similar&id=' + item.tmdbId,
+              href,
               icon: pages.Discover,
             })
           }
           results.push({
+            id: item.id,
             group: 'Library',
             name: item.title,
             href: '#/' + item.section + '/' + item.id,
-            detail: [sections[item.section], item.note].filter(Boolean).join(' · '),
+            detail: [kindLabel({ section: item.section, kind: item.kind }), item.note].filter(Boolean).join(' · '),
             image: item.art,
             section: item.section,
+            owned: status(item),
           })
         }
       }
-    results.push(...related)
+    results.push(...transfers)
     if (user.isAdmin && submitted === term && !matches.isPending)
       for (const section of enabled.filter((s) => s !== 'authors' && s !== 'artists')) {
-        results.push({
+        const href = '#/tools/discover/' + section + '?lookup=1&q=' + encodeURIComponent(term)
+        suggestions.push({
+          id: href,
           group: 'Search providers',
           name: sections[section] + ' search · ' + term,
           section,
-          href: '#/tools/discover/' + section + '?lookup=1&q=' + encodeURIComponent(term),
+          href,
         })
       }
   }
-  const index = Math.max(0, Math.min(active, results.length - 1))
+  for (const group of ['Pages', 'Settings'])
+    results.push(...destinations.filter((option) => option.group === group))
+  results.push(...suggestions)
+  // Library matches arrive after pages, so follow the chosen result rather than its position.
+  const index = Math.max(
+    0,
+    results.findIndex((option) => option.id === active)
+  )
   useLayoutEffect(() => {
     const element = dialog.current!
     element.showModal()
@@ -177,7 +214,7 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
       onCancel={close}
       className="settings-finder"
       ref={dialog}
-      aria-label={context.user.isAdmin ? 'Find settings and pages' : 'Search Hamster'}
+      aria-label="Search Hamster"
       onClick={(e) => {
         if (e.target === e.currentTarget) close()
       }}
@@ -186,9 +223,9 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
         <Search />
         <input
           role="combobox"
-          aria-label={context.user.isAdmin ? 'Find settings and pages' : 'Search Hamster'}
+          aria-label="Search Hamster"
           maxLength={120}
-          placeholder="Titles, downloads and pages…"
+          placeholder={user.isAdmin ? 'Library, pages and settings…' : 'Library and pages…'}
           aria-expanded="true"
           aria-controls="finder-results"
           aria-autocomplete="list"
@@ -196,7 +233,7 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
           value={query}
           onChange={(e) => {
             setQuery(e.target.value)
-            setActive(0)
+            setActive('')
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
@@ -209,9 +246,8 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
               dialog.current?.querySelector<HTMLAnchorElement>('[aria-selected=true]')?.click()
             } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault()
-              setActive(
-                (index + results.length + (e.key === 'ArrowDown' ? 1 : -1)) % results.length
-              )
+              const step = e.key === 'ArrowDown' ? 1 : -1
+              setActive(results[(index + results.length + step) % results.length].id)
             }
           }}
         />
@@ -220,8 +256,8 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
         </button>
       </div>
       <div id="finder-results" role="listbox" aria-label="Destinations">
-        {results.map(({ name, href, icon: Icon, detail, section, image, group }, i) => (
-          <div key={href + i}>
+        {results.map(({ id, name, href, icon: Icon, detail, section, image, group, owned }, i) => (
+          <div key={id}>
             {results[i - 1]?.group !== group && <small className="finder-group">{group}</small>}
             <a
               id={'destination-' + i}
@@ -232,10 +268,11 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
               onClick={close}
             >
               {Icon ? <Icon /> : section && <CatalogCover section={section} src={image} />}
-              <span>
+              <span className="finder-name">
                 {name}
                 {detail && <small>{detail}</small>}
               </span>
+              {owned && <Availability movie={owned} />}
               <ArrowRight />
             </a>
           </div>

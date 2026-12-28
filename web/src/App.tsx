@@ -43,6 +43,7 @@ import { RefreshShow } from './TvRemoval'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
 import { SettingsFinder } from './SettingsFinder'
+import { Availability } from './Availability'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
 import { ToolPage, ItemFiles, ItemTags, EditionActions } from './Tools'
 import { pageHref, pages, type Page } from './navigation'
@@ -341,28 +342,6 @@ function duration(minutes: number | null) {
   return [minutes >= 60 && Math.floor(minutes / 60) + 'h', minutes % 60 && (minutes % 60) + 'm']
     .filter(Boolean)
     .join(' ')
-}
-
-function Availability({ movie }: { movie: LibraryItem }) {
-  const label = movie.partial
-    ? 'Partial'
-    : movie.hasFile
-      ? 'Available'
-      : movie.requested
-        ? 'Requested'
-        : 'Missing'
-  const Icon = movie.partial ? CircleDot : movie.hasFile ? CheckCircle2 : CircleDashed
-  return (
-    <span
-      className={
-        'availability ' + (movie.partial ? 'partial' : movie.hasFile ? 'complete' : 'missing')
-      }
-      title={label}
-    >
-      <Icon />
-      <span>{label}</span>
-    </span>
-  )
 }
 
 // The queue only holds transfers this user may see, so a member's request shows
@@ -1662,6 +1641,7 @@ export default function App({
                 }
           }
           title={detailTitle(section, selected, sections[section].singular)}
+          finder
           close={() => navigate(section)}
         >
           <Details

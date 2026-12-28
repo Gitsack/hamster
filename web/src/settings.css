@@ -16,7 +16,7 @@
   color: var(--dim);
   background: var(--panel);
 }
-.finder-trigger kbd {
+:is(.finder-trigger, .finder-small) kbd {
   margin-left: auto;
   padding: 1px 5px;
   font: 500 11px/1.6 var(--sans);
@@ -153,7 +153,7 @@
   }
 }
 @media (max-width: 580px) {
-  .content-pane:has(.library-add, .scan-preview) .actions .finder-small {
+  .content-pane .actions .library-add svg {
     display: none;
   }
 }
@@ -167,7 +167,7 @@
   padding: 10px 12px 4px;
   font-weight: 600;
 }
-.settings-finder a span:not(.catalog-cover) {
+.finder-name {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -186,4 +186,33 @@
 .settings-finder a .catalog-cover svg:last-child {
   visibility: visible;
   margin: auto;
+}
+.settings-finder a .availability {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.settings-finder a .availability svg {
+  color: inherit;
+}
+.settings-finder a .availability + svg {
+  margin-left: 0;
+}
+.finder-small > :is(span, kbd) {
+  display: none;
+}
+@media (min-width: 1200px) {
+  .actions .finder-small {
+    width: 210px;
+    justify-content: flex-start;
+    margin-right: 6px;
+    padding-inline: 10px 7px;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--dim);
+    border: 1px solid var(--line);
+  }
+  .finder-small > :is(span, kbd) {
+    display: block;
+  }
 }
