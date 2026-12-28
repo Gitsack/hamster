@@ -29,6 +29,13 @@ import { Sheet, type Pager } from './Sheet'
 import { DetailHero } from './DetailHero'
 import { ReleaseDialog } from './ReleaseDialog'
 import EditionCatalog, { type EditionKind } from './EditionCatalog'
+import {
+  StatusAction,
+  StatusBadge,
+  useLibraryStatus,
+  useQuickAdd,
+  type Candidate,
+} from './LibraryStatus'
 import './discover.css'
 import { isTmdbArtwork, releaseGroupCover } from './artwork'
 
@@ -416,6 +423,8 @@ function Catalog({
   const { selected, choose: preview, pager } = usePreviewSelection()
   const saves = useExploreSaves(request, userId, kind === 'movies' ? 'movie' : 'tv')
   const [manual, setManual] = useState(false)
+  // A result the one-click add cannot complete, such as an album without an artist.
+  const [draft, setDraft] = useState<Match>()
   const [added, setAdded] = useState<Record<string, string>>({})
   const [hits, setHits] = useState<Match[]>()
   const [error, setError] = useState('')
@@ -457,8 +466,24 @@ function Catalog({
     if (new URLSearchParams(location.hash.split('?')[1]).get('lookup') === '1' && term)
       void search()
   }, [])
+  const status = useLibraryStatus(request, kind, hits?.map((hit) => hit.providerId) ?? [])
+  const quick = useQuickAdd(request, kind, status.defaults, quickAdded, (_, message) =>
+    setError(message)
+  )
   const libraryId =
-    selected && (selected.libraryId || (selected.providerId && added[selected.providerId]))
+    (selected &&
+      (selected.libraryId ||
+        (selected.providerId &&
+          (added[selected.providerId] || status.items[selected.providerId]?.libraryId)))) ||
+    undefined
+  function quickAdded(item: Candidate, id: string) {
+    const providerId = item.providerId!
+    setAdded((previous) => ({ ...previous, [providerId]: id }))
+    if (video) void cache.invalidateQueries({ queryKey: ['explore', userId, kind] })
+    setError('')
+    setSuccess({ title: item.title, id })
+    refresh()
+  }
   function onAdded(title: string, id: string) {
     if (selected?.providerId) {
       const providerId = selected.providerId
@@ -534,35 +559,62 @@ function Catalog({
           choose={choose}
           added={added}
           writable={writable}
+          onAdded={quickAdded}
+          onAddError={(_, message) => setError(message)}
         />
       )}
-      {hits?.map((hit, i) => (
-        <button
-          className="discover-result"
-          key={hit.providerId ?? i}
-          onClick={() => choose(hits, i)}
-        >
-          <CatalogCover section={kind} src={hit.image} />
-          <span className="discover-caption">
-            <strong>{hit.title}</strong>
-            <small>
-              {[hit.creator, hit.year, hit.providerId && added[hit.providerId] && 'In library']
-                .filter(Boolean)
-                .join(' · ')}
-            </small>
-            {hit.overview && <span className="discover-summary">{hit.overview}</span>}
-            {video && hit.providerId && (
-              <StreamingBadges
-                request={request}
-                kind={kind === 'movies' ? 'movie' : 'tv'}
-                id={hit.providerId}
+      {hits?.map((hit, i) => {
+        const entry = hit.providerId ? status.items[hit.providerId] : undefined
+        const local = hit.providerId && added[hit.providerId]
+        const state =
+          entry ??
+          (local
+            ? {
+                status: 'available' as const,
+                libraryId: local,
+                downloadId: null,
+                files: 0,
+                total: 0,
+              }
+            : undefined)
+        return (
+          <div className="discover-result" key={hit.providerId ?? i}>
+            <button className="discover-open" onClick={() => choose(hits, i)}>
+              <CatalogCover section={kind} src={hit.image} />
+              <span className="discover-caption">
+                <strong>{hit.title}</strong>
+                <small>{[hit.creator, hit.year].filter(Boolean).join(' · ')}</small>
+                {hit.overview && <span className="discover-summary">{hit.overview}</span>}
+                {video && hit.providerId && (
+                  <StreamingBadges
+                    request={request}
+                    kind={kind === 'movies' ? 'movie' : 'tv'}
+                    id={hit.providerId}
+                    title={hit.title}
+                  />
+                )}
+              </span>
+            </button>
+            <div className="discover-state">
+              <StatusBadge entry={state} />
+              <StatusAction
+                section={kind}
                 title={hit.title}
+                entry={state}
+                add={
+                  writable
+                    ? () => (quick.ready(hit) ? quick.mutation.mutate(hit) : setDraft(hit))
+                    : undefined
+                }
+                busy={
+                  quick.mutation.isPending &&
+                  quick.mutation.variables?.providerId === hit.providerId
+                }
               />
-            )}
-          </span>
-          <ChevronRight />
-        </button>
-      ))}
+            </div>
+          </div>
+        )
+      })}
       {!writable && <p>Enable writes on the server to add titles.</p>}
       {error && <p role="alert">{error}</p>}
       {selected && (
@@ -577,6 +629,18 @@ function Catalog({
           request={request}
           close={() => choose()}
           onAdded={onAdded}
+        />
+      )}
+      {draft && writable && (
+        <AddDialog
+          request={request}
+          kind={kind}
+          draft={draft}
+          onAdded={(title, id) => {
+            setDraft(undefined)
+            quickAdded({ ...draft, title }, id)
+          }}
+          close={() => setDraft(undefined)}
         />
       )}
       {manual && writable && (

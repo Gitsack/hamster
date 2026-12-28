@@ -9,6 +9,7 @@ import { DetailStrip } from './DetailStrip'
 import { ExploreFilters, filterQuery, sortOptions } from './ExploreFilters'
 import { ExploreCredits } from './ExploreCredits'
 import { useSetup } from './SetupChecklist'
+import { useLibraryStatus, useQuickAdd, type Candidate } from './LibraryStatus'
 
 type Kind = 'movies' | 'tvshows'
 export type Video = {
@@ -33,6 +34,9 @@ type Props = {
   saves: ExploreSaves
   writable: boolean
   added: Record<string, string>
+  /** One-click additions; without it, tiles only show their library state. */
+  onAdded?: (item: Candidate, id: string) => void
+  onAddError?: (item: Candidate, message: string) => void
 }
 
 export type Browser = Props & {
@@ -148,14 +152,32 @@ function Surprise({ context, items }: { context: Browser; items: Video[] }) {
 }
 
 export function cards(context: Browser, items: Video[]) {
+  return <PosterCards context={context} items={items} />
+}
+
+function PosterCards({ context, items }: { context: Browser; items: Video[] }) {
   const {
     kind,
     request,
     choose,
     writable,
+    onAdded,
+    onAddError,
     saves: { mutation, isSaved },
   } = context
   const matches = previews(context, items)
+  const status = useLibraryStatus(
+    request,
+    kind,
+    matches.map((item) => item.providerId)
+  )
+  const quick = useQuickAdd(
+    request,
+    kind,
+    status.defaults,
+    (item, id) => onAdded?.(item, id),
+    onAddError
+  )
   return matches.map((item, index) => (
     <li key={item.providerId}>
       <PosterTile
@@ -169,6 +191,13 @@ export function cards(context: Browser, items: Video[]) {
         saved={item.saved || isSaved(item.providerId)}
         save={writable ? () => mutation.mutate(item) : undefined}
         busy={mutation.isPending}
+        status={status.items[item.providerId]}
+        add={
+          writable && onAdded && quick.ready(item) ? () => quick.mutation.mutate(item) : undefined
+        }
+        adding={
+          quick.mutation.isPending && quick.mutation.variables?.providerId === item.providerId
+        }
         open={() => choose(matches, index)}
       />
     </li>

@@ -203,6 +203,33 @@
   width: clamp(68px, 8vw, 95px);
   flex: none;
 }
+/* The row opens details; its library state and action sit beside it. */
+.discover-open {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  white-space: normal;
+}
+.discover-open:hover {
+  background: none;
+}
+.discover-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  flex: none;
+}
+.discover-state:empty {
+  display: none;
+}
 .discover-caption,
 .discover-track > span {
   flex: 1;
@@ -335,6 +362,16 @@ dialog.discover-add {
   .discover-result {
     gap: 12px;
     padding-inline: 0;
+    flex-wrap: wrap;
+  }
+  .discover-state {
+    flex: 1 0 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .discover-state .library-status {
+    margin-right: auto;
   }
   .discover-caption strong {
     font-size: 14px;
