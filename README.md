@@ -65,7 +65,7 @@ The native server starts **read-only**. Use an existing migrated database with a
 | HAMSTER_NOTIFICATIONS | false | Set to true to send configured grab, download and import events. Explicit tests can contact configured services in write mode. |
 | HAMSTER_RESTORE_URL | unset | Optional separate, empty PostgreSQL database for a restore drill. The database name must start with hamster_recovery_. |
 | BACKUP_PATH | unset | Private directory for pg_dump archives outside web and media roots |
-| ARTWORK_CACHE_PATH | $XDG_CACHE_HOME/hamster-artwork, ~/.cache/hamster-artwork or the temp directory | Posters and covers fetched once from TMDB, Cover Art Archive and Open Library. Safe to delete |
+| ARTWORK_CACHE_PATH | $XDG_CACHE_HOME/hamster-artwork, ~/.cache/hamster-artwork or the temp directory | Posters and covers fetched once from the artwork providers. Safe to delete |
 | ARTWORK_CACHE_MAX_BYTES | 1073741824 | Size limit of the artwork cache. The least recently shown images go first |
 | TMDB_API_KEY | saved key | Override the TMDB key stored in Settings → Media → Libraries |
 | COMICVINE_API_KEY | saved key | Override the ComicVine key stored in Settings → Media → Libraries. Needed only to search comics online |
@@ -79,7 +79,7 @@ Under **Settings → Users & access → Local network access**, choose a member 
 
 Only enable this on a trusted network. Hamster checks the connecting address and every forwarded client address. Loopback, private and link-local addresses qualify. **If a reverse proxy or tunnel hides the original IP, remote traffic can appear local.** Configure it to pass the real client address in `X-Forwarded-For`, `X-Real-IP` or `Forwarded`, or leave local access off.
 
-Browsers never load artwork from TMDB, the Cover Art Archive or Open Library. The server fetches each image once over HTTPS, keeps it in `ARTWORK_CACHE_PATH` and serves it from there, also without internet access. Other hosts are refused, and a neutral placeholder stands in for images that cannot be fetched.
+Browsers never load artwork from TMDB, the Cover Art Archive, Open Library or the other artwork providers (Simkl, JustWatch, ComicVine, Amazon). The server fetches each image once over HTTPS, keeps it in `ARTWORK_CACHE_PATH` and serves it from there, also without internet access. Other hosts are refused, and a neutral placeholder stands in for images that cannot be fetched.
 
 Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against 1.x servers.
 
