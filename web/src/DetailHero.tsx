@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { TrailerButton } from './TrailerButton'
 import { Star, UserRound } from 'lucide-react'
 import type { Api } from './api'
@@ -10,6 +10,7 @@ import { useExtras } from './useExtras'
 
 type HeroProps = {
   section: Section
+  libraryShow?: boolean
   art?: Section
   title: string
   image?: string | null
@@ -35,6 +36,7 @@ function count(n: number | undefined, unit: string) {
 
 export function DetailHero({
   section,
+  libraryShow,
   art = section,
   title,
   image,
@@ -58,7 +60,9 @@ export function DetailHero({
         .filter(Boolean)
         .join(' ')
     : ''
+  const network = libraryShow && typeof subtitle === 'string' ? subtitle : ''
   const meta = [
+    network,
     year,
     runtime && (kind === 'tv' ? runtime + ' per episode' : runtime),
     info.progress ||
@@ -68,17 +72,18 @@ export function DetailHero({
   ]
     .filter(Boolean)
     .join(' · ')
+  const [expanded, setExpanded] = useState(false)
   const rating = Number(info.rating || data?.rating)
   const overview = info.overview || data?.overview
   const genres = info.genres?.length ? info.genres : data?.genres
   const trailerButton = <TrailerButton videoKey={data?.key} title={title} />
   return (
     <>
-      <div className="feature">
+      <div className={libraryShow ? 'feature show-intro' : 'feature'}>
         <CatalogCover section={art} src={image} />
         <div className="feature-copy">
           <h3>{title}</h3>
-          {typeof subtitle === 'string' ? <p>{subtitle}</p> : subtitle}
+          {!network && (typeof subtitle === 'string' ? <p>{subtitle}</p> : subtitle)}
           {meta && <p className="meta">{meta}</p>}
           {(rating > 0 || status) && (
             <div className="feature-status">
@@ -98,6 +103,18 @@ export function DetailHero({
               ))}
             </ul>
           )}
+          {libraryShow && overview && (
+            <p className="synopsis">
+              {expanded || overview.length <= 180
+                ? overview
+                : overview.slice(0, 175).replace(/\s+\S*$/, '') + '…'}
+              {overview.length > 180 && (
+                <button aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                  {expanded ? 'Show less' : 'Read more'}
+                </button>
+              )}
+            </p>
+          )}
           <div className="detail-controls">
             {controls ? (
               controls(trailerButton)
@@ -114,7 +131,7 @@ export function DetailHero({
       {request && id && (
         <StreamingBadges request={request} kind={kind} id={id} title={title} detailed />
       )}
-      {overview && <p className="synopsis">{overview}</p>}
+      {!libraryShow && overview && <p className="synopsis">{overview}</p>}
       {data && id && (
         <div className="credit-links">
           {!!data.directors?.length && (
