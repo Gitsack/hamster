@@ -12,14 +12,15 @@ WITH missing(section,id,title,subtitle,art,"tmdbId") AS (
     SELECT 'books',b.id,b.title,a.name,b.cover_url,NULL FROM books b JOIN authors a ON a.id=b.author_id
     WHERE b.requested AND NOT b.has_file
 ), matches AS (
-    SELECT * FROM missing WHERE section=ANY($1::text[])
+    -- Same sort key as web/src/sort.ts: skip leading punctuation and an English article.
+    SELECT *,coalesce(nullif(regexp_replace(lower(title),'^[[:space:][:punct:]¡¿«»“”‘’„]*((the|an|a)[[:space:]]+(?=[^[:space:]]))?',''),''),lower(title)) AS sort_key FROM missing WHERE section=ANY($1::text[])
         AND strpos(lower(concat_ws(' ',title,subtitle)),lower($2))>0
 )
 SELECT json_build_object('total',(SELECT count(*) FROM matches),
     'items',coalesce(json_agg(page),'[]'::json))
 FROM (
-    SELECT * FROM matches
+    SELECT section,id,title,subtitle,art,"tmdbId" FROM matches
     ORDER BY CASE WHEN $3='Media Type' THEN section END,
-             CASE WHEN $3='Name (Z–A)' THEN lower(title) END DESC,lower(title),id,subtitle
+             CASE WHEN $3='Name (Z–A)' THEN sort_key END DESC,sort_key,id,subtitle
     LIMIT 50 OFFSET $4
 ) page

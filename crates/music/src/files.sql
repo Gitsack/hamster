@@ -29,13 +29,19 @@ JOIN albums a ON a.id = f.album_id
 JOIN artists ar ON ar.id = a.artist_id
 LEFT JOIN reverse_link r ON f.track_id IS NULL AND r.track_file_id = f.id AND r.album_id = a.id
 LEFT JOIN tracks t ON t.id = coalesce(f.track_id, r.id) AND t.album_id = a.id
+-- Same sort key as web/src/sort.ts: skip leading punctuation and an English article.
+CROSS JOIN LATERAL (
+    SELECT coalesce(nullif(regexp_replace(lower(coalesce(t.title, f.relative_path)),'^[[:space:][:punct:]¡¿«»“”‘’„]*((the|an|a)[[:space:]]+(?=[^[:space:]]))?',''),''),lower(coalesce(t.title, f.relative_path))) AS title,
+        coalesce(nullif(regexp_replace(lower(a.title),'^[[:space:][:punct:]¡¿«»“”‘’„]*((the|an|a)[[:space:]]+(?=[^[:space:]]))?',''),''),lower(a.title)) AS album,
+        coalesce(nullif(regexp_replace(lower(ar.name),'^[[:space:][:punct:]¡¿«»“”‘’„]*((the|an|a)[[:space:]]+(?=[^[:space:]]))?',''),''),lower(ar.name)) AS artist
+) k
 WHERE ($1 IS NULL OR a.id = $1)
     AND ($2::text = '' OR strpos(lower(concat_ws(' ', ar.name, a.title, t.title, f.relative_path)), lower($2)) > 0)
-ORDER BY CASE WHEN $5='Name (A–Z)' THEN lower(coalesce(t.title,f.relative_path)) END,
-    CASE WHEN $5='Name (Z–A)' THEN lower(coalesce(t.title,f.relative_path)) END DESC,
+ORDER BY CASE WHEN $5='Name (A–Z)' THEN k.title END,
+    CASE WHEN $5='Name (Z–A)' THEN k.title END DESC,
     CASE WHEN $5='Recently Added' THEN coalesce(f.date_added,f.created_at) END DESC,
     CASE WHEN $5='Oldest Added' THEN coalesce(f.date_added,f.created_at) END,
-    CASE WHEN $5='Album' THEN lower(a.title) END,
+    CASE WHEN $5='Album' THEN k.album END,
     CASE WHEN $5='File Size' THEN f.size_bytes END DESC,
-    ar.name, a.title, a.id, f.relative_path, f.id
+    k.artist, k.album, a.id, f.relative_path, f.id
 LIMIT $3 OFFSET $4

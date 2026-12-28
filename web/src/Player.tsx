@@ -367,6 +367,50 @@ export function MediaActions({ item, row }: { item: ItemDetail; row?: DetailRow 
   )
 }
 
+// Queue every playable track of several titles, such as an artist's albums, in order.
+export function PlayCollection({
+  title,
+  load,
+}: {
+  title: string
+  load: () => Promise<ItemDetail[]>
+}) {
+  const commands = useContext(Commands)!
+  const [state, setState] = useState<'idle' | 'loading' | 'empty' | 'failed'>('idle')
+  async function play() {
+    setState('loading')
+    try {
+      const tracks = (await load()).flatMap((item) =>
+        (item.rows ?? []).filter((row) => row.media).map((row) => trackFor(item, row)!)
+      )
+      if (!tracks.length) return setState('empty')
+      setState('idle')
+      commands.play({ tracks, index: 0 })
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <div className="media-buttons">
+      <button
+        className="primary"
+        onClick={play}
+        disabled={state === 'loading'}
+        aria-label={'Play all ' + title}
+        title="Play all"
+      >
+        <Play />
+        <span>{state === 'loading' ? 'Loading…' : 'Play all'}</span>
+      </button>
+      {(state === 'empty' || state === 'failed') && (
+        <span role="alert">
+          {state === 'empty' ? 'Nothing here can be played yet.' : 'Could not load the tracks.'}
+        </span>
+      )}
+    </div>
+  )
+}
+
 function clock(value: number) {
   const whole = Math.floor(value)
   const hours = Math.floor(whole / 3600)

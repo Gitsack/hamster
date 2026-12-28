@@ -99,3 +99,33 @@ export function filterFields(
   })
   return fields
 }
+
+const filterKeys = ['decade', 'rating', 'runtime', 'format', 'artwork', 'owned'] as const
+
+// Music opens on the albums the user can play; a remembered choice always wins.
+export function defaultGroup(section: Section, items: LibraryItem[]) {
+  return section === 'albums' && items.some((item) => item.hasFile && !item.partial)
+    ? 'Available'
+    : 'All'
+}
+
+// Read a tab and filters saved by an earlier visit, ignoring anything malformed.
+export function savedView(raw: string | null, groups: readonly string[]) {
+  let data: unknown
+  try {
+    data = JSON.parse(raw ?? '')
+  } catch {
+    return { filters: {} }
+  }
+  const view = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
+  const source = (view.filters && typeof view.filters === 'object' ? view.filters : {}) as Record<
+    string,
+    unknown
+  >
+  const filters: Filters = {}
+  for (const key of filterKeys)
+    if (typeof source[key] === 'string' && source[key]) filters[key] = source[key]
+  const group =
+    typeof view.group === 'string' && groups.includes(view.group) ? view.group : undefined
+  return { group, filters }
+}
