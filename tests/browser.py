@@ -217,12 +217,16 @@ def check_activity(page):
     title = 'Harbor Lights'
     source = 'Harbor.Lights.2024.1080p.' + 'LongReleaseName' * 5 + '.mkv'
     requests = []
+    bulk = []
     def mock(route):
         url = urlsplit(route.request.url)
         path = url.path.removeprefix('/api/v1/')
         params = parse_qs(url.query)
-        if path == 'activity/counts':
-            data = dict(active=1, importing=0, failed=0, failedRoutine=0, archived=0,
+        if path == 'capabilities':
+            data = dict(writable=True, jobs=False, media=['movies', 'tv'])
+        elif path == 'activity/counts':
+            # A retry loop of routine failures must not raise the Failed badge.
+            data = dict(active=1, importing=0, failed=0, failedRoutine=13442, archived=0,
                         stuckImporting=0, unmatchedPending=2,
                         unreachable=[dict(name='Backup client', type='sabnzbd')])
         elif path == 'queue':
@@ -232,6 +236,11 @@ def check_activity(page):
         elif path == 'queue/history' and params.get('status') == ['failed']:
             requests.append(params)
             data = dict(data=[],meta=dict(lastPage=1,currentPage=1,total=0))
+        elif path == 'queue/archive-failures':
+            body = route.request.post_data_json
+            bulk.append(body)
+            data = dict(count=13442, before=1767225600000,
+                        batch=None if body.get('dryRun') or body.get('restore') else 'batch-1')
         elif path == 'history/summary':
             data = dict(summary=dict(grabbed=11, import_completed=7, download_failed=2, import_failed=1))
         elif path == 'history':
@@ -283,6 +292,20 @@ def check_activity(page):
         page.get_by_text(source, exact=True).wait_for()
         fits()
         page.goto('http://127.0.0.1:43337/?qa=activity#/tools/activity/failed?severity=routine')
+        page.get_by_label('Failure type').locator('option[value=routine]').filter(has_text='13,442').wait_for(state='attached')
+        tab = page.locator('.activity-switch').get_by_role('link', name='Failed')
+        assert tab.inner_text().strip() == 'Failed', tab.inner_text()
+        prompts = []
+        page.once('dialog', lambda d: (prompts.append(d.message), d.accept()))
+        page.get_by_role('button', name='Archive all routine').click()
+        page.get_by_text('Archived 13,442 failures.', exact=True).wait_for()
+        assert 'Archive all 13,442 routine failures?' in prompts[0], prompts
+        assert bulk[:2] == [dict(restore=False, dryRun=True),
+                            dict(restore=False, before=1767225600000)], bulk
+        page.get_by_role('button', name='Undo', exact=True).click()
+        page.get_by_text('Restored 13,442 failures.', exact=True).wait_for()
+        assert bulk[2] == dict(restore=True, batch='batch-1'), bulk
+        fits()
         page.get_by_label('Search failures').fill('disk full')
         page.get_by_label('Search failures').press('Enter')
         page.get_by_text('No matching failures',exact=True).wait_for()

@@ -848,6 +848,7 @@ CREATE INDEX blacklisted_releases_episode_id_index ON public.blacklisted_release
 CREATE INDEX blacklisted_releases_expires_at_index ON public.blacklisted_releases USING btree (expires_at);
 CREATE INDEX blacklisted_releases_guid_indexer_index ON public.blacklisted_releases USING btree (guid, indexer);
 CREATE INDEX blacklisted_releases_movie_id_index ON public.blacklisted_releases USING btree (movie_id);
+CREATE INDEX book_files_book_id_index ON public.book_files USING btree (book_id);
 CREATE INDEX books_author_id_index ON public.books USING btree (author_id);
 CREATE UNIQUE INDEX books_author_issue_unique ON public.books USING btree (author_id, issue) WHERE (issue IS NOT NULL);
 CREATE INDEX books_has_file_index ON public.books USING btree (has_file);
@@ -858,6 +859,7 @@ CREATE INDEX download_clients_type_index ON public.download_clients USING btree 
 CREATE UNIQUE INDEX downloads_client_external_id_active_unique ON public.downloads USING btree (download_client_id, external_id) WHERE ((external_id IS NOT NULL) AND (status = ANY (ARRAY['queued'::text, 'downloading'::text, 'paused'::text, 'importing'::text])));
 CREATE INDEX downloads_media_type_index ON public.downloads USING btree (media_type);
 CREATE INDEX downloads_status_index ON public.downloads USING btree (status);
+CREATE INDEX episode_files_episode_id_index ON public.episode_files USING btree (episode_id);
 CREATE INDEX episodes_air_date_index ON public.episodes USING btree (air_date);
 CREATE INDEX episodes_has_file_index ON public.episodes USING btree (has_file);
 CREATE INDEX episodes_requested_has_file_index ON public.episodes USING btree (requested, has_file);
@@ -891,6 +893,7 @@ CREATE INDEX quality_profiles_media_type_index ON public.quality_profiles USING 
 CREATE INDEX releases_album_id_index ON public.releases USING btree (album_id);
 CREATE INDEX releases_musicbrainz_id_index ON public.releases USING btree (musicbrainz_id);
 CREATE INDEX track_files_album_id_index ON public.track_files USING btree (album_id);
+CREATE INDEX track_files_track_id_index ON public.track_files USING btree (track_id);
 CREATE INDEX tracks_album_id_index ON public.tracks USING btree (album_id);
 CREATE INDEX tracks_musicbrainz_id_index ON public.tracks USING btree (musicbrainz_id);
 CREATE INDEX tracks_release_id_index ON public.tracks USING btree (release_id);

@@ -113,9 +113,19 @@ try {
     const sessionTable = async () =>
       (await fresh.query("SELECT to_regclass('hamster_sessions') AS t")).rows[0].t
     assert.equal(await sessionTable(), 'hamster_sessions')
+    const fileIndexes = async () =>
+      (
+        await fresh.query(
+          "SELECT array_remove(ARRAY[to_regclass('book_files_book_id_index')::text, to_regclass('episode_files_episode_id_index')::text, to_regclass('track_files_track_id_index')::text], NULL) AS i"
+        )
+      ).rows[0].i.length
+    assert.equal(await fileIndexes(), 3)
     await fresh.query('DROP TABLE hamster_sessions')
+    await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
+    assert.equal(await fileIndexes(), 1)
     run('--migrate', 0)
     assert.equal(await sessionTable(), 'hamster_sessions')
+    assert.equal(await fileIndexes(), 3)
     await fresh.query('DROP TABLE hamster_sessions')
     await fresh.query('UPDATE hamster_schema SET version=67')
     run('--migrate', 1, /Unsupported/)
