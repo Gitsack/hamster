@@ -40,6 +40,8 @@ When `cargo`, `cc`, FFmpeg, `bsdtar`, `pdftoppm`, `openssl` and (for smoke) Pyth
 
 Each run starts a disposable PostgreSQL 16 on tmpfs and initializes it, so no setup is needed. If `DATABASE_URL` is set and the tools are native, the script uses that database instead; it must already be initialized as described above. Force a mode with `--native` or `--container`.
 
+Add a browser check as a new file `tests/browser_checks/NAME.py` that defines `check_NAME(page)`. `tests/browser.py` finds it by itself and gives it a fresh signed-in page, so there is no list to update.
+
 Database tests need `DATABASE_URL` to point at a dedicated local database named `hamster_smoke`, initialized using the [development checks](README.md#development-and-checks).
 
 ## Architecture

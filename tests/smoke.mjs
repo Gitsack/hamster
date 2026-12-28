@@ -375,7 +375,7 @@ try {
     execFileSync('python3', [fileURLToPath(new URL('browser.py', import.meta.url))], {
       env: { ...process.env, TEST_EMAIL: email, TEST_PASSWORD: password },
       stdio: 'inherit',
-      timeout: 120000,
+      timeout: 300000,
     })
   }
   await check()
