@@ -92,6 +92,22 @@ fn cleanup_will_not_remove_a_replacement() {
     assert_eq!(fs::read(root.join("b")).unwrap(), b"original");
 }
 
+// The kernel stamps ctime from a clock that only advances once per tick, so an
+// edit right after the preview used to keep the previewed ctime.
+#[test]
+fn detects_an_edit_right_after_the_preview() {
+    let dir = Temp::create();
+    let root = &dir.0;
+    for i in 0..100 {
+        let (old, new) = (format!("a{i}"), format!("b{i}"));
+        fs::write(root.join(&old), b"original").unwrap();
+        let pair = files::inspect(root, root, &old, &new).unwrap();
+        fs::write(root.join(&old), b"modified").unwrap();
+        assert!(files::publish(vec![pair]).is_err(), "edit {i} was missed");
+        assert!(!root.join(&new).exists());
+    }
+}
+
 #[test]
 fn rejects_replaced_directory() {
     let dir = Temp::create();
