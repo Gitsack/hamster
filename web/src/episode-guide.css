@@ -1,39 +1,5 @@
-.episode-list .season-tabs {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  padding: 4px 0;
-  align-items: stretch;
-  scroll-snap-type: x proximity;
-}
-.episode-list .season-tabs button {
-  max-width: 164px;
-  min-width: 98px;
-  min-height: 58px;
-  scroll-snap-align: start;
-  font-size: 13px;
-  align-items: center;
-  text-align: left;
-  padding: 8px;
-  gap: 7px;
-}
-.episode-list .season-tabs button:has(img:not([hidden])) {
-  grid-template-columns: 36px 1fr;
-  min-width: 136px;
-}
-.episode-list .season-tabs img {
-  width: 36px;
-  height: 54px;
-  border-radius: 4px;
-  object-fit: cover;
-  grid-row: span 2;
-}
-.episode-list .season-tabs small {
-  display: block;
-  margin-top: 3px;
-}
 .episode-list .episode-upcoming {
-  margin-top: 10px;
+  margin: 0 0 14px;
   height: auto;
   min-height: 36px;
   width: 100%;
@@ -77,7 +43,7 @@
   --state: var(--amber);
 }
 .episode-map [data-state='Downloading'] {
-  --state: var(--accent);
+  --state: light-dark(#087493, #77d5fa);
 }
 .episode-map button:not([data-state='Missing']) {
   color: var(--state, var(--dim));
@@ -142,9 +108,6 @@
 .guide-buttons button {
   min-width: min-content;
 }
-.season-tabs {
-  position: relative;
-}
 @container (max-width:430px) {
   .guide-buttons button {
     min-height: 38px;
@@ -166,16 +129,12 @@
   }
 }
 
-.season-header > div,
 .episode-buttons,
 .manage-episodes {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-}
-.season-header > div {
-  gap: 2px 10px;
 }
 .manage-episodes,
 .episode-buttons button {
@@ -214,9 +173,5 @@
   .add-episodes input,
   .add-episodes textarea {
     font-size: 16px;
-  }
-  .season-header > div {
-    flex-direction: column;
-    align-items: start;
   }
 }

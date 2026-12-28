@@ -1,0 +1,448 @@
+dialog:has(> .sheet-body > .show-intro) {
+  width: min(100%, 940px);
+}
+.sheet-body .feature.show-intro {
+  grid-template-columns: clamp(88px, 23%, 128px) minmax(0, 1fr);
+}
+.sheet-body:has(.show-intro) {
+  gap: 14px;
+}
+.show-intro .feature-copy {
+  display: block;
+}
+.show-intro .feature-status,
+.show-intro .feature-genres {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-right: 12px;
+}
+.show-intro .synopsis button {
+  background: none;
+  padding: 0 4px;
+  color: var(--accent);
+  border: 0;
+  height: auto;
+}
+.sheet-body:has(.show-intro) > .stream-options:empty {
+  position: absolute;
+}
+.show-intro .detail-controls .item-actions {
+  flex: 0 1 auto;
+}
+.show-intro ~ .credit-links {
+  font-size: 13px;
+}
+@media (max-width: 600px) {
+  .show-intro .feature-copy {
+    display: contents;
+  }
+  .sheet-body .feature.show-intro {
+    align-items: start;
+    gap: 6px 14px;
+    grid-template-rows: auto auto auto 1fr;
+  }
+  .show-intro .catalog-cover {
+    grid-row: span 4;
+  }
+  .show-intro .feature-copy > * {
+    grid-column: 2;
+    margin: 0;
+  }
+  .show-intro .feature-copy .feature-genres {
+    display: flex;
+    grid-column: 1/-1;
+    order: 1;
+    margin-top: 6px;
+  }
+  .show-intro .feature-copy .synopsis {
+    grid-column: 1/-1;
+    order: 2;
+    line-height: 1.5;
+  }
+  .show-intro .feature-copy .detail-controls {
+    grid-row: 4;
+    align-self: start;
+  }
+}
+
+.season-header,
+.season-focus,
+.episode-results,
+.picker-heading,
+.picker-tools,
+.season-picker footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.season-header h2,
+.season-focus > div,
+.episode-results h2,
+.picker-heading > div {
+  margin-right: auto;
+}
+.season-header button,
+.season-focus button,
+.episode-results button {
+  gap: 6px;
+  font-size: 12px;
+  height: 36px;
+  padding-inline: 10px;
+}
+.season-header .manage-episodes {
+  background: transparent;
+  border-color: transparent;
+  color: var(--dim);
+}
+.season-header .manage-episodes:is(:hover, [aria-pressed='true']) {
+  color: var(--accent);
+  background: var(--tray);
+}
+.episode-list > p {
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.episode-list > [role='status'] {
+  color: var(--green);
+}
+.season-nav {
+  position: sticky;
+  top: 76px;
+  min-width: 0;
+}
+.season-header h2 {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  border-radius: 6px;
+}
+.season-header h2:has(select):hover {
+  color: var(--accent);
+}
+.season-header h2:focus-within {
+  outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.season-header select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+.season-tabs {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: auto;
+  max-height: max(110px, calc(100dvh - 100px));
+  scrollbar-width: thin;
+  padding: 4px;
+  scroll-padding: 4px;
+  margin: -4px 0;
+}
+.season-tabs button,
+.picker-list label {
+  flex: none;
+  height: auto;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 9px;
+}
+.season-tabs button:hover,
+.picker-list label:has(input:enabled):hover {
+  background: var(--tray);
+}
+.season-tabs button[aria-pressed='true'],
+.picker-list label:has(input:checked) {
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+}
+.season-tabs img,
+.picker-list img {
+  flex: none;
+  width: 36px;
+  height: 54px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+.season-info {
+  flex: 1;
+  min-width: 0;
+}
+.season-info strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.season-info svg {
+  width: 14px;
+  height: 14px;
+}
+.season-info .owned {
+  color: var(--green);
+}
+.season-info .pending {
+  color: var(--amber);
+}
+.season-info .active {
+  color: light-dark(#087493, #77d5fa);
+}
+.season-info small,
+.season-focus small {
+  display: block;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.season-meter {
+  display: flex;
+  margin-top: 7px;
+  height: 4px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--dim) 18%, transparent);
+}
+.season-meter > :first-child {
+  background: var(--green);
+}
+.season-meter > :nth-child(2) {
+  background: light-dark(#087493, #77d5fa);
+}
+.season-meter > :last-child {
+  background: var(--amber);
+}
+.season-layout {
+  scroll-margin-top: 78px;
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.season-layout:has(.season-nav) {
+  grid-template-columns: 232px minmax(0, 1fr);
+  gap: 24px;
+}
+.season-detail {
+  container-type: inline-size;
+}
+.season-focus {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.season-focus .request-current {
+  color: var(--accent);
+}
+.unrequest-season {
+  color: var(--dim);
+}
+.unrequest-season:hover {
+  color: var(--red);
+}
+.season-focus .unrequest-season:not(:only-of-type) {
+  width: 36px;
+  border: 0;
+}
+.season-detail .work-search input {
+  width: 100%;
+}
+.episode-list .episode-map {
+  overflow: auto;
+  max-height: 108px;
+  scrollbar-width: thin;
+  padding: 4px;
+  margin: -4px 0 10px;
+}
+@container episodes (max-width:740px) {
+  .season-layout:has(.season-nav) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .season-nav {
+    position: static;
+  }
+  .season-tabs .season-info small span {
+    display: none;
+  }
+  .season-tabs {
+    flex-direction: row;
+    scroll-snap-type: x proximity;
+    gap: 8px;
+  }
+  .season-tabs button {
+    width: 180px;
+    padding: 8px;
+    gap: 8px;
+    scroll-snap-align: start;
+    border-color: var(--line);
+  }
+  .season-tabs img {
+    width: 32px;
+    height: 48px;
+  }
+}
+@container episodes (max-width:390px) {
+  .season-header:has(.primary) .manage-episodes span {
+    display: none;
+  }
+  .season-header button {
+    height: 40px;
+  }
+  .season-tabs button {
+    width: 150px;
+  }
+  .season-header:has(.primary) .manage-episodes {
+    width: 36px;
+    padding: 0;
+  }
+  .season-info strong {
+    font-size: 13px;
+  }
+}
+@container (max-width:430px) {
+  .season-focus > div:has(+ button) {
+    flex-basis: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: baseline;
+  }
+  .season-focus button {
+    flex-grow: 1;
+    height: 40px;
+  }
+  .season-focus button:not(:only-of-type).unrequest-season {
+    flex: none;
+    width: 40px;
+    border: 1px solid var(--line);
+  }
+}
+dialog.season-picker {
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  max-height: min(90dvh, 780px);
+  width: min(540px, 100% - 24px);
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 12px 50px #0003;
+}
+.season-picker[open] {
+  display: flex;
+  flex-direction: column;
+}
+.picker-heading p {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.picker-heading button {
+  flex: none;
+}
+.picker-tools {
+  justify-content: space-between;
+}
+.picker-tools button {
+  font-size: 12px;
+  height: 32px;
+}
+.picker-tools button:last-child {
+  color: var(--dim);
+  border-color: transparent;
+}
+.season-picker button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.picker-list {
+  border-block: 1px solid var(--line);
+  padding-block: 6px;
+  overflow: auto;
+  min-height: min(100px, 25dvh);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.picker-list label {
+  cursor: pointer;
+}
+.picker-list label:has(input:disabled) {
+  cursor: default;
+}
+.picker-list label + label {
+  margin-top: 4px;
+}
+.picker-list label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.picker-list input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--primary);
+}
+.picker-count {
+  font-size: 12px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.picker-list label:has(input:enabled) .picker-count {
+  color: var(--accent);
+  font-weight: 550;
+}
+.season-picker footer {
+  margin: 16px 0 0;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.season-picker footer [role='alert'] {
+  flex-basis: 100%;
+}
+@media (max-width: 520px) {
+  dialog.season-picker {
+    padding: 16px;
+    max-height: 95dvh;
+  }
+  .picker-list label {
+    padding: 10px 6px;
+    gap: 8px;
+  }
+  .picker-count {
+    width: 60px;
+    text-align: right;
+  }
+  .picker-list img {
+    width: 30px;
+    height: 45px;
+  }
+  .season-picker footer button {
+    width: 100%;
+    height: 42px;
+  }
+  .picker-tools button {
+    height: 38px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .season-meter span {
+    transition: width 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}

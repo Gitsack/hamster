@@ -1,11 +1,9 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import {
   CheckCircle2,
   CircleDashed,
   CircleDot,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Clock3,
   CirclePlus,
   CircleMinus,
@@ -16,7 +14,9 @@ import {
 } from 'lucide-react'
 import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
-import { RefreshShow, SeasonActions } from './TvRemoval'
+import { seasonsOf } from './seasons'
+import { SeasonBrowser } from './SeasonBrowser'
+import { RefreshShow } from './TvRemoval'
 import { MediaActions } from './Player'
 import { ReleaseDialog } from './ReleaseDialog'
 import { releaseQuery } from './kinds'
@@ -32,9 +32,6 @@ import {
 import './episodes.css'
 import './episode-guide.css'
 
-function name(n: number) {
-  return n === 0 ? 'Specials' : 'Season ' + n
-}
 function Episode({
   item,
   row,
@@ -188,33 +185,16 @@ export default function Episodes({
   const busy = actions.busy || seasonBusy
   const guide = { ...actions, busy }
   const [selected, select] = useState<number>()
-  const active = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    const button = active.current
-    if (!button) return
-    const strip = button.parentElement!
-    if (
-      button.offsetLeft < strip.scrollLeft ||
-      button.offsetLeft + button.offsetWidth > strip.scrollLeft + strip.clientWidth
-    )
-      strip.scrollLeft = button.offsetLeft - 12
-  }, [selected])
   const [query, search] = useState('')
   const [onDisk, filter] = useState(false)
   const [limit, setLimit] = useState(40)
   const rows = item.rows ?? []
-  const seasons = new Map<number, DetailRow[]>()
-  for (const row of rows) {
-    const n = row.seasonNumber!
-    if (!seasons.has(n)) seasons.set(n, [])
-    seasons.get(n)!.push(row)
-  }
-  if (!seasons.size && !request) return null
-  const managing = !!request && (manage || !seasons.size)
-  const numbers = [...seasons.keys()].sort((a, b) => (a || Infinity) - (b || Infinity))
-  const current = selected !== undefined && seasons.has(selected) ? selected : (numbers[0] ?? 1)
-  const index = numbers.indexOf(current)
-  const season = seasons.get(current) ?? []
+  const seasons = seasonsOf(rows)
+  if (!seasons.length && !request) return null
+  const managing = !!request && (manage || !seasons.length)
+  const focus = seasons.find((s) => s.number === selected) ?? seasons[0]
+  const current = focus?.number ?? 1
+  const season = focus?.episodes ?? []
   const words = query.toLowerCase().trim().split(/\s+/)
   const searching = !!words[0]
   const matches = (searching ? rows : season).filter((row) => {
@@ -232,197 +212,120 @@ export default function Episodes({
     setLimit(40)
   }
   function choose(n: number) {
+    filter(false)
     select(n)
     search('')
     setLimit(40)
   }
   return (
     <section className="episode-list" aria-label="Episodes">
-      <div className="season-header">
-        <div>
-          <h2>Episodes</h2>
-          {!!rows.length && (
-            <small>
-              {searching
-                ? matches.length + (matches.length === 1 ? ' match' : ' matches')
-                : season.filter((row) => row.available).length +
-                  ' of ' +
-                  season.length +
-                  ' on disk'}
-            </small>
-          )}
-        </div>
-        {request && rows.length > 0 && (
-          <button
-            disabled={busy}
-            className="manage-episodes"
-            aria-label={managing ? 'Done managing episodes' : 'Manage episodes'}
-            aria-pressed={managing}
-            onClick={() => setManage(!manage)}
-          >
-            {managing ? <Check /> : <SlidersHorizontal />}
-            {managing ? 'Done' : 'Manage'}
-          </button>
-        )}
-      </div>
       <NextEpisode rows={rows} show={show} />
-      {numbers.length &&
-      (numbers.length <= 5 || numbers.some((n) => !!seasons.get(n)?.[0].seasonPoster)) ? (
-        <div className="season-tabs" role="group" aria-label="Season">
-          {numbers.map((n) => {
-            const list = seasons.get(n)!
-            return (
-              <button
-                key={n}
-                aria-label={name(n)}
-                aria-pressed={!searching && current === n}
-                onClick={() => choose(n)}
-                ref={current === n ? active : undefined}
-              >
-                {!!list[0].seasonPoster && (
-                  <img
-                    src={list[0].seasonPoster}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    alt=""
-                    onError={(e) => (e.currentTarget.hidden = true)}
-                  />
-                )}
-                <span>
-                  {name(n)}
-                  <small>
-                    {list.filter((row) => row.available).length} / {list.length}
-                  </small>
-                </span>
-                <progress value={list.filter((row) => row.available).length} max={list.length} />
-              </button>
-            )
-          })}
-        </div>
-      ) : null}
-      {numbers.length > 5 && (
-        <div className="season-picker">
-          <button
-            className="icon"
-            aria-label="Previous season"
-            onClick={() => choose(numbers[index - 1])}
-            disabled={!index}
-          >
-            <ChevronLeft />
-          </button>
-          <select
-            aria-label="Season"
-            value={current}
-            onChange={(e) => choose(Number(e.target.value))}
-          >
-            {numbers.map((n) => {
-              const list = seasons.get(n)!
-              return (
-                <option key={n} value={n}>
-                  {name(n)} · {list.filter((row) => row.available).length} / {list.length} on disk
-                </option>
-              )
-            })}
-          </select>
-          <button
-            className="icon"
-            aria-label="Next season"
-            onClick={() => choose(numbers[index + 1])}
-            disabled={index === numbers.length - 1}
-          >
-            <ChevronRight />
-          </button>
-        </div>
-      )}
-      {!searching && season.length > 1 && season.length <= 100 && (
-        <div className="episode-map" role="group" aria-label="Find an episode">
-          {season.map((row) => (
+      <SeasonBrowser
+        title={item.title}
+        showId={item.id}
+        request={request}
+        seasons={seasons}
+        current={focus}
+        choose={choose}
+        busy={busy}
+        onBusy={setSeasonBusy}
+        searching={searching}
+        header={
+          request &&
+          rows.length > 0 && (
             <button
-              key={code(row)}
-              data-state={episodeState(row)}
-              title={[row.title, episodeState(row), row.meta].filter(Boolean).join(' · ')}
-              aria-label={code(row) + ' · ' + episodeState(row)}
-              onClick={() => show(row)}
+              disabled={busy}
+              className="manage-episodes"
+              title={managing ? 'Done managing episodes' : 'Manage episodes'}
+              aria-label={managing ? 'Done managing episodes' : 'Manage episodes'}
+              aria-pressed={managing}
+              onClick={() => setManage(!manage)}
             >
-              {row.episodeNumber}
+              {managing ? <Check /> : <SlidersHorizontal />}
+              <span>{managing ? 'Done' : 'Manage'}</span>
             </button>
-          ))}
-        </div>
-      )}
-      <GuideActions
-        key={String(managing)}
-        item={item}
-        guide={guide}
-        season={current}
-        jobs={jobs}
-        managing={managing}
+          )
+        }
       >
-        {!item.tmdbId && (
-          <AddEpisodes
-            guide={guide}
-            rows={rows}
-            current={current}
-            onAdded={(n) => {
-              filter(false)
-              choose(n)
-            }}
-          />
+        {!searching && season.length > 1 && season.length <= 100 && (
+          <div className="episode-map" role="group" aria-label="Find an episode">
+            {season.map((row) => (
+              <button
+                key={code(row)}
+                data-state={episodeState(row)}
+                title={[row.title, episodeState(row), row.meta].filter(Boolean).join(' · ')}
+                aria-label={code(row) + ' · ' + episodeState(row)}
+                onClick={() => show(row)}
+              >
+                {row.episodeNumber}
+              </button>
+            ))}
+          </div>
         )}
-        {matching}
-      </GuideActions>
-      {request && !searching && (
-        <SeasonActions
-          key={current}
-          request={request}
-          showId={item.id}
-          number={current}
-          episodes={season}
-          disabled={actions.busy}
-          onBusy={setSeasonBusy}
-        />
-      )}
-      {(rows.length > 1 || searching) && (
-        <div className="work-search">
-          <input
-            type="search"
-            aria-label="Search episodes"
-            placeholder="Search all seasons"
-            value={query}
-            onChange={(e) => {
-              search(e.target.value)
-              setLimit(40)
-            }}
-          />
-          <button
-            aria-pressed={onDisk}
-            onClick={() => {
-              filter(!onDisk)
-              setLimit(40)
-            }}
-          >
-            <CheckCircle2 />
-            On disk
+        <GuideActions
+          key={String(managing)}
+          item={item}
+          guide={guide}
+          season={current}
+          jobs={jobs}
+          managing={managing}
+        >
+          {!item.tmdbId && (
+            <AddEpisodes guide={guide} rows={rows} current={current} onAdded={choose} />
+          )}
+          {matching}
+        </GuideActions>
+        {searching && (
+          <div className="episode-results">
+            <h2>
+              {matches.length} {matches.length === 1 ? 'match' : 'matches'}
+            </h2>
+            <button onClick={() => choose(current)}>Back to {focus?.name}</button>
+          </div>
+        )}
+        {(rows.length > 1 || searching) && (
+          <div className="work-search">
+            <input
+              type="search"
+              aria-label="Search episodes"
+              placeholder="Search all seasons"
+              value={query}
+              onChange={(e) => {
+                search(e.target.value)
+                setLimit(40)
+              }}
+            />
+            <button
+              aria-pressed={onDisk}
+              onClick={() => {
+                filter(!onDisk)
+                setLimit(40)
+              }}
+            >
+              <CheckCircle2 />
+              On disk
+            </button>
+          </div>
+        )}
+        {rows.length > 0 && !matches.length && <p>No matching episodes.</p>}
+        <ul>
+          {matches.slice(0, limit).map((row) => (
+            <Episode
+              find={setRelease}
+              guide={guide}
+              managing={managing}
+              item={item}
+              row={row}
+              key={row.episodeId ?? code(row)}
+            />
+          ))}
+        </ul>
+        {matches.length > limit && (
+          <button className="more" onClick={() => setLimit(limit + 40)}>
+            Show more ({matches.length - limit} remaining)
           </button>
-        </div>
-      )}
-      {rows.length > 0 && !matches.length && <p>No matching episodes.</p>}
-      <ul>
-        {matches.slice(0, limit).map((row) => (
-          <Episode
-            find={setRelease}
-            guide={guide}
-            managing={managing}
-            item={item}
-            row={row}
-            key={row.episodeId ?? code(row)}
-          />
-        ))}
-      </ul>
-      {matches.length > limit && (
-        <button className="more" onClick={() => setLimit(limit + 40)}>
-          Show more ({matches.length - limit} remaining)
-        </button>
-      )}
+        )}
+      </SeasonBrowser>
       {request && release?.episodeId && (
         <ReleaseDialog
           request={request}

@@ -1,21 +1,14 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react'
+import { createContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQueryClient } from '@tanstack/react-query'
-import { CircleMinus, CirclePlus, HardDrive, Trash2, TriangleAlert } from 'lucide-react'
+import { HardDrive, Trash2, TriangleAlert } from 'lucide-react'
 import type { Api } from './api'
+import { seasonName } from './seasons'
 import { fileSize } from './FileRow'
 import './tv-removal.css'
 
 // Refresh the open details sheet after editing its content.
-export const RefreshShow = createContext<() => void>(() => {})
+export const RefreshShow = createContext<(requestedSeasons?: number[]) => void>(() => {})
 
 type Props = { request: Api; showId: string }
 type Preview = {
@@ -27,101 +20,8 @@ type Preview = {
   deleteFiles: boolean
 }
 
-function seasonName(number: number) {
-  return number === 0 ? 'Specials' : 'Season ' + number
-}
 function count(n: number, noun: string) {
   return n.toLocaleString() + ' ' + noun + (n === 1 ? '' : 's')
-}
-
-export function SeasonActions({
-  request,
-  showId,
-  number,
-  episodes,
-  disabled = false,
-  onBusy,
-}: Props & {
-  number: number
-  episodes: { requested?: boolean }[]
-  disabled?: boolean
-  onBusy?: (busy: boolean) => void
-}) {
-  const cache = useQueryClient()
-  const refresh = useContext(RefreshShow)
-  const [review, setReview] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const requested = episodes.filter((e) => e.requested).length
-  if (!episodes.length) return null
-
-  async function requestSeason() {
-    if (disabled || busy) return
-    setBusy(true)
-    onBusy?.(true)
-    setNotice('')
-    setError('')
-    try {
-      await request('tvshows/' + showId + '/season/' + number + '/request', { requested: true })
-      refresh()
-      await cache.invalidateQueries({ queryKey: ['episode-editor', showId] })
-      setNotice(seasonName(number) + ' requested.')
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-      onBusy?.(false)
-    }
-  }
-
-  return (
-    <div className="season-actions">
-      <small>
-        {requested} of {episodes.length} requested
-      </small>
-      {requested < episodes.length && (
-        <button type="button" disabled={busy || disabled} onClick={requestSeason}>
-          <CirclePlus />
-          Request season
-        </button>
-      )}
-      {requested > 0 && (
-        <button
-          type="button"
-          aria-haspopup="dialog"
-          disabled={busy || disabled}
-          onClick={() => {
-            setError('')
-            setNotice('')
-            setReview(true)
-          }}
-        >
-          <CircleMinus />
-          Unrequest season
-        </button>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
-      {review && (
-        <TvRemoval
-          request={request}
-          showId={showId}
-          seasonNumber={number}
-          close={() => setReview(false)}
-          removed={(deleted) => {
-            setReview(false)
-            setNotice(
-              seasonName(number) +
-                ' unrequested. ' +
-                (deleted ? count(deleted, 'file') + ' deleted from disk.' : 'Files kept on disk.')
-            )
-            refresh()
-          }}
-        />
-      )}
-    </div>
-  )
 }
 
 export function TvRemoval({

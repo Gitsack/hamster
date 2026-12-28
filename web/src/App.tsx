@@ -548,13 +548,29 @@ function Details({
   return (
     <>
       <RefreshShow.Provider
-        value={() => {
+        value={(requestedSeasons) => {
+          // Keep completed seasons out of a retry while the guide refetches.
+          if (requestedSeasons?.length) {
+            const confirmed = new Set(requestedSeasons)
+            setItem(
+              (previous) =>
+                previous && {
+                  ...previous,
+                  rows: previous.rows?.map((row) =>
+                    row.seasonNumber !== undefined && confirmed.has(row.seasonNumber)
+                      ? { ...row, requested: true }
+                      : row
+                  ),
+                }
+            )
+          }
           retry((n) => n + 1)
           context?.refresh()
         }}
       >
         <DetailHero
           section={section}
+          libraryShow={section === 'tvshows'}
           art={isSeries(data.kind) ? 'books' : section}
           title={data.title}
           image={data.posterUrl}
