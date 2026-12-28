@@ -31,6 +31,7 @@ def check_player_essentials(page):
             body='<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>'),
         '**/api/v1/playback/stream/essentials*': ranged('audio/wav', audio.getvalue()),
         '**/api/v1/playback/audiobook/essentials': ranged('audio/wav', audio.getvalue()),
+        '**/api/v1/playback/audiobook/essentials/chapters': lambda r: r.fulfill(json=[]),
         movie: ranged('video/webm', clip),
         '**/api/v1/playback/movie/*/info': lambda r: r.fulfill(json={
             'duration': 60, 'container': 'video/webm', 'codecs': ['vp8']}),

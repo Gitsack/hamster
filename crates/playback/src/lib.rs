@@ -1,5 +1,6 @@
 //! Authenticated playback and downloads. All public IDs refer to file records
 //! except album artwork and playlists. Only the database chooses paths.
+mod chapters;
 mod cover;
 pub mod file;
 mod hls;
@@ -22,6 +23,7 @@ use uuid::Uuid;
 
 pub fn router() -> Router<PgPool> {
     Router::new()
+        .merge(chapters::router())
         .merge(hls::router())
         .merge(settings::router())
         .merge(subtitles::router())

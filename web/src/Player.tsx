@@ -6,6 +6,10 @@ import { DetailStrip } from './DetailStrip'
 import Subtitles from './Subtitles'
 import { browserProbe, decodable } from './playable'
 import { isRemoteArtwork } from './artwork'
+import { chapterAt, chapterEnded, nextChapter, previousChapter } from './chapters'
+import { clock } from './clock'
+import { ChapterMarks, PlayerChapters, useChapters } from './PlayerChapters'
+import { isEpisode, PlayerUpNext, useAutoplay, useFollowing } from './PlayerUpNext'
 import { useMediaSession } from './mediaSession'
 import { pickerOpen, usePlayerKeys } from './playerKeys'
 import { PlayerFullscreen, useFullscreen } from './PlayerFullscreen'
@@ -279,6 +283,12 @@ export function Playback({
   function append(track: Track) {
     setQueue((q) => q && { ...q, tracks: [...q.tracks, track] })
   }
+  /** Continue an episode with the one after it, unless something else is queued. */
+  function follow(track: Track) {
+    setQueue((q) =>
+      q && q.index === q.tracks.length - 1 ? { ...q, tracks: [...q.tracks, track] } : q
+    )
+  }
   return (
     <Commands.Provider value={{ play, journal, findPosition, append: queue ? append : undefined }}>
       <div inert={!minimized && queue?.tracks[queue.index]?.kind === 'video'}>{children}</div>
@@ -304,6 +314,7 @@ export function Playback({
           close={dismiss}
           sleep={sleep}
           setSleep={setSleep}
+          follow={follow}
           select={(index) => setQueue((q) => q && { ...q, index, resume: undefined })}
         />
       )}
@@ -489,19 +500,13 @@ export function PlayCollection({
   )
 }
 
-function clock(value: number) {
-  const whole = Math.floor(value)
-  const hours = Math.floor(whole / 3600)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return (hours ? hours + ':' : '') + pad(Math.floor(whole / 60) % 60) + ':' + pad(whole % 60)
-}
-
 type Session = {
   journal: Journal
   checkSession?: () => Promise<void>
   queue: Queue
   close: () => void
   select: (index: number) => void
+  follow: (track: Track) => void
   sleep?: Sleep
   setSleep: (sleep?: Sleep) => void
 }
@@ -626,6 +631,7 @@ function Transport({
   checkSession,
   track,
   select,
+  follow,
   children,
   muted,
   volume,
@@ -657,6 +663,24 @@ function Transport({
   const length = useRef(total)
   length.current = total
   const { speed, setSpeed } = useSpeed(track, media)
+  const chapters = useChapters(track.src)
+  // The last position reached by playing or seeking, to tell the two apart.
+  const reached = useRef(source.start)
+  const [autoplay, setAutoplay] = useAutoplay()
+  const following = useFollowing(track.src, !next)
+  useEffect(() => {
+    if (following && !next) follow(following)
+  }, [following, next])
+  const upcoming = queue.tracks[queue.index + 1]
+  const episodes = isEpisode(track.src) && isEpisode(upcoming?.src)
+  const [ended, setEnded] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const remaining = (total - position) / speed
+  // The catalog runtime can be shorter than a file whose length is not known yet.
+  const ending = ended || (total > 0 && remaining <= 10 && remaining > -1)
+  useEffect(() => {
+    if (!ending) setDismissed(false)
+  }, [ending])
   // Direct video play waits for the codec check. Audio has no /info endpoint.
   const [checked, setChecked] = useState(!video || source.transcode)
   const known = useRef(false)
@@ -820,16 +844,28 @@ function Transport({
   function seek(value: number) {
     const target = Math.max(0, Math.min(value, total ? Math.max(0, total - 0.1) : value))
     setDrag(undefined)
+    setEnded(false)
+    reached.current = target
     if (source.transcode && !source.hls) setSource({ transcode: true, start: target })
     else if (media.current && media.current.readyState >= 1) {
       media.current.currentTime = target
       setPosition(target)
     }
   }
-  function skip(by: number) {
+  function current() {
     // The element knows a seek that was just requested before the next render does.
     const node = media.current
-    seek((node && node.readyState >= 1 ? offset + node.currentTime : position) + by)
+    return node && node.readyState >= 1 ? offset + node.currentTime : position
+  }
+  function skip(by: number) {
+    seek(current() + by)
+  }
+  function chapterBack() {
+    seek(previousChapter(chapters, current()))
+  }
+  function chapterForward() {
+    const start = nextChapter(chapters, current())
+    if (start !== undefined) seek(start)
   }
   function toggle() {
     const node = media.current!
@@ -848,11 +884,18 @@ function Transport({
   }
   usePlayerKeys(container, expanded, {
     ' ': toggle,
-    j: () => skip(-10),
-    l: () => skip(10),
-    ArrowLeft: () => skip(-5),
-    ArrowRight: () => skip(5),
+    'j': () => skip(-10),
+    'l': () => skip(10),
+    'ArrowLeft': () => skip(-5),
+    'ArrowRight': () => skip(5),
+    ...(chapters.length && { p: chapterBack, n: chapterForward }),
   })
+  const shown = drag ?? position
+  const chapter = chapters[chapterAt(chapters, shown)]
+  // A headset has two buttons. In an audiobook they move by chapter, then by part.
+  const byChapter = !video && chapters.length > 0
+  const inside = byChapter && (position > 3 || queue.index === 0)
+  const more = byChapter && nextChapter(chapters, position) !== undefined
   useMediaSession({
     title: track.title,
     artist: track.artist || track.subtitle,
@@ -868,8 +911,8 @@ function Transport({
     pause: () => media.current?.pause(),
     seek,
     skip,
-    previous: queue.index > 0 ? () => select(queue.index - 1) : undefined,
-    next: next ? () => select(queue.index + 1) : undefined,
+    previous: inside ? chapterBack : queue.index > 0 ? () => select(queue.index - 1) : undefined,
+    next: more ? chapterForward : next ? () => select(queue.index + 1) : undefined,
   })
   return (
     <>
@@ -893,6 +936,12 @@ function Transport({
           setPosition(elapsed)
           // Seeking a paused player also lands here.
           if (!node.paused) journal.played(track.src)
+          const from = reached.current
+          reached.current = elapsed
+          if (sleep === 'chapter' && chapterEnded(chapters, from, elapsed)) {
+            node.pause()
+            setSleep(undefined)
+          }
           if (!node.ended && node.currentTime > 0 && Date.now() - lastSaved.current > 5000) {
             lastSaved.current = Date.now()
             journal.mark(track.src, elapsed, source.transcode, total)
@@ -904,6 +953,7 @@ function Transport({
           if (video && node instanceof HTMLVideoElement && !node.videoWidth && fallBack(position))
             return
           setPlaying(true)
+          setEnded(false)
           setWaiting(false)
           setError('')
         }}
@@ -918,8 +968,9 @@ function Transport({
         onEnded={(event) => {
           const end = offset + event.currentTarget.currentTime
           journal.mark(track.src, end, source.transcode, total || end, true)
-          if (sleep === 'end') setSleep(undefined)
-          else if (next) select(queue.index + 1)
+          setEnded(true)
+          if (sleep === 'end' || sleep === 'chapter') setSleep(undefined)
+          else if (next && !(episodes && (dismissed || !autoplay))) select(queue.index + 1)
         }}
         onError={(event) => {
           if (source.hls) {
@@ -947,6 +998,19 @@ function Transport({
       />
       {error && <p role="alert">{error}</p>}
       <div className="deck">
+        {episodes && ending && !dismissed && (
+          <PlayerUpNext
+            title={upcoming.title}
+            subtitle={upcoming.subtitle}
+            seconds={
+              autoplay && !ended && sleep !== 'end' ? Math.max(0, Math.ceil(remaining)) : undefined
+            }
+            autoplay={autoplay}
+            setAutoplay={setAutoplay}
+            play={() => select(queue.index + 1)}
+            dismiss={() => setDismissed(true)}
+          />
+        )}
         <div className="now-playing">
           <strong title={track.title}>{track.title}</strong>
           <span>{waiting ? 'Buffering…' : track.subtitle}</span>
@@ -997,34 +1061,51 @@ function Transport({
             </button>
           )}
         </div>
-        <div className="seek">
-          <span>{clock(drag ?? position)}</span>
-          <input
-            type="range"
-            min="0"
-            max={total || 1}
-            step="0.1"
-            value={Math.min(total, drag ?? position)}
-            aria-label="Playback position"
-            aria-valuetext={clock(drag ?? position)}
-            disabled={!total}
-            onChange={(e) => setDrag(Number(e.target.value))}
-            onPointerUp={(e) => seek(Number(e.currentTarget.value))}
-            onPointerCancel={() => setDrag(undefined)}
-            onKeyUp={(e) => {
-              if (drag !== undefined) seek(Number(e.currentTarget.value))
-            }}
-            onBlur={() => {
-              if (drag !== undefined) seek(drag)
-            }}
+        <div className="timeline">
+          <div className="seek">
+            <span>{clock(shown)}</span>
+            <span className="seek-bar">
+              <input
+                type="range"
+                min="0"
+                max={total || 1}
+                step="0.1"
+                value={Math.min(total, shown)}
+                aria-label="Playback position"
+                aria-valuetext={clock(shown) + (chapter ? ' · ' + chapter.title : '')}
+                disabled={!total}
+                onChange={(e) => setDrag(Number(e.target.value))}
+                onPointerUp={(e) => seek(Number(e.currentTarget.value))}
+                onPointerCancel={() => setDrag(undefined)}
+                onKeyUp={(e) => {
+                  if (drag !== undefined) seek(Number(e.currentTarget.value))
+                }}
+                onBlur={() => {
+                  if (drag !== undefined) seek(drag)
+                }}
+              />
+              <ChapterMarks chapters={chapters} total={total} />
+            </span>
+            <span>{total ? clock(total) : '—'}</span>
+          </div>
+          <PlayerChapters
+            chapters={chapters}
+            position={shown}
+            seek={seek}
+            previous={chapterBack}
+            next={chapterForward}
           />
-          <span>{total ? clock(total) : '—'}</span>
         </div>
         <div className="play-mode playback-modes">
           {video && <Subtitles src={track.src} offset={offset} video={media} />}
           {setSpeed && <PlayerSpeed speed={speed} change={setSpeed} />}
           {(!video || sleep) && (
-            <PlayerSleep sleep={sleep} change={setSleep} pause={() => media.current?.pause()} />
+            <PlayerSleep
+              sleep={sleep}
+              change={setSleep}
+              pause={() => media.current?.pause()}
+              chapters={chapters.length > 0}
+            />
           )}
           <PlayerQuality compatible={source.transcode} change={setCompatible} />
         </div>

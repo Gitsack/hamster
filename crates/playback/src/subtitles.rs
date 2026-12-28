@@ -124,7 +124,7 @@ fn prune(mut tracks: Vec<Value>, policy: Policy) -> Vec<Value> {
     }
     tracks
 }
-async fn output(mut command: Command, max: u64) -> Result<Vec<u8>, StatusCode> {
+pub(super) async fn output(mut command: Command, max: u64) -> Result<Vec<u8>, StatusCode> {
     timeout(Duration::from_secs(30), async {
         let mut child = command
             .spawn()
