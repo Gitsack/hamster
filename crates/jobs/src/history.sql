@@ -19,11 +19,15 @@ SELECT (SELECT count(*) FROM filtered),coalesce(json_agg(json_build_object(
     'id',h.id,'eventType',h.event_type,'sourceTitle',h.source_title,'quality',h.quality,'createdAt',h.created_at,
     'coverUrl',coalesce(m.poster_url,s.poster_url,a.image_url,b.cover_url),
     'downloadId',h.download_id,'data',h.data - 'downloadUrl' - 'guid' - 'apiKey',
+    -- The event's own reason wins. Otherwise use the one the Failed view shows for the same download.
+    'errorMessage',CASE WHEN h.event_type IN ('download_failed','import_failed')
+        THEN coalesce(nullif(h.data->>'error',''),d.error_message) END,
     'media',json_build_object('movieId',h.movie_id,'movieTitle',m.title,'tvShowId',coalesce(h.tv_show_id,e.tv_show_id),'tvShowTitle',s.title,
         'episodeId',h.episode_id,'episodeTitle',e.title,'seasonNumber',e.season_number,'episodeNumber',e.episode_number,
         'albumId',h.album_id,'albumTitle',a.title,'bookId',h.book_id,'bookTitle',b.title)
 ) ORDER BY h.created_at DESC,h.id),'[]'::json)
 FROM page h
+LEFT JOIN downloads d ON d.id=h.download_id
 LEFT JOIN movies m ON m.id=h.movie_id
 LEFT JOIN episodes e ON e.id=h.episode_id
 LEFT JOIN tv_shows s ON s.id=coalesce(h.tv_show_id,e.tv_show_id)

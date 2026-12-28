@@ -324,6 +324,14 @@ def check_activity(page):
             data = dict(data=[dict(id='entry', eventType='import_completed',
                                   createdAt='2026-03-15T13:00:00Z', data=dict(filesImported=2),
                                   sourceTitle=title if params.get('q') == ['harbor lights'] else 'Nightfall')])
+            if params.get('q') == ['repeated grabs']:
+                # Two grabs of one title differ only by release name.
+                data = dict(data=[dict(id=group, eventType='download_failed',
+                                      createdAt='2026-03-15T13:00:00Z', data={},
+                                      errorMessage='Unpacking failed, CRC error',
+                                      media=dict(movieId='movie', movieTitle=title),
+                                      sourceTitle=source.replace('.mkv', '-' + group))
+                                 for group in ('ONE', 'TWO')])
         elif path == 'imports/roots':
             data = [dict(id='root', name='Films', media='movies')]
         elif path == 'files/browse-completed':
@@ -395,6 +403,14 @@ def check_activity(page):
         page.get_by_text(title, exact=True).wait_for()
         page.get_by_text('2 files', exact=True).wait_for()
         assert requests[-1].get('eventType') == ['import_completed'], requests
+        fits()
+        page.get_by_label('Search history').fill('repeated grabs')
+        page.get_by_label('Search history').press('Enter')
+        for group in ('ONE', 'TWO'):
+            release = source.replace('.mkv', '-' + group)
+            row = page.locator('.activity-transfer').filter(has_text=release)
+            row.get_by_text(release, exact=True).wait_for()
+            row.get_by_text('Unpacking failed, CRC error', exact=True).wait_for()
         fits()
         nav.get_by_role('link', name='Imports').click()
         page.get_by_label('Registered folder').wait_for()

@@ -468,3 +468,108 @@ async fn bulk_archive_routine_failures_in_one_request() {
     assert_eq!(restore.await.unwrap().0["count"], 1);
     assert_eq!(counts(state()).await.unwrap().0["archived"], 0);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
+async fn unusable_releases_need_attention_and_history_shares_their_reason() {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE downloads (LIKE public.downloads INCLUDING DEFAULTS);
+        CREATE TEMP TABLE download_clients (LIKE public.download_clients INCLUDING DEFAULTS);
+        CREATE TEMP TABLE history (LIKE public.history INCLUDING DEFAULTS);
+        CREATE TEMP TABLE movie_files (LIKE public.movie_files INCLUDING DEFAULTS);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let fail = async |message: &str| -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO downloads(title,status,error_message,created_at)
+             VALUES('Film.2160p','failed',$1,now()) RETURNING id",
+        )
+        .bind(message)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let mut expected = HashMap::new();
+    for (message, severity) in [
+        ("Unpack failed: CRC error in film.r03", "error"),
+        ("Unpacking failed, archive requires a password", "error"),
+        ("Archive is password protected", "error"),
+        ("Aborted, encryption detected", "error"),
+        (
+            "Repair failed, not enough repair blocks (12 short)",
+            "error",
+        ),
+        ("PAR2 verification failed: missing articles", "error"),
+        ("Extraction failed: archive is corrupt", "error"),
+        ("Aborted, cannot be completed", "warning"),
+        ("missing articles", "warning"),
+        ("Download timed out", "warning"),
+    ] {
+        expected.insert(json!(fail(message).await), (message, severity));
+    }
+    // A later grab filled the gap, so this failure no longer needs a decision.
+    let resolved = fail("Unpack failed: CRC error").await;
+    expected.insert(json!(resolved), ("Unpack failed: CRC error", "info"));
+    sqlx::query("UPDATE downloads SET movie_id=gen_random_uuid() WHERE id=$1")
+        .bind(resolved)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at)
+         SELECT movie_id,'film.mkv',1,now() FROM downloads WHERE id=$1",
+    )
+    .bind(resolved)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rows = failed(State(pool.clone())).await.unwrap().0;
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for row in rows {
+        let (message, severity) = expected[&row["id"]];
+        assert_eq!(row["severity"], severity, "{message}");
+    }
+    let stats = counts(State(pool.clone())).await.unwrap().0;
+    assert_eq!(
+        (stats["failed"].as_i64(), stats["failedRoutine"].as_i64()),
+        (Some(7), Some(4))
+    );
+
+    let linked = fail("Unpack failed: CRC error").await;
+    sqlx::query(
+        "INSERT INTO history(event_type,source_title,download_id,data,created_at) VALUES
+         ('download_failed','fallback',$1,'{}',now()),
+         ('import_failed','own reason',$1,'{\"error\":\"Disk full\"}',now()),
+         ('import_failed','empty reason',$1,'{\"error\":\"\"}',now()),
+         ('grabbed','not a failure',$1,NULL,now()),
+         ('download_failed','download removed',gen_random_uuid(),NULL,now())",
+    )
+    .bind(linked)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let events = history(State(pool), Query(Filter::default()))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(events["meta"]["total"], 5);
+    let reasons: HashMap<_, _> = events["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["sourceTitle"].as_str().unwrap(), &e["errorMessage"]))
+        .collect();
+    assert_eq!(reasons["fallback"], "Unpack failed: CRC error");
+    assert_eq!(reasons["own reason"], "Disk full");
+    assert_eq!(reasons["empty reason"], "Unpack failed: CRC error");
+    assert_eq!(reasons["not a failure"], &Value::Null);
+    assert_eq!(reasons["download removed"], &Value::Null);
+}
