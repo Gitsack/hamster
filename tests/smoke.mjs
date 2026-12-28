@@ -47,6 +47,7 @@ async function request(path, status, token, body) {
 async function seed() {
   const hash = passwordHash(password)
   // Exercise an actual codec change, including audio, with no external media.
+  // HEVC and AC-3 in Matroska: the browser test needs a file Chromium cannot decode.
   execFileSync(
     'ffmpeg',
     [
@@ -61,13 +62,13 @@ async function seed() {
       '-i',
       'sine=frequency=440',
       '-t',
-      '2',
+      '6',
       '-c:v',
-      'mpeg4',
-      '-threads',
-      '1',
+      'libx265',
+      '-x265-params',
+      'log-level=error:pools=1:frame-threads=1',
       '-c:a',
-      'pcm_s16le',
+      'ac3',
       join(folder, filename),
     ],
     { timeout: 15000 }

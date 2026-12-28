@@ -1,7 +1,10 @@
 """Optional Chromium pass run inside smoke.mjs before it removes the fixtures."""
 import io
 import os
+import re
+import subprocess
 import wave
+from urllib.parse import parse_qs, urlparse
 from playwright.sync_api import sync_playwright
 
 def check_width(page):
@@ -657,6 +660,87 @@ def check_track_playback(page):
     page.unroute('**/api/v1/tracks/files?*')
     page.unroute('**/api/v1/playback/stream/fixture*')
 
+def check_auto_transcode(page):
+    # The seeded movie is HEVC with AC-3 audio in Matroska. Chromium decodes
+    # neither stream, so playback must transcode without asking.
+    requests = []
+    def record(request):
+        if '/api/v1/playback/' in request.url: requests.append(request.url)
+    page.on('request', record)
+    note = page.get_by_text('Transcoding for this browser', exact=True)
+    pause = page.get_by_role('button', name='Pause', exact=True)
+    def direct():
+        return [u for u in requests if re.search(r'/playback/movie/[0-9a-f-]{36}$', u)]
+    def transcoded():
+        return [u for u in requests if 'transcode=1' in u or u.endswith('/playback/hls')]
+    def open_movie():
+        requests.clear()
+        page.goto('http://127.0.0.1:43337/#/movies')
+        page.locator('.movie').first.click()
+        page.locator('dialog h3').get_by_text('Silver River', exact=True).wait_for()
+    def close():
+        page.get_by_role('button', name='Close player').click()
+        page.locator('.player').wait_for(state='detached')
+
+    open_movie()
+    page.get_by_role('button', name=re.compile('^Play( from beginning)? Silver River$')).click()
+    note.wait_for()
+    pause.wait_for()
+    assert not direct(), requests
+    assert transcoded(), requests
+    assert not page.locator('.player [role=alert]').count()
+    # The manual switch stays available.
+    page.get_by_role('button', name='Play direct', exact=True).wait_for()
+    close()
+
+    # Without codec details direct play is tried, fails, and transcodes once at
+    # the saved position.
+    src = urlparse(next(u for u in requests if u.endswith('/info'))).path.removesuffix('/info')
+    page.route('**/api/v1/playback/movie/*/info', lambda r: r.fulfill(
+        json={'duration': 6, 'container': 'video/x-matroska', 'codecs': None}))
+    page.evaluate('''async src => {
+        const me = await (await fetch('/api/v1/me')).json()
+        localStorage.setItem('hamster.playback.v1.' + me.id, JSON.stringify({updated: Date.now(),
+            recent: [{src, start: 2, transcode: false, updated: Date.now() + 60000}]}))
+    }''', src)
+    page.reload()
+    open_movie()
+    page.get_by_role('button', name=re.compile('^Resume Silver River at')).click()
+    note.wait_for()
+    pause.wait_for()
+    assert direct(), requests
+    assert len(transcoded()) == 1, requests
+    progressive = [u for u in transcoded() if 'transcode=1' in u]
+    if progressive:
+        assert parse_qs(urlparse(progressive[0]).query)['start'] == ['2'], progressive
+    assert float(page.get_by_label('Playback position').input_value()) >= 1.9
+    assert not page.locator('.player [role=alert]').count()
+    close()
+    page.unroute('**/api/v1/playback/movie/*/info')
+
+    # A file this browser decodes plays directly, with no note.
+    playable = subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=160x90:r=10',
+        '-f', 'lavfi', '-i', 'sine', '-t', '6', '-c:v', 'libvpx-vp9', '-c:a', 'libopus', '-f', 'matroska', '-'],
+        capture_output=True, check=True, timeout=60).stdout
+    def serve(route):
+        if urlparse(route.request.url).query: return route.abort()
+        route.fulfill(content_type='video/x-matroska', body=playable)
+    page.route(re.compile(r'.*/api/v1/playback/movie/[0-9a-f-]{36}(\?.*)?$'), serve)
+    page.route('**/api/v1/playback/movie/*/info', lambda r: r.fulfill(json={
+        'duration': 6, 'container': 'video/x-matroska', 'codecs': ['vp09.00.40.08', 'opus']}))
+    open_movie()
+    page.get_by_role('button', name=re.compile('^Play( from beginning)? Silver River$')).click()
+    pause.wait_for()
+    assert page.locator('video').evaluate('v => v.videoWidth') == 160
+    assert not transcoded(), requests
+    assert not note.count()
+    page.get_by_role('button', name='Transcode', exact=True).wait_for()
+    close()
+    page.unroute(re.compile(r'.*/api/v1/playback/movie/[0-9a-f-]{36}(\?.*)?$'))
+    page.unroute('**/api/v1/playback/movie/*/info')
+    page.evaluate("Object.keys(localStorage).filter(k => k.startsWith('hamster.playback')).forEach(k => localStorage.removeItem(k))")
+    page.remove_listener('request', record)
+
 def check_streaming(page):
     batches = []
     provider = dict(id=1, name='Cinema', offer='flatrate')
@@ -931,6 +1015,7 @@ with sync_playwright() as pw:
     p.locator('.movie').first.wait_for()
     check_streaming(p)
     check_track_playback(p)
+    check_auto_transcode(p)
     check_activity(p)
     check_release_dialog(p)
     check_episode_actions(p)

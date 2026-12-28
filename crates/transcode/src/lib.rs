@@ -82,6 +82,33 @@ pub async fn duration(file: File) -> Result<f64, StatusCode> {
         .ok_or(INVALID)
 }
 
+/// The container duration and each stream's type and codec as ffprobe JSON,
+/// so the player can ask the browser whether it decodes them.
+pub async fn streams(file: File) -> Result<Vec<u8>, StatusCode> {
+    let _slot = PROBES
+        .try_acquire()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let mut cmd = input("ffprobe", file).await?;
+    let output = timeout(
+        Duration::from_secs(10),
+        cmd.args([
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name",
+            "-of",
+            "json",
+            "fd:",
+        ])
+        .output(),
+    )
+    .await
+    .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+    .map_err(|_| UNAVAILABLE)?;
+    if !output.status.success() || output.stdout.len() > 64 * 1024 {
+        return Err(INVALID);
+    }
+    Ok(output.stdout)
+}
+
 #[derive(Clone, Copy, Default)]
 pub enum Speed {
     Quality,
