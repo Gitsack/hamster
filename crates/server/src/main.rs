@@ -63,7 +63,13 @@ async fn policy(
     Ok(next.run(req).await)
 }
 
-fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
+fn app(
+    pool: PgPool,
+    assets: PathBuf,
+    writable: bool,
+    jobs: bool,
+    sessions: hamster_auth::Sessions,
+) -> Router {
     let protected = hamster_movies::router()
         .merge(hamster_tv::router())
         .merge(hamster_recommendations::router())
@@ -82,7 +88,7 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
             }),
         )
         .merge(hamster_account::router())
-        .merge(hamster_auth::household::router())
+        .merge(hamster_auth::protected())
         .merge(hamster_playback::router())
         .merge(hamster_editions::router())
         .merge(hamster_jobs::router())
@@ -124,6 +130,7 @@ fn app(pool: PgPool, assets: PathBuf, writable: bool, jobs: bool) -> Router {
     let api = hamster_auth::router()
         .merge(protected)
         .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(Extension(sessions))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .layer(middleware::from_fn_with_state(writable, policy))
         .layer(middleware::map_response(
@@ -264,6 +271,18 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         println!("Hamster schema compatible");
         return Ok(());
     }
+    let sessions = if writable {
+        let mut conn = pool.acquire().await?;
+        if !upgrade::has_sessions(&mut conn).await? {
+            return Err(
+                "Missing session table. Back up and run --migrate with HAMSTER_WRITABLE=true."
+                    .into(),
+            );
+        }
+        hamster_auth::Sessions::Database
+    } else {
+        hamster_auth::Sessions::Preview
+    };
     let listener = tokio::net::TcpListener::bind(addr).await?;
     if jobs {
         tokio::spawn(hamster_search::run_automation(pool.clone()));
@@ -280,20 +299,24 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         "Hamster listening on {}",
         listener.local_addr()?
     );
-    axum::serve(listener, app(pool, assets, writable, jobs))
-        .with_graceful_shutdown(async {
-            #[cfg(unix)]
-            {
-                use tokio::signal::unix::{SignalKind, signal};
-                let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => (),
-                    _ = term.recv() => (),
-                }
+    axum::serve(
+        listener,
+        app(pool, assets, writable, jobs, sessions)
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => (),
+                _ = term.recv() => (),
             }
-            #[cfg(not(unix))]
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await?;
     Ok(())
 }

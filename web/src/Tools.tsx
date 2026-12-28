@@ -169,7 +169,12 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
                 <Admin request={request} writable={writable} sections={['qualityprofiles']} />
               )}
               {page === 'Users' && (
-                <Admin request={request} writable={writable} sections={['users']} />
+                <>
+                  {user.localAccess && (
+                    <p>Sign in with a password from the sidebar to manage users and local access.</p>
+                  )}
+                  <Admin request={request} writable={writable && !user.localAccess} sections={['users']} />
+                </>
               )}
               {page === 'Indexers' && (
                 <Admin request={request} writable={writable} sections={['indexers']} />

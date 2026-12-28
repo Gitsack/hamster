@@ -38,7 +38,7 @@ const destinations: Destination[] = [
     'integrations jellyfin plex emby refresh notifications',
     '/mediaservers',
   ],
-  ['Users', 'Users & access', 'administrator permissions members household'],
+  ['Users', 'Users & access', 'administrator permissions members household local network access login lan'],
   ['Automation', 'Automation', 'downloads manual assisted automatic upgrades retry missing'],
   ['Storage', 'Storage', 'capacity copies duplicates largest disk space quality artwork'],
   ['System', 'Server health', 'system database status folders'],

@@ -312,6 +312,9 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
           )
         })
       )}
+      {page === 'users' && writable && query.isSuccess && (
+        <NetworkAccess users={rows} request={request} />
+      )}
       {editing && (
         <Editor
           row={editing}
@@ -913,5 +916,86 @@ function FolderPicker({ request, initial }: { request: Api; initial: string }) {
         </section>
       )}
     </div>
+  )
+}
+
+type NetworkPolicy = { options: { enabled: boolean; userId: string | null } }
+
+function NetworkAccess({ users, request }: { users: Data[]; request: Api }) {
+  const cache = useQueryClient()
+  const key = ['admin', 'network-access']
+  const policy = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) => request<NetworkPolicy>('settings/network-access', undefined, signal),
+    staleTime: 0,
+  })
+  const [choice, setChoice] = useState<string>()
+  const save = useMutation({
+    mutationFn: (id: string) =>
+      request<NetworkPolicy>(
+        'settings/network-access',
+        { enabled: !!id, userId: id || null },
+        undefined,
+        'PUT'
+      ),
+    onSuccess: (result) => {
+      cache.setQueryData(key, result)
+      setChoice(undefined)
+    },
+  })
+  if (policy.isError) return <p role="alert">Couldn’t load local access settings.</p>
+  if (!policy.data) return null
+  const { enabled, userId } = policy.data.options
+  const saved = enabled ? userId ?? 'legacy' : ''
+  const selected = choice ?? saved
+  const account = users.find((user) => user.id === selected)
+  return (
+    <form
+      className="setting-edit network-access"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (selected !== saved && (!selected || account)) save.mutate(selected)
+      }}
+    >
+      <div className="settings-title">
+        <h2>Local network access</h2>
+      </div>
+      <p>
+        Devices on your local network can open Hamster as the selected user without a password.
+        If you use a reverse proxy, make sure it forwards the client IP.
+      </p>
+      <label>
+        Local devices
+        <select
+          value={selected}
+          disabled={save.isPending}
+          onChange={(event) => {
+            save.reset()
+            setChoice(event.target.value)
+          }}
+        >
+          <option value="">Require sign-in</option>
+          {saved === 'legacy' && <option value="legacy" disabled>Oldest administrator (legacy)</option>}
+          {selected && selected !== 'legacy' && !account && (
+            <option value={selected} disabled>Account unavailable · Sign-in required</option>
+          )}
+          {users.map((user) => (
+            <option value={user.id} key={user.id}>
+              {user.email} · {user.isAdmin ? 'Administrator' : 'Member'}
+            </option>
+          ))}
+        </select>
+      </label>
+      {(account?.isAdmin || selected === 'legacy') && (
+        <p role="alert">Anyone on this network can manage the library. Choose a member to limit access.</p>
+      )}
+      <div className="setting-actions">
+        {save.isError && <span role="alert">{save.error.message}</span>}
+        {save.isSuccess && <span role="status">Local access saved.</span>}
+        <button className="primary" disabled={save.isPending || selected === saved || (!!selected && !account)}>
+          {save.isPending ? 'Saving…' : 'Save local access'}
+        </button>
+      </div>
+    </form>
   )
 }

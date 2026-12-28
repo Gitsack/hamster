@@ -24,9 +24,13 @@ pub async fn init(pool: &PgPool, email: &str) -> Result<(), Box<dyn std::error::
         return Err("Only an empty public schema can be initialized".into());
     }
     let hash = read_hash().await?;
-    sqlx::raw_sql(include_str!("schema.sql"))
-        .execute(&mut *tx)
-        .await?;
+    sqlx::raw_sql(concat!(
+        include_str!("schema.sql"),
+        "\n",
+        include_str!("sessions.sql")
+    ))
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "INSERT INTO public.users (email,password,is_admin,created_at) VALUES ($1,$2,true,now())",
     )
@@ -66,6 +70,6 @@ pub async fn reset_password(pool: &PgPool, email: &str) -> Result<(), Box<dyn st
         return Err("Expected one matching account. Check the email address.".into());
     }
     tx.commit().await?;
-    println!("Password updated. Restart Hamster to end active sessions.");
+    println!("Password updated. Existing sessions for this account are invalid.");
     Ok(())
 }

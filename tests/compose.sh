@@ -27,8 +27,12 @@ verify 3334 false
 docker inspect "$(preview ps -q hamster-rust-preview)" | jq -e '[.[0].Mounts[] | select(.RW == false)] | length == 5'
 # Run the actual switch and rollback with the candidate standing in for the prior service.
 docker compose up -d --no-deps --no-build --pull never --wait --wait-timeout 90 hamster
+# Both images in this drill use the new server. A replacement must retain the session.
+session=$(curl -fsS -H 'Content-Type: application/json' -d '{"email":"test@example.org","password":"test-login-password"}' http://127.0.0.1:3333/api/v1/login | jq -er .token)
 bash scripts/switch.sh switch
 test -s .hamster-switch/database.dump
+curl -fsS -H "Authorization: Bearer $session" http://127.0.0.1:3333/api/v1/me | jq -e '.email == "test@example.org"'
+unset session
 verify 3333 true
 docker top hamster -eo pid,uid,gid,comm | awk '$2 == 12345 && $3 == 12346 && $4 == "hamster-server" { found=1 } END { exit !found }'
 bash scripts/switch.sh rollback

@@ -23,7 +23,7 @@ docker compose up -d --wait hamster
 
 Replace the example email with yours. The default image is `ghcr.io/gitsack/hamster:latest`. For a local build set `HAMSTER_RUST_IMAGE=hamster:local` in `.env` and use `docker compose build hamster` in place of the pull command. The default port is 3333. Use `PORT=127.0.0.1:3333` in the Compose environment for local access only.
 
-For account recovery, run `bash scripts/reset-password.sh EMAIL` with the writable container running, then restart Hamster to expire existing sessions.
+For account recovery, run `bash scripts/reset-password.sh EMAIL` with the writable container running. Resetting a password invalidates that account’s existing sessions.
 
 1. Open [Hamster](http://127.0.0.1:3333) and sign in. Use **Settings → Media** to add a movie folder at `/media/movies`.
 2. Use **Search** to add a title manually. Leave Search empty to browse movie and TV suggestions, or use Music → Tracks for online song lookup. Library → Music → Tracks searches local files. Movie and TV lookups use `TMDB_API_KEY` or the key stored in Settings → Media → Libraries.
@@ -38,7 +38,7 @@ Run `make dev` from the repository root with Node 24, npm and Make on Linux. Use
 - Settings load from the root `.env`, then the ignored `.env.local`, then exported variables. Vite listens on `HOST` and `PORT` (defaults `127.0.0.1:3333`) and proxies the API to loopback on `HAMSTER_API_PORT` (normally 3334). Set `HOST=127.0.0.1` for local access only.
 - Development enables writes by default. Use `HAMSTER_WRITABLE=false make dev` to preview. Migrations, background jobs, automatic imports and notifications stay off unless explicitly enabled. Avoid concurrent workers on the same queue.
 - Use `SERVICE_HOST_MAP=gluetun:localhost,jellyfin:localhost` to reach published ports without editing saved service URLs. For imports, `SERVICE_PATH_MAP=/downloads:/mnt/nas/download` translates the client path when opening files. Set `HAMSTER_DOWNLOAD_ROOT` to the client prefix (default `/downloads`) and `HAMSTER_MEDIA_ROOT` to the parent of the configured library folders (default `/media`). Use separate download and destination directories.
-- Vite refreshes frontend edits. Stop both processes with Ctrl+C and run `make dev` again after changing Rust or environment settings. Server restarts expire sessions.
+- Vite refreshes frontend edits. Stop both processes with Ctrl+C and run `make dev` again after changing Rust or environment settings.
 
 ## Native setup and migration checks
 
@@ -69,7 +69,15 @@ The native server starts **read-only**. Use an existing migrated database with a
 | COMICVINE_API_KEY | saved key | Override the ComicVine key stored in Settings → Media → Libraries. Needed only to search comics online |
 | SECURE_COOKIES | false | Set to true behind HTTPS |
 
-Standard sessions expire after eight hours or on restart. In Account, an administrator can enable household enrollment for one non-administrator. That member can sign in and enroll a trusted browser for up to 30 days. Changing the policy, signing out or restarting invalidates enrollment. No IP-based automatic sign-in is enabled. A single server holds sessions and short-lived preview tickets. Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against 1.x servers.
+## Sign-in and local access
+
+Writable servers keep sessions in PostgreSQL across restarts and image rebuilds. Regular browser and bearer sessions last eight hours from sign-in. Under **Account → Household access**, an administrator can let one member enroll a trusted browser for up to 30 days. Changing this policy revokes enrolled browsers. Signing out, resetting a password or deleting the account still ends access. Read-only previews keep separate, temporary sessions.
+
+Under **Settings → Users & access → Local network access**, choose a member to let local devices use Hamster without signing in. New libraries require sign-in by default. Existing 1.x local access settings apply again, including the oldest administrator when that was the saved choice. Choose **Require sign-in** to turn this off. A password session takes priority. Use the sign-in icon in the sidebar to switch accounts or manage users, access policies and API keys. When you sign out on the LAN, Hamster returns to the local account.
+
+Only enable this on a trusted network. Hamster checks the connecting address and every forwarded client address. Loopback, private and link-local addresses qualify. **If a reverse proxy or tunnel hides the original IP, remote traffic can appear local.** Configure it to pass the real client address in `X-Forwarded-For`, `X-Real-IP` or `Forwarded`, or leave local access off.
+
+Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restrict admin access to trusted operators. Administrators configure outbound HTTP destinations and integrations. Protect database copies, secrets and backups. New API keys are displayed once and accept `X-Api-Key` for catalog reads only. Legacy keys may still have broader permissions when used against 1.x servers.
 
 ## Library on a NAS
 

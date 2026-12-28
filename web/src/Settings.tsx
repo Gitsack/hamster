@@ -63,7 +63,7 @@ export const settingsGroups: { name: string; items: Area[] }[] = [
   {
     name: 'System',
     items: [
-      { page: 'Users', description: 'Household members and administrator access' },
+      { page: 'Users', description: 'Members, administrators and local network access' },
       { page: 'Storage', description: 'Space, large files and extra copies' },
       { page: 'System', description: 'Server health, scheduled tasks and backups' },
     ],
