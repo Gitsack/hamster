@@ -356,6 +356,10 @@ Every settings page has the same anatomy, so moving between them never means rel
 
 The queue, history and file lists are the densest surfaces in the product and follow one pattern: 12px Label column headers in Readout Grey, 14px body cells, Seam hairlines between rows, no zebra striping, no vertical rules. Numeric columns are right-aligned and set in Readout mono. Row hover fills with Tray Ash. Status lives in a badge in a fixed column, never as a coloured row background.
 
+### Bulk selection
+
+**Select** in a library toolbar turns cards into toggles: a 24px check in the top-left corner, a Signal Violet border when picked, Shift for a range. The action bar is sticky at the bottom of the grid, clear of anything docked there, and only administrators see it. It acts on what the current filter shows, reports the result in one line and keeps the selection for the next action. Under 520px the actions become one row of icons over labels.
+
 ### Empty States
 
 Centred stack with 48px of vertical air: a Tray Ash circle holding a 24px icon, an 18px/500 title, and a Readout Grey line of explanation. Deliberately plain — no illustration, no mascot. An empty state on this product usually means something is not configured, so it should name the next action rather than decorate the absence.

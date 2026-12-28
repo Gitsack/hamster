@@ -16,3 +16,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }
