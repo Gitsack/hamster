@@ -172,19 +172,9 @@ dialog.workspace[open] {
     0 2px 6px #0001;
   overscroll-behavior: contain;
 }
-.item-tools:has(.rename-plan) {
-  width: min(540px, calc(100vw - 48px));
-}
 .item-actions:has(:popover-open) .more-actions {
   color: var(--accent);
   background: var(--tray);
-}
-.item-tools > button.remove-entry {
-  color: var(--red);
-}
-.item-tools .item-tags {
-  padding: 8px;
-  border-top: 1px solid var(--line);
 }
 .item-tools > p {
   padding: 8px;
@@ -202,15 +192,6 @@ dialog.workspace[open] {
   color: var(--ink);
   background: var(--tray);
 }
-.item-tools .item-tags {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-}
-.item-tools .item-tags select {
-  max-width: min(100%, 160px);
-  width: auto;
-}
 .item-tools > p,
 .item-actions > p {
   flex-basis: 100%;
@@ -227,8 +208,41 @@ dialog.workspace[open] {
     font-size: 12px;
   }
 }
-dialog.release-dialog {
-  width: min(940px, 96vw);
+dialog.workspace.release-dialog {
+  width: min(780px, 96vw);
+  height: fit-content;
+  max-height: 90dvh;
+}
+.release-dialog .ws-head .catalog-cover {
+  width: 36px;
+  flex: none;
+  margin-right: 4px;
+  border-radius: 5px;
+}
+.release-dialog .ws-head > div {
+  min-width: 0;
+}
+.release-dialog .ws-head p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.release-dialog .ws-head .icon {
+  flex: none;
+}
+.release-dialog .ws-body {
+  flex: 0 1 auto;
+  padding-block: 16px;
+}
+@media (max-width: 600px) {
+  dialog.workspace.release-dialog {
+    width: 100%;
+    margin-bottom: 0;
+    max-height: 94dvh;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }
 dialog.workspace .ws-head {
   border-bottom: 1px solid var(--line);
@@ -295,4 +309,24 @@ dialog.workspace .ws-head {
 }
 .file-content .movie-versions > select {
   max-width: 100%;
+}
+
+.item-tools > button.remove-entry {
+  border-radius: 0 0 7px 7px;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  height: 40px;
+  color: var(--red);
+}
+.item-tools > button.remove-entry:hover {
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+}
+.file-rename {
+  padding: 8px 0;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.file-rename > button {
+  justify-self: start;
 }

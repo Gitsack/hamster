@@ -6,7 +6,7 @@ import { DownloadIndicator } from './DownloadSummary'
 import { CoverAction } from './CoverAction'
 import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
-import { Fragment, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
 import {
   LibraryBig,
   ArrowLeft,
@@ -38,7 +38,7 @@ import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
 import { SettingsFinder } from './SettingsFinder'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
-import { ToolPage, ItemFiles } from './Tools'
+import { ToolPage, ItemFiles, ItemTags, EditionActions } from './Tools'
 import { pages, toolSlug, type Page } from './navigation'
 import './sidebar.css'
 import './tabs.css'
@@ -335,13 +335,20 @@ function searchWords(value: string) {
   return value.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/ß/g, 'ss')
 }
 
-function Related({ item, navigate, section }: Navigation & { item: ItemDetail }) {
+function Related({
+  item,
+  navigate,
+  section,
+  context,
+}: Navigation & { item: ItemDetail; context?: Props['context'] }) {
   const [group, setGroup] = useState('')
   const [query, setQuery] = useState('')
   const [available, setAvailable] = useState(false)
   const [limit, setLimit] = useState(40)
   const all = item.rows ?? []
-  if (!all.length) return null
+  const manageSeries =
+    section === 'authors' && isSeries(item.kind) && context?.writable && context.user.isAdmin
+  if (!all.length && !manageSeries) return null
   const groups = [...new Set(all.map((row) => row.group).filter(Boolean))]
   const words = searchWords(query.trim()).split(/\s+/)
   const matches = all.filter((row) => {
@@ -371,6 +378,16 @@ function Related({ item, navigate, section }: Navigation & { item: ItemDetail })
             {matches.length === all.length ? all.length : matches.length + ' of ' + all.length}
           </small>
         </h2>
+        {manageSeries && (
+          <Suspense fallback={null}>
+            <EditionActions
+              request={context.request}
+              item={item}
+              section={section}
+              refresh={context.refresh}
+            />
+          </Suspense>
+        )}
         {groups.length > 1 && (
           <select
             aria-label="Disc"
@@ -411,7 +428,13 @@ function Related({ item, navigate, section }: Navigation & { item: ItemDetail })
           </button>
         </div>
       )}
-      {!matches.length && <p>No matching {title.toLowerCase()}.</p>}
+      {!matches.length && (
+        <p>
+          {all.length
+            ? 'No matching ' + title.toLowerCase() + '.'
+            : 'No ' + title.toLowerCase() + ' yet.'}
+        </p>
+      )}
       <ul className="related">
         {matches.slice(0, limit).map((row, index) => {
           const target = row.target
@@ -555,11 +578,24 @@ function Details({
             (section === 'tvshows' ? (
               <Episodes
                 jobs={context?.jobs}
+                matching={
+                  context?.writable &&
+                  context.user.isAdmin && (
+                    <Suspense fallback={null}>
+                      <EditionActions
+                        request={context.request}
+                        item={item}
+                        section={section}
+                        refresh={context.refresh}
+                      />
+                    </Suspense>
+                  )
+                }
                 item={item}
                 request={context?.writable && context.user.isAdmin ? context.request : undefined}
               />
             ) : (
-              <Related item={item} section={section} navigate={navigate} />
+              <Related item={item} section={section} navigate={navigate} context={context} />
             ))
           }
           controls={(trailer) => (
@@ -579,6 +615,11 @@ function Details({
           </div>
         ))}
       </dl>
+      {context?.user.isAdmin && context.writable && item && (
+        <Suspense fallback={null}>
+          <ItemTags request={context.request} writable item={item} section={section} />
+        </Suspense>
+      )}
       {context && item && <ItemFiles context={context} item={item} section={section} />}
       {request && item?.tmdbId && (section === 'movies' || section === 'tvshows') && (
         <SimilarTitles

@@ -1,14 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bookmark,
   BookmarkCheck,
   Download,
-  X,
   ArrowUpRight,
   BookOpen,
   Check,
   ChevronRight,
+  ChevronDown,
   Film,
   Globe,
   Music2,
@@ -18,6 +18,7 @@ import {
   Tv,
 } from 'lucide-react'
 import type { Api } from './api'
+import { LibraryDialog } from './LibraryDialog'
 import { sections, type Section } from './types'
 import Explore from './Explore'
 import { useExploreSaves, type ExploreSaves } from './useExploreSaves'
@@ -37,7 +38,6 @@ type Props = {
   refresh: () => void
   enabled?: Section[]
 }
-type Choice = { id: string; name: string; mediaType: string | null }
 type VideoInfo = {
   genres?: string[]
   rating?: number
@@ -713,6 +713,7 @@ export function CatalogPreview({
         <ReleaseDialog
           request={request}
           writable={writable}
+          image={selected.image}
           target={libraryId ? { section: kind, id: libraryId } : undefined}
           initialQuery={[selected.creator, selected.title, selected.year].filter(Boolean).join(' ')}
           close={() => setAction(undefined)}
@@ -770,23 +771,6 @@ function AddDialog({
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const ref = useRef<HTMLDialogElement>(null)
-  useLayoutEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
-  const options = useQuery({
-    queryKey: ['discovery-options'],
-    queryFn: ({ signal }) =>
-      Promise.all(
-        ['rootfolders', 'qualityprofiles'].map((path) => request<Choice[]>(path, undefined, signal))
-      ),
-    staleTime: 0,
-  })
-  const [roots = [], profiles = []] = (options.data ?? []).map((rows) =>
-    rows.filter((r) => !r.mediaType || r.mediaType === media[kind])
-  )
   const person = kind === 'authors' || kind === 'artists'
   const creator = kind === 'albums' ? 'Artist' : kind === 'books' ? 'Author' : null
   const parts =
@@ -796,7 +780,7 @@ function AddDialog({
     if (busy) return
     const form = new FormData(e.currentTarget)
     const field = (key: string) => String(form.get(key) ?? '').trim()
-    const title = field('title')
+    const title = draft.providerId ? draft.title : field('title')
     setBusy(true)
     setError('')
     try {
@@ -813,7 +797,7 @@ function AddDialog({
         kind,
         title,
         year: Number(field('year')) || undefined,
-        creator: field('creator') || undefined,
+        creator: draft.creatorId && draft.creator ? draft.creator : field('creator') || undefined,
         rootFolderId: field('root'),
         qualityProfileId: field('profile') || undefined,
         fetchTracks: form.has('fetchTracks'),
@@ -830,127 +814,72 @@ function AddDialog({
       setBusy(false)
     }
   }
-  return (
-    <dialog
-      ref={ref}
-      className="discover-add"
-      aria-labelledby="discover-add-title"
-      onCancel={(e) => {
-        e.preventDefault()
-        if (!busy) close()
-      }}
-    >
-      <form onSubmit={save} className="discover-form">
-        <div className="discover-form-head">
-          <h2 id="discover-add-title">{draft.providerId ? 'Add to library' : 'Add manually'}</h2>
-          <button
-            type="button"
-            className="icon"
-            aria-label="Close library options"
-            onClick={close}
-            disabled={busy}
-          >
-            <X />
-          </button>
-        </div>
-        <label>
-          {person ? 'Name' : 'Title'}
-          <input
-            name="title"
-            defaultValue={draft.title}
-            required
-            maxLength={255}
-            readOnly={!!draft.providerId}
-          />
-        </label>
-        {creator && (
-          <label>
-            {creator}
-            <input
-              name="creator"
-              required
-              maxLength={255}
-              defaultValue={draft.creator ?? ''}
-              readOnly={!!draft.creatorId}
-            />
-          </label>
-        )}
-        {!person && (
-          <label>
-            Year (optional)
-            <input
-              name="year"
-              type="number"
-              min={1000}
-              max={9999}
-              defaultValue={draft.year ?? ''}
-            />
-          </label>
-        )}
-        {kind === 'albums' && draft.providerId && (
-          <label className="discover-fetch">
-            <input type="checkbox" name="fetchTracks" defaultChecked />
-            Fetch track titles from MusicBrainz unless I enter my own
-          </label>
-        )}
-        {parts && (
-          <>
-            <label>
-              {kind === 'albums' ? 'Disc' : 'Season'} number
-              <input name="number" type="number" min={1} max={999} defaultValue={1} />
-            </label>
-            <label>
-              {parts} titles (optional, one per line)
-              <textarea name="entries" rows={4} />
-            </label>
-          </>
-        )}
-        {kind === 'tvshows' && draft.providerId && (
-          <p>Seasons and episodes will be imported from TMDB. This can take up to a minute.</p>
-        )}
-        <label>
-          Library folder
-          <select required name="root">
-            {roots.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Quality profile
-          <select name="profile">
-            <option value="">None</option>
-            {profiles.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {options.error ? (
-          <p role="alert">{options.error.message}</p>
-        ) : (
-          !options.isLoading &&
-          !roots.length && (
-            <p>
-              Add a compatible folder in <a href="#/tools/media">Settings</a> first.
-            </p>
-          )
-        )}
 
-        {error && <p role="alert">{error}</p>}
-        <div className="discover-form-actions">
-          <button type="button" disabled={busy} onClick={close}>
-            Cancel
-          </button>
-          <button className="primary" disabled={busy || !roots.length || !!options.error}>
-            <Plus />
-            {busy ? 'Adding…' : 'Add to library'}
-          </button>
-        </div>
-      </form>
-    </dialog>
+  const online = !!draft.providerId
+  return (
+    <LibraryDialog
+      request={request}
+      media={media[kind]}
+      section={kind}
+      draft={draft}
+      busy={busy}
+      error={error}
+      close={close}
+      save={save}
+      needsCreator={!!creator && !draft.creator}
+      fields={
+        (!online || !person) && (
+          <>
+            {!online && (
+              <label>
+                {person ? 'Name' : 'Title'}
+                <input name="title" defaultValue={draft.title} required maxLength={255} />
+              </label>
+            )}
+            {creator && !(draft.creatorId && draft.creator) && (
+              <label>
+                {creator}
+                <input name="creator" required maxLength={255} defaultValue={draft.creator ?? ''} />
+              </label>
+            )}
+            {!person && (
+              <label>
+                Year (optional)
+                <input
+                  name="year"
+                  type="number"
+                  min={1000}
+                  max={9999}
+                  defaultValue={draft.year ?? ''}
+                />
+              </label>
+            )}
+          </>
+        )
+      }
+    >
+      {parts && (
+        <details>
+          <summary>
+            {parts} list <ChevronDown />
+          </summary>
+          {kind === 'albums' && online && (
+            <label className="discover-fetch">
+              <input type="checkbox" name="fetchTracks" defaultChecked />
+              Use MusicBrainz when the track list is empty
+            </label>
+          )}
+          <label>
+            {kind === 'albums' ? 'Disc' : 'Season'} number
+            <input name="number" type="number" min={1} max={999} defaultValue={1} />
+          </label>
+          <label>
+            {parts} titles, one per line
+            <textarea name="entries" rows={4} />
+          </label>
+        </details>
+      )}
+      {kind === 'tvshows' && online && <p>Importing episodes from TMDB can take up to a minute.</p>}
+    </LibraryDialog>
   )
 }

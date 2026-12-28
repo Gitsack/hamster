@@ -67,6 +67,8 @@ export function CoverAction({
             request={request}
             writable={writable}
             initialQuery={releaseQuery(item)}
+            image={item.posterUrl}
+            hasFile={item.hasFile}
             target={{ section, id: item.id }}
             close={() => setReleases(false)}
           />

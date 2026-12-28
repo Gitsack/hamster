@@ -19,7 +19,7 @@ dialog.episode-editor {
 .episode-editor header,
 .episode-editor li,
 .episode-controls,
-.episode-editor .episode-check {
+:is(.episode-editor, .add-episodes) .episode-check {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -39,14 +39,15 @@ dialog.episode-editor {
 .episode-editor header button {
   flex: none;
 }
+.add-episodes,
 .episode-editor form,
-.episode-editor label,
+:is(.episode-editor, .add-episodes) label,
 .episode-fields {
   display: grid;
   gap: 12px;
   min-width: 0;
 }
-.episode-editor label {
+:is(.episode-editor, .add-episodes) label {
   gap: 5px;
   font-size: 13px;
   color: var(--dim);
@@ -54,7 +55,7 @@ dialog.episode-editor {
 .episode-fields {
   grid-template-columns: 1fr 1fr;
 }
-.episode-editor textarea {
+:is(.episode-editor, .add-episodes) textarea {
   background: var(--bg);
   color: var(--ink);
   resize: vertical;
@@ -109,13 +110,6 @@ dialog.episode-editor {
 .episode-editor li [aria-pressed='true'] {
   color: var(--accent);
 }
-.episode-editor button.episode-remove {
-  width: 32px;
-  flex: none;
-}
-.episode-editor button.episode-remove:hover {
-  color: var(--red);
-}
 .episode-editor form small,
 .episode-editor li > small {
   color: var(--dim);
@@ -124,7 +118,7 @@ dialog.episode-editor {
   flex: 1;
   color: var(--ink);
 }
-.episode-editor .episode-check input {
+:is(.episode-editor, .add-episodes) .episode-check input {
   height: auto;
   flex: none;
   accent-color: var(--accent);

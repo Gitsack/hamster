@@ -262,6 +262,7 @@ dialog.discover-add {
   box-shadow: 0 12px 64px #0003;
 }
 .discover-form {
+  display: grid;
   padding: 18px 22px 22px;
   gap: 14px;
   overflow-wrap: anywhere;
@@ -389,4 +390,65 @@ dialog.discover-add {
 .member-explore {
   margin-block: 12px;
   font-size: 20px;
+}
+
+.library-selection,
+.library-folder,
+.discover-form summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.library-selection .catalog-cover {
+  width: 48px;
+  flex: none;
+}
+.library-selection strong {
+  font-weight: 600;
+  font-size: 16px;
+}
+.library-selection p,
+.discover-form > p,
+.library-folder {
+  font-size: 13px;
+}
+.library-folder {
+  gap: 8px;
+  color: var(--dim);
+}
+.discover-form summary {
+  list-style: none;
+  cursor: pointer;
+  justify-content: space-between;
+  min-height: 36px;
+  font-weight: 550;
+  font-size: 13px;
+}
+.discover-form summary::-webkit-details-marker {
+  display: none;
+}
+.discover-form details[open] svg {
+  transform: rotate(180deg);
+}
+.discover-form details label {
+  margin-top: 10px;
+}
+.discover-form details {
+  border-block: 1px solid var(--line);
+  padding-block: 4px;
+}
+.discover-form details[open] {
+  padding-bottom: 14px;
+}
+.discover-form details + details {
+  margin-top: -14px;
+  border-top: 0;
+}
+@media (max-width: 640px) {
+  .discover-form :is(input:not([type='checkbox']), select, textarea) {
+    font-size: 16px;
+  }
+  .discover-form :is(select, button, summary, input:not([type='checkbox'])) {
+    height: 40px;
+  }
 }

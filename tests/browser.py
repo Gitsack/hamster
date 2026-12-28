@@ -163,11 +163,33 @@ def check_discovery(page):
     assert not requests,requests
     check_width(page)
     page.get_by_label('Close releases').click()
+    page.route('**/api/v1/rootfolders',lambda r:r.fulfill(json=[
+        dict(id='films',name='Films',mediaType='movies'),dict(id='shows',name='Shows',mediaType='tv')]))
+    page.route('**/api/v1/qualityprofiles',lambda r:r.fulfill(json=[]))
+    additions=[]
+    def add(route):
+        additions.append(route.request.post_data_json)
+        route.fulfill(json=dict(id='new'))
+    page.route('**/api/v1/discovery',add)
     page.get_by_role('button',name='Add to library').click()
-    page.get_by_label('Library folder').wait_for()
+    form=page.locator('dialog.discover-add')
+    form.get_by_label('Library folder').wait_for()
+    assert not form.locator('select,input[name=title]').count()
+    assert form.get_by_label('Library folder').inner_text()=='Films'
+    assert not form.get_by_label('Year (optional)').is_visible()
     check_width(page)
     page.get_by_label('Close library options').click()
-    page.keyboard.press('Escape')
+    assert not additions
+    page.get_by_role('button',name='Add to library').click()
+    form.locator('summary').click()
+    form.get_by_label('Year (optional)').fill('2025')
+    form.get_by_role('button',name='Add to library').click()
+    form.wait_for(state='detached')
+    assert len(additions)==1 and additions[0]['title']=='Long Way Home'
+    assert additions[0]['year']==2025 and additions[0]['rootFolderId']=='films'
+    assert 'qualityProfileId' not in additions[0]
+    for path in ('discovery','rootfolders','qualityprofiles'):
+        page.unroute('**/api/v1/'+path)
     assert page.get_by_label('Search catalog').input_value()=='Long way'
     page.locator('.discover-result').wait_for()
     page.remove_listener('request',record)
@@ -284,6 +306,191 @@ def check_activity(page):
         page.get_by_text(source, exact=True).wait_for()
     finally:
         page.unroute('**/api/v1/**', mock)
+        page.set_viewport_size(original)
+
+def check_release_dialog(page):
+    from urllib.parse import parse_qs, urlsplit
+
+    original=page.viewport_size
+    show='00000000-0000-0000-0000-000000000001'
+    prefix='tvshows/'+show
+    show_data=dict(id=show,title='Harbor Lights',year=2026,episodeCount=4,downloadedEpisodeCount=2,
+                   seasons=[dict(seasonNumber=n,episodes=[
+                       dict(id=str(n),episodeNumber=1,title='Arrival',hasFile=True),
+                       dict(id=str(n)+'b',episodeNumber=2,title='The Crossing',requested=True,hasFile=False)])
+                       for n in (1,2)])
+    searches=[]
+    posts=[]
+    options=[]
+    pending=[]
+    release=dict(title='Harbor.Lights.1080p',token='first',protocol='usenet',indexer='News',size=4500)
+    def mock(route):
+        url=urlsplit(route.request.url)
+        path=url.path.removeprefix('/api/v1/')
+        if path=='capabilities':
+            return route.fulfill(json=dict(writable=True,jobs=False,media=['tv']))
+        if path=='tvshows':
+            return route.fulfill(json=[show_data])
+        if path==prefix:
+            return route.fulfill(json=show_data)
+        if path in ('qualityprofiles','downloadclients'):
+            options.append(path)
+            return route.fulfill(json=[dict(id='option',name='Custom',enabled=True)])
+        if path.endswith('/releases'):
+            searches.append((path,parse_qs(url.query)['q'][0]))
+            if '/episodes/1/' in path:
+                pending.append(route)
+                return
+            return route.fulfill(json=dict(sources=1,skippedIndexers=[],results=[
+                release,dict(release,title='Harbor.Lights.480p',token='second',accepted=False)],
+                clients=[dict(id='client',name='Downloader',protocol='usenet')]))
+        if path.startswith(prefix+'/') and route.request.method=='POST':
+            posts.append((path,route.request.post_data_json))
+            return route.fulfill(json=dict(found=True,release=release,profile='HD',
+                confirmToken='ok',client=dict(name='Downloader'),skippedIndexers=[]))
+        return route.fallback()
+
+    page.route('**/api/v1/**',mock)
+    try:
+        page.set_viewport_size(dict(width=375,height=812))
+        page.goto('http://127.0.0.1:43337/?qa=releases#/tvshows')
+        page.get_by_role('button',name='Find releases for Harbor Lights').click()
+        dialog=page.locator('dialog.release-dialog')
+        def press(name):
+            dialog.get_by_role('button',name=name,exact=True).click()
+        dialog.locator('.release-item').first.wait_for()
+        assert searches==[(prefix+'/releases','Harbor Lights 2026')]
+        assert not dialog.get_by_role('checkbox').count() and not options and not posts
+        check_width(page)
+        episode=dialog.get_by_label('Episode',exact=True)
+        with page.expect_request('**/episodes/1/releases?*'):
+            episode.select_option('1')
+        episode.select_option('1b')
+        dialog.locator('.release-item').first.wait_for()
+        assert searches[-1]==(prefix+'/episodes/1b/releases','Harbor Lights 2026 S01E02')
+        pending.pop().fulfill(json=dict(sources=1,results=[],clients=[],skippedIndexers=[]))
+        press('Edit search')
+        query=dialog.get_by_label('Release name')
+        query.fill('Other spelling')
+        query.press('Enter')
+        press('Filters')
+        dialog.get_by_label('Filter results').fill('480p')
+        dialog.get_by_label('Sort releases').select_option('small')
+        with page.expect_response('**/episodes/1b/releases?*'):
+            press('Refresh releases')
+        assert searches[-2:]==[(prefix+'/episodes/1b/releases','Other spelling')]*2
+        assert dialog.get_by_label('Filter results').input_value()=='480p'
+        assert dialog.get_by_label('Sort releases').input_value()=='small'
+        assert dialog.locator('.release-item').count()==1
+        press('Download Harbor.Lights.480p')
+        assert not dialog.get_by_label('Download client').count() and not posts
+        press('Queue anyway')
+        dialog.get_by_text('Queued',exact=True).wait_for()
+        assert posts==[(prefix+'/episodes/1b/download',dict(token='second',downloadClientId='client',overrideProfile=True))]
+        press('Best match')
+        assert not options and not dialog.get_by_label('Look for').count()
+        episode.select_option('')
+        dialog.get_by_label('Look for').select_option('/season/2/redownload')
+        press('Profile & client')
+        dialog.get_by_label('Quality profile').select_option('option')
+        press('Preview new copy')
+        press('Confirm download')
+        dialog.get_by_text('Added to queue.',exact=False).wait_for()
+        assert posts[1:]==[(prefix+'/season/2/redownload',dict(qualityProfileId='option')),
+                           (prefix+'/season/2/redownload',dict(confirmToken='ok'))]
+        check_width(page)
+        page.keyboard.press('Escape')
+        dialog.wait_for(state='detached')
+    finally:
+        page.unroute('**/api/v1/**',mock)
+        page.set_viewport_size(original)
+
+def check_episode_actions(page):
+    from urllib.parse import parse_qs, urlsplit
+
+    original=page.viewport_size
+    show='00000000-0000-0000-0000-000000000002'
+    prefix='tvshows/'+show
+    episodes=[dict(id='second',episodeNumber=1,title='Return',requested=False,hasFile=False)]
+    data=dict(id=show,title='Harbor Lights',year=2026,episodeCount=2,downloadedEpisodeCount=1,
+              seasons=[dict(seasonNumber=1,episodes=[
+                  dict(id='first',episodeNumber=1,title='Arrival',hasFile=True)]),
+                       dict(seasonNumber=2,episodes=episodes)])
+    searches=[]
+    writes=[]
+    def mock(route):
+        url=urlsplit(route.request.url)
+        path=url.path.removeprefix('/api/v1/')
+        if path=='capabilities':
+            return route.fulfill(json=dict(writable=True,jobs=False,media=['tv']))
+        if path=='tvshows':
+            return route.fulfill(json=[data])
+        if path==prefix:
+            return route.fulfill(json=data)
+        if path.startswith(('tags','me/library')):
+            return route.fulfill(json=[])
+        if path.endswith('/releases'):
+            searches.append((path,parse_qs(url.query)['q'][0]))
+            return route.fulfill(json=dict(sources=1,results=[],clients=[],skippedIndexers=[]))
+        if path.startswith(prefix+'/') and route.request.method!='GET':
+            body=route.request.post_data_json
+            writes.append((route.request.method,path,body))
+            if path.endswith('/second/request'):
+                episodes[0]['requested']=body['requested']
+            if path.endswith('/season/2/episodes'):
+                episodes.append(dict(id='added',episodeNumber=2,title=body['titles'][0],hasFile=False))
+            if path.endswith('/episodes/added'):
+                episodes.pop()
+            return route.fulfill(json={})
+        return route.fallback()
+
+    page.route('**/api/v1/**',mock)
+    try:
+        page.set_viewport_size(dict(width=320,height=780))
+        page.goto('http://127.0.0.1:43337/?qa=episodes#/tvshows/'+show)
+        guide=page.locator('.episode-list')
+        def button(name):
+            return guide.get_by_role('button',name=name,exact=True)
+        page.get_by_role('button',name='More actions',exact=True).click()
+        menu=page.locator('.item-tools')
+        menu.get_by_text('Metadata',exact=True).wait_for()
+        assert 'Manage episodes' not in menu.inner_text() and 'Rename' not in menu.inner_text()
+        page.keyboard.press('Escape')
+        button('Manage episodes').click()
+        assert not button('Remove S01E01').count()
+        button('Season 2').click()
+        button('Add episodes').click()
+        form=guide.locator('.add-episodes')
+        assert form.locator('[name=season]').input_value()=='2'
+        assert form.locator('[name=first]').input_value()=='2'
+        check_width(page)
+        form.locator('textarea').fill('Departure')
+        button('Add episodes').click()
+        button('Remove S02E02').wait_for()
+        assert writes==[('POST',prefix+'/season/2/episodes',dict(firstEpisode=2,titles=['Departure'],requested=False))]
+        page.once('dialog',lambda dialog:dialog.accept())
+        button('Remove S02E02').click()
+        button('Remove S02E02').wait_for(state='detached')
+        assert writes[-1]==('DELETE',prefix+'/episodes/added',dict(confirm=True))
+        button('Request S02E01').click()
+        button('Unrequest S02E01').wait_for()
+        assert not button('Remove S02E01').count()
+        button('Done managing episodes').click()
+        button('Find releases for S02E01').click()
+        dialog=page.locator('dialog.release-dialog')
+        dialog.get_by_role('button',name='Refresh releases').wait_for()
+        assert dialog.get_by_label('Episode',exact=True).input_value()=='second'
+        assert searches==[(prefix+'/episodes/second/releases','Harbor Lights 2026 S02E01')]
+        check_width(page)
+        page.keyboard.press('Escape')
+        dialog.wait_for(state='detached')
+        assert button('Season 2').get_attribute('aria-pressed')=='true'
+        button('Unrequest S02E01').click()
+        button('Request S02E01').wait_for()
+        assert writes[2:]==[('POST',prefix+'/episodes/second/request',dict(requested=b)) for b in (True,False)]
+        check_width(page)
+    finally:
+        page.unroute('**/api/v1/**',mock)
         page.set_viewport_size(original)
 
 def check_tv_removal(page):
@@ -652,6 +859,8 @@ with sync_playwright() as pw:
     check_streaming(p)
     check_track_playback(p)
     check_activity(p)
+    check_release_dialog(p)
+    check_episode_actions(p)
     check_tv_removal(p)
     p.route('**/api/v1/settings/watch-providers?*',lambda route:route.fulfill(json={'providers':[]}))
     for slug in ('overview','watchlist','for-you','calendar','discover','releases','activity',

@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react'
+import { useContext, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BellPlus, BellRing, CalendarClock, CirclePlus, RefreshCw } from 'lucide-react'
 import type { ItemDetail, DetailRow } from './types'
@@ -49,7 +49,11 @@ export function useGuide(request: Api | undefined, id: string) {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const futureKey = ['future', id]
-  async function submit(path: string, body: object = {}, method = 'POST') {
+  async function submit(
+    path: string,
+    body: { requested?: boolean; [key: string]: unknown } = {},
+    method = 'POST'
+  ) {
     if (!request || busy) return false
     working(true)
     setError('')
@@ -72,13 +76,19 @@ export function useGuide(request: Api | undefined, id: string) {
         refresh()
         for (const queryKey of [['episode-editor', id], ['missing'], ['recommendations']])
           void cache.invalidateQueries({ queryKey })
-        setNotice(
-          reply.count !== undefined
-            ? reply.count + ' requested.'
-            : path.endsWith('guide')
-              ? 'Episode guide refreshed.'
-              : 'Episode requested.'
-        )
+        if (method === 'DELETE' || path.endsWith('/episodes')) {
+          void cache.invalidateQueries({ queryKey: ['imports', 'targets'] })
+          setNotice(method === 'DELETE' ? 'Episode removed.' : 'Episodes added.')
+        } else
+          setNotice(
+            reply.count !== undefined
+              ? reply.count + ' requested.'
+              : path.endsWith('guide')
+                ? 'Episode guide refreshed.'
+                : body.requested === false
+                  ? 'Episode request cleared. Files are kept.'
+                  : 'Episode requested.'
+          )
       }
       return true
     } catch (e) {
@@ -97,11 +107,15 @@ export function GuideActions({
   guide,
   season,
   jobs,
+  managing,
+  children,
 }: {
   item: ItemDetail
   guide: Guide
   season: number
   jobs?: boolean
+  managing: boolean
+  children?: ReactNode
 }) {
   const [action, select] = useState<'missing' | 'future' | 'guide'>()
   const [number, pick] = useState(season)
@@ -111,7 +125,7 @@ export function GuideActions({
     queryKey: futureKey,
     queryFn: ({ signal }) =>
       request!<{ enabled: boolean; failed?: boolean }>(prefix + 'future', undefined, signal),
-    enabled: !!request && tmdb,
+    enabled: managing && !!request && tmdb,
     retry: false,
   })
   if (!request) return null
@@ -129,8 +143,9 @@ export function GuideActions({
   }
   return (
     <div className="guide-actions">
-      {(!!missing || tmdb) && (
+      {managing && (
         <div className="guide-buttons">
+          {children}
           {missing > 0 && (
             <button
               disabled={busy}
@@ -150,7 +165,7 @@ export function GuideActions({
                 onClick={() => select(action === 'future' ? undefined : 'future')}
               >
                 {following ? <BellRing /> : <BellPlus />}
-                {following ? 'Following future' : 'Follow future'}
+                {following ? 'Following new episodes' : 'Follow new episodes'}
               </button>
               <button
                 disabled={busy}
@@ -167,7 +182,7 @@ export function GuideActions({
           )}
         </div>
       )}
-      {action && (
+      {managing && action && (
         <div className="guide-confirm">
           {action === 'missing' ? (
             <p>
@@ -224,7 +239,7 @@ export function GuideActions({
           </div>
         </div>
       )}
-      {follow.isError && tmdb && (
+      {managing && follow.isError && tmdb && (
         <p role="alert">
           Couldn’t load following status.{' '}
           <button onClick={() => void follow.refetch()}>Retry</button>

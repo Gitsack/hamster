@@ -26,8 +26,7 @@ const Watchlist = lazy(() => import('./Watchlist'))
 const SaveItem = lazy(() => import('./Watchlist').then((m) => ({ default: m.SaveItem })))
 const Integrations = lazy(() => import('./Integrations'))
 const Lists = lazy(() => import('./Lists'))
-const EditionActions = lazy(() => import('./EditionActions'))
-const TvActions = lazy(() => import('./TvActions'))
+export const EditionActions = lazy(() => import('./EditionActions'))
 const PlaybackSettings = lazy(() => import('./PlaybackSettings'))
 const Naming = lazy(() => import('./Naming'))
 const RenameItem = lazy(() => import('./Naming').then((m) => ({ default: m.RenameItem })))
@@ -39,7 +38,7 @@ const Copies = lazy(() => import('./Versions').then((m) => ({ default: m.Copies 
 const Review = lazy(() => import('./Review'))
 const Formats = lazy(() => import('./Formats'))
 const Tags = lazy(() => import('./Tags'))
-const ItemTags = lazy(() => import('./Tags').then((m) => ({ default: m.ItemTags })))
+export const ItemTags = lazy(() => import('./Tags').then((m) => ({ default: m.ItemTags })))
 const Recommendations = lazy(() => import('./Recommendations'))
 const Home = lazy(() => import('./Home'))
 const Calendar = lazy(() => import('./Calendar'))
@@ -190,7 +189,13 @@ export function ItemFiles({ context, item, section }: ItemProps) {
   const { request, writable, refresh, user } = context
   const [open, setOpen] = useState(false)
   const file = item.movieFile ?? item.file
-  if (section === 'artists' || section === 'authors' || (!user.isAdmin && !file)) return null
+  const creator = section === 'artists' || section === 'authors'
+  const rename =
+    user.isAdmin &&
+    writable &&
+    (creator || section === 'movies' || section === 'tvshows') &&
+    (item.hasFile || file || item.rows?.some((row) => row.available || row.media))
+  if (creator ? !rename : !user.isAdmin && !file) return null
   const size = fileSize(file?.size)
   return (
     <details className="file-section" onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -203,14 +208,27 @@ export function ItemFiles({ context, item, section }: ItemProps) {
       {open && (
         <div className="file-content">
           <Suspense fallback={<p role="status">Loading files…</p>}>
-            <MediaFiles
-              request={request}
-              admin={user.isAdmin}
-              writable={writable}
-              item={item}
-              section={section}
-              refresh={refresh}
-            />
+            {rename && (
+              <div className="file-rename">
+                <RenameItem
+                  request={request}
+                  writable={writable}
+                  item={item}
+                  section={section}
+                  refresh={refresh}
+                />
+              </div>
+            )}
+            {!creator && (
+              <MediaFiles
+                request={request}
+                admin={user.isAdmin}
+                writable={writable}
+                item={item}
+                section={section}
+                refresh={refresh}
+              />
+            )}
             {user.isAdmin && (section === 'movies' || section === 'tvshows') && (
               <Copies
                 movieId={item.id}
@@ -344,12 +362,9 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
             {(!item.kind || ['movie', 'ebook', 'author'].includes(item.kind)) && (
               <Enrich {...props} />
             )}
-            <EditionActions request={request} item={item} section={section} refresh={refresh} />
-            {section === 'tvshows' && (
-              <TvActions request={request} writable={writable} item={item} />
+            {section === 'books' && item.kind === 'ebook' && (
+              <EditionActions request={request} item={item} section={section} refresh={refresh} />
             )}
-            {(video || creator) && <RenameItem {...props} />}
-            <ItemTags {...props} />
             {(section === 'tvshows' || removable) && (
               <button
                 className="remove-entry"
@@ -414,6 +429,8 @@ export function Tools({ context, item, section }: ItemProps) {
           request={request}
           writable={writable}
           initialQuery={releaseQuery(item)}
+          image={item.posterUrl}
+          hasFile={item.hasFile}
           target={{ section, id: item.id }}
           close={() => {
             setOpen(false)

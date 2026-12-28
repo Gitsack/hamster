@@ -154,6 +154,7 @@ export function RenameItem(props: RenameProps) {
   return <Rename key={props.section + props.item.id} {...props} />
 }
 function Rename({ request, item, section, refresh }: RenameProps) {
+  const cache = useQueryClient()
   const [preview, setPreview] = useState<Preview>()
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -178,6 +179,7 @@ function Rename({ request, item, section, refresh }: RenameProps) {
             'Check these original names before removing any duplicates: ' +
               result.retained.join(', ')
           )
+        void cache.invalidateQueries({ queryKey: ['media-links', section + '/' + item.id] })
         refresh()
       }
     } catch (e) {
