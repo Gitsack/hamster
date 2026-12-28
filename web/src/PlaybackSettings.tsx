@@ -85,7 +85,7 @@ export default function PlaybackSettings({
             </label>
           </fieldset>
           <p>
-            When you choose Transcode, browsers with native HLS request six-second segments as you
+            When you choose Compatible quality, browsers with native HLS request six-second segments as you
             watch. Other browsers receive a continuous MP4 stream.
           </p>
           {writable && (

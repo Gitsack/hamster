@@ -58,7 +58,15 @@ function SongRow({ song, open }: { song: Song } & Pick<Props, 'open'>) {
       )}
       {albumId && id ? (
         <MediaActions
-          item={{ ...asDetail('albums', { id: albumId, title: album ?? '' }), rows: [row] }}
+          item={{
+            ...asDetail('albums', {
+              id: albumId,
+              title: album ?? '',
+              artistName: artist,
+              coverUrl: song.coverUrl,
+            }),
+            rows: [row],
+          }}
           row={row}
         />
       ) : (
