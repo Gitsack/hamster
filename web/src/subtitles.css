@@ -27,9 +27,3 @@
   opacity: 0;
   cursor: pointer;
 }
-@media (max-width: 680px) {
-  .playback-modes button {
-    font-size: 12px;
-    padding: 0 6px;
-  }
-}

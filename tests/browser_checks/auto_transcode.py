@@ -9,7 +9,7 @@ def check_auto_transcode(page):
     def record(request):
         if '/api/v1/playback/' in request.url: requests.append(request.url)
     page.on('request', record)
-    note = page.get_by_text('Transcoding for this browser', exact=True)
+    note = page.get_by_text('Compatible quality for this browser', exact=True)
     pause = page.get_by_role('button', name='Pause', exact=True)
     def direct():
         return [u for u in requests if re.search(r'/playback/movie/[0-9a-f-]{36}$', u)]
@@ -32,7 +32,8 @@ def check_auto_transcode(page):
     assert transcoded(), requests
     assert not page.locator('.player [role=alert]').count()
     # The manual switch stays available.
-    page.get_by_role('button', name='Play direct', exact=True).wait_for()
+    quality = page.get_by_label('Quality', exact=True)
+    assert quality.input_value() == 'compatible'
     close()
 
     # Without codec details direct play is tried, fails, and transcodes once at
@@ -88,7 +89,7 @@ def check_auto_transcode(page):
     assert page.locator('video').evaluate('v => v.videoWidth') == 160
     assert not transcoded(), requests
     assert not note.count()
-    page.get_by_role('button', name='Transcode', exact=True).wait_for()
+    assert quality.input_value() == 'original'
     # Reports carry the measured length, so the server can mark a finished film.
     for _ in range(60):
         if marks and marks[-1]['start'] >= marks[-1].get('duration', 99) * 0.9: break
@@ -142,6 +143,15 @@ def check_auto_transcode(page):
                 .some(k => JSON.parse(localStorage[k]).recent.length)''')
         else:
             assert len(marks) > before and marks[-1]['start'] > 2, marks
+    open_movie()
+    page.get_by_role('button', name=re.compile('^Play( from beginning)? Silver River$')).click()
+    pause.wait_for()
+    # Choosing a quality by hand converts the file without the automatic note.
+    quality.select_option('compatible')
+    page.wait_for_function("document.querySelector('.player [aria-label=Quality]').value === 'compatible'")
+    assert transcoded(), requests
+    assert not note.count()
+    close()
     page.unroute('**/api/v1/user/watched', record_watched)
     page.unroute('**/api/v1/capabilities')
     page.unroute('**/api/v1/user/resume', record_mark)

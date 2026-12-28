@@ -10,6 +10,7 @@ use std::{
     path::{Component, Path},
     pin::Pin,
     task::{Context, Poll, ready},
+    time::SystemTime,
 };
 use tokio::{
     fs::File,
@@ -23,6 +24,7 @@ pub struct Media {
     pub mime: &'static str,
     name: String,
     pub len: u64,
+    pub modified: Option<SystemTime>,
 }
 
 fn content_type(path: &Path) -> &'static str {
@@ -110,6 +112,7 @@ fn confined(root: &Path, relative: &Path) -> io::Result<Media> {
         name,
         mime: content_type(relative),
         len: meta.len(),
+        modified: meta.modified().ok(),
     })
 }
 
