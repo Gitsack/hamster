@@ -179,3 +179,14 @@ test('a library offers its kinds only when it holds several', () => {
   assert.equal(activeKind(choices, 'comic'), 'comic')
   assert.equal(activeKind(choices, 'manga'), 'ebook')
 })
+
+test('artist album rows show the year without a stray kind flag', async () => {
+  const { asDetail } = await import('./src/catalog.ts')
+  const detail = asDetail('artists', {
+    id: 'a',
+    name: 'Daybreak',
+    albums: [{ id: 'b', title: 'Record', releaseDate: '1991-01-01', fileCount: 1 }],
+  })
+  assert.equal(detail.rows[0].meta, '1991')
+  assert.equal(detail.rows[0].available, true)
+})
