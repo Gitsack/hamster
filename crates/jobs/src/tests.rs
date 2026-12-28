@@ -875,6 +875,10 @@ async fn member_queries_do_not_compare_every_download_with_every_request() {
             "50",
             "0",
             q,
+            // Artist, author and season.
+            "NULL",
+            "NULL",
+            "NULL",
         ]
     };
     for (name, sql, binds) in [
@@ -894,8 +898,12 @@ async fn member_queries_do_not_compare_every_download_with_every_request() {
         ("summary", SUMMARY, &["7"]),
         ("header search", finder, &["'title 1'"]),
     ] {
-        let mut sql = scoped(sql, &member, 10).replace("$10", &format!("'{}'::uuid", member.id));
-        for (i, value) in binds.iter().enumerate() {
+        // The member's ID follows the query's own parameters.
+        let position = if name.starts_with("history") { 13 } else { 10 };
+        let mut sql = scoped(sql, &member, position)
+            .replace(&format!("${position}"), &format!("'{}'::uuid", member.id));
+        // Highest first, so $1 never replaces the start of $10.
+        for (i, value) in binds.iter().enumerate().rev() {
             sql = sql.replace(&format!("${}", i + 1), value);
         }
         let plan: Value = sqlx::query_scalar(&format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"))
