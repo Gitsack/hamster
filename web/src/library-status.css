@@ -15,6 +15,7 @@
   line-height: 1rem;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  text-decoration: none;
 }
 .library-status svg {
   width: 12px;
@@ -53,6 +54,7 @@ a.status-action {
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
+  text-decoration: none;
 }
 a.status-action:is(:hover, :focus-visible) {
   background: var(--tray);
@@ -61,6 +63,10 @@ a.status-action:is(:hover, :focus-visible) {
   flex: none;
 }
 
+a.library-status,
+a.library-status:visited {
+  color: white;
+}
 a.library-status:is(:hover, :focus-visible) {
   background: color-mix(in srgb, var(--tone) 88%, black);
   outline: 2px solid var(--accent);
@@ -76,10 +82,16 @@ a.library-status:is(:hover, :focus-visible) {
 }
 .poster-tile .library-status {
   right: 6px;
-  max-width: calc(100% - 50px);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 0;
   box-shadow: 0 1px 4px #0003;
+}
+.poster-tile .library-status svg {
+  width: 14px;
+  height: 14px;
 }
 .poster-tile .status-action.compact {
   right: 48px;
@@ -109,12 +121,5 @@ a.library-status:is(:hover, :focus-visible) {
   }
   .poster-tile:not(:has(.poster-save, .poster-status)) .status-action.compact {
     right: 0;
-  }
-}
-@container (max-width: 112px) {
-  .poster-tile .library-status {
-    gap: 0;
-    padding: 0 6px;
-    font-size: 0;
   }
 }

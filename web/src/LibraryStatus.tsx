@@ -108,13 +108,17 @@ export function StatusBadge({
       data-status={entry.status}
       href={target.href}
       aria-label={labels[entry.status] + detail + ' · ' + target.label}
-      title={target.text}
+      title={labels[entry.status] + detail + ' · ' + target.text}
       onClick={(event) => event.stopPropagation()}
     >
       {face}
     </a>
   ) : (
-    <span className="library-status" data-status={entry.status}>
+    <span
+      className="library-status"
+      data-status={entry.status}
+      title={labels[entry.status] + detail}
+    >
       {face}
     </span>
   )
