@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+use std::sync::atomic::AtomicBool;
 
 // Moves lock the file tables with NOWAIT. Run these tests one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -578,20 +579,66 @@ async fn files_that_change_during_a_move_cancel_it() {
     f.cleanup(&[]).await;
 }
 
-fn stuck(plan: &relocate::Plan, progress: &AtomicU64) -> std::io::Result<relocate::Placement> {
+/// A move whose storage call hangs and only returns long after the stall
+/// limit. Kernel calls cannot be cancelled, so it ignores the cancel flag.
+fn stuck(plan: &relocate::Plan, _: relocate::Control) -> std::io::Result<relocate::Placement> {
     std::thread::sleep(std::time::Duration::from_millis(800));
-    relocate::place_watched(plan, progress)
+    let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+    relocate::place_watched(
+        plan,
+        relocate::Control {
+            progress: &progress,
+            cancel: &cancel,
+        },
+    )
+}
+
+/// Like `stuck`, but it hangs after placing every file, for example in the
+/// final sync, so the new names exist while the move is abandoned.
+fn stuck_after_placing(
+    plan: &relocate::Plan,
+    _: relocate::Control,
+) -> std::io::Result<relocate::Placement> {
+    let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+    let placed = relocate::place_watched(
+        plan,
+        relocate::Control {
+            progress: &progress,
+            cancel: &cancel,
+        },
+    );
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    placed
+}
+
+/// Set when `waits_for_cancel` returns.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Slow storage that does stop once the move is cancelled.
+fn waits_for_cancel(
+    plan: &relocate::Plan,
+    control: relocate::Control,
+) -> std::io::Result<relocate::Placement> {
+    for _ in 0..100 {
+        if control.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let result = relocate::place_watched(plan, control);
+    STOPPED.store(true, Ordering::Relaxed);
+    result
 }
 
 fn slow_but_moving(
     plan: &relocate::Plan,
-    progress: &AtomicU64,
+    control: relocate::Control,
 ) -> std::io::Result<relocate::Placement> {
     for _ in 0..8 {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        progress.fetch_add(1, Ordering::Relaxed);
+        control.progress.fetch_add(1, Ordering::Relaxed);
     }
-    relocate::place_watched(plan, progress)
+    relocate::place_watched(plan, control)
 }
 
 #[tokio::test]
@@ -682,6 +729,232 @@ async fn moving_an_artist_takes_the_album_covers_along() {
     assert!(!f.media.join("music/Band").exists());
     sqlx::query("DELETE FROM artists WHERE id=$1")
         .bind(artist)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM root_folders WHERE id=ANY($1)")
+        .bind(vec![from, to])
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn a_retry_after_a_stall_waits_until_the_abandoned_move_is_undone() {
+    let f = fixture().await;
+    let id = movie(&f, "Retry").await;
+    let request = || change(json!({"rootFolderId": f.new, "moveFiles": true}));
+    let short = std::time::Duration::from_millis(150);
+    let (code, body) = status(
+        apply_with(
+            &f.pool,
+            Kind::Movie,
+            id,
+            request(),
+            Some(f.media.clone()),
+            short,
+            stuck_after_placing,
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    // The abandoned move's hard links are in place. A retry must not adopt
+    // them, or the abandoned move's rollback would remove the only names.
+    let (code, body) =
+        status(apply(&f.pool, Kind::Movie, id, request(), Some(f.media.clone())).await);
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert!(f.media.join("movies/Retry/Film.mkv").exists());
+    assert!(!f.media.join("archive/Retry").exists());
+    // Once the abandoned move is undone, the retry goes through.
+    let (code, body) =
+        status(apply(&f.pool, Kind::Movie, id, request(), Some(f.media.clone())).await);
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        fs::read(f.media.join("archive/Retry/Film.mkv")).unwrap(),
+        b"film"
+    );
+    assert!(!f.media.join("movies/Retry").exists());
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn overlapping_moves_of_one_title_run_one_at_a_time() {
+    let f = fixture().await;
+    let id = movie(&f, "Twice").await;
+    let first = {
+        let (pool, media, new) = (f.pool.clone(), f.media.clone(), f.new);
+        tokio::spawn(async move {
+            status(
+                apply_with(
+                    &pool,
+                    Kind::Movie,
+                    id,
+                    change(json!({"rootFolderId": new, "moveFiles": true})),
+                    Some(media),
+                    std::time::Duration::from_secs(5),
+                    slow_but_moving,
+                )
+                .await,
+            )
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    for moving in [true, false] {
+        let (code, body) = status(
+            apply(
+                &f.pool,
+                Kind::Movie,
+                id,
+                change(json!({"rootFolderId": f.new, "moveFiles": moving})),
+                Some(f.media.clone()),
+            )
+            .await,
+        );
+        assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    }
+    let (code, body) = first.await.unwrap();
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        fs::read(f.media.join("archive/Twice/Film.mkv")).unwrap(),
+        b"film"
+    );
+    assert_eq!(root_of(&f, id).await, Some(f.new));
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn a_file_another_title_starts_using_during_the_copy_cancels_the_move() {
+    let f = fixture().await;
+    let id = movie(&f, "Taken").await;
+    let other = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO movies(id,title,root_folder_id,created_at) VALUES($1,'Other',$2,now())",
+    )
+    .bind(other)
+    .bind(f.old)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    // While the files are copied, an import links one of them to another title.
+    let mut import = import_lock(&f, other).await;
+    let moving = spawn_move(&f, id);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    sqlx::query("INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) VALUES($1,'Taken/Film.mkv',4,now())")
+        .bind(other)
+        .execute(&mut *import)
+        .await
+        .unwrap();
+    import.commit().await.unwrap();
+    let (code, body) = moving.await.unwrap();
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["conflicts"], json!(["Taken/Film.mkv"]));
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+    assert_eq!(
+        fs::read(f.media.join("movies/Taken/Film.mkv")).unwrap(),
+        b"film"
+    );
+    assert!(!f.media.join("archive/Taken").exists());
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn a_cancelled_move_stops_and_frees_the_title_at_once() {
+    let f = fixture().await;
+    let id = movie(&f, "Cancel").await;
+    let request = || change(json!({"rootFolderId": f.new, "moveFiles": true}));
+    let (code, body) = status(
+        apply_with(
+            &f.pool,
+            Kind::Movie,
+            id,
+            request(),
+            Some(f.media.clone()),
+            std::time::Duration::from_millis(150),
+            waits_for_cancel,
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    // The abandoned move stops at once instead of copying every remaining
+    // file, places nothing and releases the title.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        STOPPED.load(Ordering::Relaxed),
+        "the abandoned move kept going"
+    );
+    assert!(!f.media.join("archive/Cancel").exists());
+    let (code, body) =
+        status(apply(&f.pool, Kind::Movie, id, request(), Some(f.media.clone())).await);
+    assert_eq!(code, StatusCode::OK, "{body}");
+    f.cleanup(&[]).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn a_cover_another_artist_still_shows_stays_put() {
+    let f = fixture().await;
+    let [from, to, artist, band, album, other_album] = [(); 6].map(|_| Uuid::new_v4());
+    for (id, name) in [(from, "music"), (to, "music-archive")] {
+        fs::create_dir_all(f.media.join(name)).unwrap();
+        sqlx::query("INSERT INTO root_folders(id,name,path,media_type,created_at) VALUES($1,$2,$3,'music',now())")
+            .bind(id)
+            .bind(name)
+            .bind(f.media.join(name).to_str())
+            .execute(&f.pool)
+            .await
+            .unwrap();
+    }
+    // A compilation folder holds tracks of two artists and one cover.
+    sqlx::raw_sql(&format!(
+        "INSERT INTO artists(id,name,root_folder_id,created_at) VALUES('{artist}','Singer','{from}',now()),('{band}','Band','{from}',now());
+         INSERT INTO albums(id,artist_id,title,created_at) VALUES('{album}','{artist}','Hits',now()),('{other_album}','{band}','Hits',now());
+         INSERT INTO track_files(album_id,relative_path,size_bytes,created_at) VALUES('{album}','Hits/01.flac',3,now()),('{other_album}','Hits/02.flac',3,now());"
+    ))
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let hits = f.media.join("music/Hits");
+    fs::create_dir_all(&hits).unwrap();
+    fs::write(hits.join("01.flac"), b"one").unwrap();
+    fs::write(hits.join("02.flac"), b"two").unwrap();
+    fs::write(hits.join("folder.jpg"), b"cover").unwrap();
+    let (_, preview) = status(
+        read(
+            &f.pool,
+            Kind::Artist,
+            artist,
+            Some(to),
+            Some(f.media.clone()),
+        )
+        .await,
+    );
+    assert_eq!(preview["move"]["files"], 1, "{preview}");
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Artist,
+            artist,
+            change(json!({"rootFolderId": to, "moveFiles": true})),
+            Some(f.media.clone()),
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        fs::read(f.media.join("music-archive/Hits/01.flac")).unwrap(),
+        b"one"
+    );
+    assert_eq!(fs::read(hits.join("folder.jpg")).unwrap(), b"cover");
+    assert_eq!(fs::read(hits.join("02.flac")).unwrap(), b"two");
+    assert!(!f.media.join("music-archive/Hits/folder.jpg").exists());
+    sqlx::query("DELETE FROM artists WHERE id=ANY($1)")
+        .bind(vec![artist, band])
         .execute(&f.pool)
         .await
         .unwrap();

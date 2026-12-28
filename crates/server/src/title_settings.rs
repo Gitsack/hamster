@@ -16,7 +16,10 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -252,21 +255,41 @@ async fn current(
 }
 
 /// Untracked files that belong with the tracked ones: album covers, which
-/// playback serves from beside the tracks.
-fn extras(kind: Kind, paths: &[String]) -> relocate::Extras {
+/// playback serves from beside the tracks. A folder that also holds another
+/// artist's tracks keeps its cover, since that artist still shows it.
+async fn extras(
+    conn: &mut PgConnection,
+    kind: Kind,
+    id: Uuid,
+    root: Option<Uuid>,
+    paths: &[String],
+) -> Result<relocate::Extras, Error> {
     if kind != Kind::Artist {
-        return relocate::Extras::default();
+        return Ok(relocate::Extras::default());
     }
-    let folders: std::collections::BTreeSet<_> = paths
+    let folders: std::collections::BTreeSet<String> = paths
         .iter()
-        .filter_map(|p| p.rsplit_once('/').map(|(dir, _)| dir))
+        .filter_map(|p| p.rsplit_once('/').map(|(dir, _)| dir.to_owned()))
         .collect();
-    relocate::Extras(
+    let shared: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT d FROM track_files f JOIN albums a ON a.id=f.album_id
+         JOIN artists p ON p.id=a.artist_id,
+         LATERAL (SELECT regexp_replace(f.relative_path,'/[^/]*$','') d) x
+         WHERE p.id<>$1 AND p.root_folder_id=$2 AND d=ANY($3)",
+    )
+    .bind(id)
+    .bind(root)
+    .bind(folders.iter().cloned().collect::<Vec<_>>())
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    Ok(relocate::Extras(
         folders
             .into_iter()
+            .filter(|dir| !shared.contains(dir))
             .flat_map(|dir| hamster_playback::COVERS.map(|name| format!("{dir}/{name}")))
             .collect(),
-    )
+    ))
 }
 
 async fn files(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<Vec<(String, i64)>, Error> {
@@ -370,12 +393,10 @@ pub(crate) async fn read(
         preview["unavailable"] = json!(reason);
     } else if let (Some(media), Some(from)) = (media, now.path.clone()) {
         let shared = shared(&mut conn, id, [&from, &to], &paths).await?;
+        let extras = extras(&mut conn, kind, id, now.root, &paths).await?;
         let plan = match storage(&mut conn, &from, &to).await? {
             Some(problem) => Err(problem),
-            None => {
-                let extras = extras(kind, &paths);
-                inspect(media, &from, &to, paths, extras).await
-            }
+            None => inspect(media, &from, &to, paths, extras).await,
         };
         match plan {
             Err(problem) => preview["unavailable"] = json!(problem),
@@ -427,13 +448,41 @@ pub(crate) async fn apply(
     .await
 }
 
-type Place = fn(&relocate::Plan, &AtomicU64) -> std::io::Result<relocate::Placement>;
+type Place = fn(&relocate::Plan, relocate::Control) -> std::io::Result<relocate::Placement>;
 
 /// What phase one moved, checked again under the locks before committing.
 struct Moved {
     root: Option<Uuid>,
+    from: String,
+    to: String,
     paths: Vec<String>,
     placement: relocate::Placement,
+}
+
+/// Titles whose library folder is changing. One change per title at a time:
+/// a second move would take the first one's hard links for its own, and the
+/// first one's rollback would then remove the only remaining names.
+static MOVING: LazyLock<Mutex<std::collections::HashSet<(&'static str, Uuid)>>> =
+    LazyLock::new(Default::default);
+
+/// Held from the start of a folder change until its files are cleaned up or
+/// rolled back, including by a move abandoned after a stall.
+struct Busy(&'static str, Uuid);
+impl Busy {
+    fn take(kind: Kind, id: Uuid) -> Result<Arc<Self>, Error> {
+        if !MOVING.lock().unwrap().insert((kind.table(), id)) {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "This title's files are still being moved. Try again when that has finished.",
+            ));
+        }
+        Ok(Arc::new(Self(kind.table(), id)))
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        MOVING.lock().unwrap().remove(&(self.0, self.1));
+    }
 }
 
 /// Two phases, so a long copy never holds locks that imports need:
@@ -458,8 +507,13 @@ pub(crate) async fn apply_with(
     {
         return Err(invalid("Nothing to change."));
     }
+    // Released when this function returns, after cleanup or rollback.
+    let busy = match change.root_folder_id {
+        Some(_) => Some(Busy::take(kind, id)?),
+        None => None,
+    };
     let moved = if change.move_files == Some(true) {
-        prepare(pool, kind, id, &change, media, stall, place).await?
+        prepare(pool, kind, id, &change, media, (stall, place), busy.clone()).await?
     } else {
         None
     };
@@ -534,8 +588,8 @@ async fn prepare(
     id: Uuid,
     change: &Change,
     media: Option<PathBuf>,
-    stall: std::time::Duration,
-    place: Place,
+    (stall, place): (std::time::Duration, Place),
+    busy: Option<Arc<Busy>>,
 ) -> Result<Option<Moved>, Error> {
     let mut conn = pool.acquire().await.map_err(db)?;
     let now = current(&mut conn, kind, id, false).await?;
@@ -559,8 +613,8 @@ async fn prepare(
     if let Some(problem) = storage(&mut conn, &from, &to).await? {
         return Err(offline(problem));
     }
+    let extras = extras(&mut conn, kind, id, now.root, &paths).await?;
     drop(conn);
-    let extras = extras(kind, &paths);
     let plan = inspect(media, &from, &to, paths.clone(), extras)
         .await
         .map_err(offline)?
@@ -580,29 +634,37 @@ async fn prepare(
     if !plan.fits() {
         return Err(fail(StatusCode::INSUFFICIENT_STORAGE, &short(&plan)));
     }
-    let placement = watched(plan, stall, place).await?;
+    let placement = watched(plan, stall, place, busy).await?;
     Ok(Some(Moved {
         root: now.root,
+        from,
+        to,
         paths,
         placement,
     }))
 }
 
 /// Run `place` on its own thread. A long copy is fine while it makes
-/// progress. Once nothing moves for `stall`, give up waiting and remove
-/// whatever it placed as soon as the stuck call returns.
+/// progress. Once nothing moves for `stall`, cancel it and stop waiting. The
+/// title stays busy until the stuck call returns and its files are removed.
 async fn watched(
     plan: relocate::Plan,
     stall: std::time::Duration,
     place: Place,
+    busy: Option<Arc<Busy>>,
 ) -> Result<relocate::Placement, Error> {
-    let progress = std::sync::Arc::new(AtomicU64::new(0));
+    let progress = Arc::new(AtomicU64::new(0));
+    let cancel = Arc::new(AtomicBool::new(false));
     let (send, mut receive) = tokio::sync::oneshot::channel();
-    let counter = progress.clone();
+    let (counter, stop) = (progress.clone(), cancel.clone());
     std::thread::Builder::new()
         .name("library-move".into())
         .spawn(move || {
-            let _ = send.send(place(&plan, &counter));
+            let control = relocate::Control {
+                progress: &counter,
+                cancel: &stop,
+            };
+            let _ = send.send(place(&plan, control));
         })
         .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Moving files failed."))?;
     let mut seen = 0;
@@ -622,11 +684,13 @@ async fn watched(
                     continue;
                 }
                 tracing::warn!("library storage stopped responding while moving files");
+                cancel.store(true, Ordering::Relaxed);
                 tokio::spawn(async move {
                     if let Ok(Ok(placed)) = receive.await {
                         let _ =
                             tokio::task::spawn_blocking(move || relocate::rollback(placed)).await;
                     }
+                    drop(busy);
                 });
                 return Err(fail(
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -713,6 +777,17 @@ async fn commit(
                 return Err(fail(
                     StatusCode::CONFLICT,
                     "The title's files changed while they were being moved. Nothing was changed. Try again.",
+                ));
+            }
+            // Another title may have started using one of these files meanwhile.
+            let taken = shared(&mut tx, id, [&moved.from, &moved.to], &moved.paths).await?;
+            if !taken.is_empty() {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "Another title started using some of these files while they were being moved. Nothing was changed.",
+                        "conflicts": taken,
+                    })),
                 ));
             }
         }
