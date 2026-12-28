@@ -135,6 +135,7 @@ POST /blacklist/cleanup
 GET /playback/stream/:id
 GET /playback/info/:id
 GET /playback/artwork/:id
+GET /artwork
 GET /playback/album/:id/playlist
 GET /playback/movie/:id
 GET /playback/movie/:id/info

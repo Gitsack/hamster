@@ -30,6 +30,12 @@ if [ "$(id -u)" = 0 ]; then
       chown "$uid:$gid" /backups || echo "Check /backups permissions" >&2
     fi
   fi
+  # Docker creates named volumes as root.
+  if [ "${ARTWORK_CACHE_PATH:-}" = /var/cache/hamster ] && [ -d /var/cache/hamster ] && [ ! -L /var/cache/hamster ]; then
+    if ! gosu "$uid:$gid" test -w /var/cache/hamster; then
+      chown "$uid:$gid" /var/cache/hamster || echo "Check /var/cache/hamster permissions" >&2
+    fi
+  fi
   exec gosu "$uid:$gid" hamster-server "$@"
 fi
 exec hamster-server "$@"

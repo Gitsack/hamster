@@ -58,6 +58,10 @@ services:
 
       # Database backups (Settings > System), written to the volume below
       BACKUP_PATH: /backups
+
+      # Posters and covers fetched once from TMDB, Cover Art Archive and Open Library
+      ARTWORK_CACHE_PATH: /var/cache/hamster
+      ARTWORK_CACHE_MAX_BYTES: ${ARTWORK_CACHE_MAX_BYTES:-1073741824}
     volumes:
       # Media library volumes - map your local paths
       - ${MUSIC_PATH:-./media/music}:/media/music
@@ -70,6 +74,9 @@ services:
 
       # Database backups - keep them outside the container
       - ${BACKUPS_PATH:-./backups}:/backups
+
+      # Artwork cache - survives image rebuilds, safe to delete
+      - artwork_cache:/var/cache/hamster
     healthcheck:
       test: ['CMD', 'curl', '-f', 'http://localhost:3333/health']
       interval: 30s
@@ -83,6 +90,8 @@ services:
 volumes:
   postgres_data:
     name: hamster-postgres-data
+  artwork_cache:
+    name: hamster-artwork-cache
 
 networks:
   hamster-network:

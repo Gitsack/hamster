@@ -1,0 +1,20 @@
+[package]
+name = "hamster-artwork"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+axum.workspace = true
+hamster-auth.workspace = true
+percent-encoding = "2"
+reqwest.workspace = true
+serde.workspace = true
+sha2 = "0.10"
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+uuid.workspace = true
