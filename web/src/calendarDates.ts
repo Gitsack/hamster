@@ -37,3 +37,16 @@ export function calendarMatches<
   const dates = [...byDay.keys()].filter((day) => day >= start && day <= end).sort()
   return { byDay, dates, count }
 }
+
+export type Status = 'owned' | 'downloading' | 'missing' | 'upcoming' | 'unrequested'
+
+// Dates have no time, so a release due today is still upcoming rather than overdue.
+export function releaseStatus(
+  item: { startDate: string; hasFile: boolean; downloading?: boolean; requested?: boolean },
+  today: string
+): Status {
+  if (item.downloading) return 'downloading'
+  if (item.hasFile) return 'owned'
+  if (item.startDate >= today) return 'upcoming'
+  return item.requested ? 'missing' : 'unrequested'
+}

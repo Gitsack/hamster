@@ -117,3 +117,85 @@ fn folds_unicode_and_escapes_text() {
             .ends_with("\\nEND:VEVENT\\,\\;\r\n")
     );
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn reports_request_and_transfer_state() -> Result<(), sqlx::Error> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    for name in [
+        "movies",
+        "tv_shows",
+        "episodes",
+        "artists",
+        "albums",
+        "track_files",
+        "authors",
+        "books",
+        "downloads",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS)"
+        ))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::raw_sql(
+        "INSERT INTO movies(title,release_date,has_file,requested,monitored,created_at) VALUES
+            ('Fetching','2024-03-01',false,true,false,now()),('Finished','2024-03-02',true,true,false,now()),
+            ('Monitored','2024-03-03',false,false,true,now()),('Unwanted','2024-03-04',false,NULL,false,now());
+        INSERT INTO tv_shows(title,created_at) VALUES('Show',now());
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,air_date,requested,created_at)
+            SELECT id,gen_random_uuid(),1,n,'Part','2024-03-05'::date+n,true,now() FROM tv_shows,generate_series(1,2) n;
+        INSERT INTO artists(name,created_at) VALUES('Band',now());
+        INSERT INTO albums(artist_id,title,release_date,created_at) SELECT id,'Record','2024-03-08',now() FROM artists;
+        INSERT INTO authors(name,created_at) VALUES('Writer',now());
+        INSERT INTO books(author_id,title,release_date,created_at) SELECT id,'Novel','2024-03-09',now() FROM authors;
+        INSERT INTO downloads(title,status,movie_id,created_at)
+            SELECT title,CASE title WHEN 'Fetching' THEN 'paused' ELSE 'completed' END,id,now()
+            FROM movies WHERE title IN ('Fetching','Finished');
+        INSERT INTO downloads(title,status,tv_show_id,episode_id,created_at)
+            SELECT title,'importing',tv_show_id,id,now() FROM episodes WHERE episode_number=1;
+        INSERT INTO downloads(title,status,album_id,created_at) SELECT title,'queued',id,now() FROM albums;
+        INSERT INTO downloads(title,status,book_id,created_at) SELECT title,'failed',id,now() FROM books;",
+    )
+    .execute(&pool)
+    .await?;
+    let list = async |unmonitored| {
+        let range = Range {
+            start: NaiveDate::from_ymd_opt(2024, 3, 1),
+            end: NaiveDate::from_ymd_opt(2024, 3, 31),
+            past_days: None,
+            future_days: None,
+            unmonitored,
+        };
+        let rows = events(pool.clone(), range).await.unwrap();
+        rows.into_iter()
+            .map(|r| {
+                (
+                    r["title"].as_str().unwrap().to_owned(),
+                    r["requested"].as_bool().unwrap(),
+                    r["downloading"].as_bool().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        ("Fetching", true, true),
+        ("Finished", true, false),
+        ("Monitored", true, false),
+        ("Unwanted", false, false),
+        ("Show - S01E01 - Part", true, true),
+        ("Show - S01E02 - Part", true, false),
+        ("Band - Record", false, true),
+        ("Writer - Novel", false, false),
+    ]
+    .map(|(title, requested, downloading)| (title.to_owned(), requested, downloading));
+    assert_eq!(list(Some(true)).await, expected);
+    let requested: Vec<_> = expected.into_iter().filter(|row| row.1).collect();
+    assert_eq!(list(None).await, requested);
+    pool.close().await;
+    Ok(())
+}
