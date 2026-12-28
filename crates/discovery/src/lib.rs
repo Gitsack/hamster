@@ -100,6 +100,9 @@ struct Addition {
     /// Whose saved default profile applies when the request names none.
     #[serde(skip)]
     requester: Option<Uuid>,
+    /// The profile came from the default, not from the request.
+    #[serde(skip)]
+    defaulted: bool,
 }
 
 struct Group {
@@ -256,6 +259,7 @@ pub async fn import_video(
         number: None,
         fetch_tracks: false,
         requester: None,
+        defaulted: false,
     };
     addition.validate()?;
     let table = if is_show { "tv_shows" } else { "movies" };
@@ -420,6 +424,30 @@ mod tests {
                 n
             );
         }
+        // An existing creator without a profile is not rewritten by a defaulted addition.
+        sqlx::query("INSERT INTO artists(name,sort_name,root_folder_id,created_at) VALUES('Legacy','legacy',$1,now())")
+            .bind(root)
+            .execute(&db)
+            .await?;
+        let (status, _) = add(
+            State(db.clone()),
+            None,
+            Json(
+                serde_json::from_value(json!({"kind":Albums,"rootFolderId":root,"title":"Old Songs","creator":"Legacy"}))
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT quality_profile_id FROM artists WHERE name='Legacy'"
+            )
+            .fetch_one(&db)
+            .await?,
+            None
+        );
         db.close().await;
         Ok(())
     }

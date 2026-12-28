@@ -174,6 +174,7 @@ impl Input {
             number: self.number,
             fetch_tracks: self.fetch_tracks,
             requester: None,
+            defaulted: false,
         })
     }
 

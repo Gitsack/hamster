@@ -17,6 +17,7 @@ pub async fn insert(
             hamster_formats::default_profile(&mut *conn, item.kind.media(), item.requester)
                 .await
                 .map_err(db)?;
+        item.defaulted = true;
     }
     let item = &*item;
     let valid=sqlx::query_scalar::<_,bool>(
@@ -140,12 +141,13 @@ async fn creator(conn: &mut PgConnection, item: &Addition) -> Result<Uuid, Error
         if root.is_some_and(|r| r != item.root_folder_id) {
             return Err(bad("Choose this creator’s existing folder."));
         }
+        // An existing creator keeps its profile unless the request names one.
         let sql=format!("UPDATE {table} SET root_folder_id=$2,quality_profile_id=coalesce(quality_profile_id,$3),
             {key}=coalesce({key},$4::text::{cast}) WHERE id=$1");
         sqlx::query(&sql)
             .bind(id)
             .bind(item.root_folder_id)
-            .bind(item.quality_profile_id)
+            .bind(item.quality_profile_id.filter(|_| !item.defaulted))
             .bind(external)
             .execute(&mut *conn)
             .await
