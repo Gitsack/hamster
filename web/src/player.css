@@ -196,6 +196,57 @@ body:has(.player.expanded) {
 .queue-select:focus-within {
   outline: 2px solid var(--accent);
 }
+.playback-modes .player-select {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.player-select.quality {
+  border: 1px solid var(--line);
+}
+.player-select select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.player-select:hover {
+  background: var(--tray);
+}
+.player-select[data-active='true'] {
+  background: var(--tray);
+  color: var(--accent);
+}
+.player-select:focus-within {
+  outline: 2px solid var(--accent);
+}
+.player:fullscreen .deck {
+  position: absolute;
+  inset: auto 0 0;
+  transition: opacity 0.2s;
+}
+.player:fullscreen[data-idle='true'] {
+  cursor: none;
+}
+.player:fullscreen[data-idle='true'] .deck {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .player:fullscreen .deck {
+    transition: none;
+  }
+}
 @media (max-width: 1020px) {
   .deck {
     grid-template-columns: 1fr max-content max-content max-content;
@@ -214,8 +265,14 @@ body:has(.player.expanded) {
     justify-self: start;
   }
   .deck .play-mode {
-    padding: 0 8px;
-    font-size: 12px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .playback-modes .player-select {
+    padding: 0 6px;
+  }
+  .quality-prefix {
+    display: none;
   }
   .queue-select {
     padding: 0 3px;
