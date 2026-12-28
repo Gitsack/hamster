@@ -230,3 +230,141 @@ async fn preview_confirm_and_replay() -> Result<(), sqlx::Error> {
     }
     Ok(())
 }
+
+mod relocate_tests {
+    use super::Temp;
+    use crate::relocate::{self, Status};
+    use std::{fs, os::unix::fs::symlink, path::Path};
+
+    fn setup() -> (Temp, std::path::PathBuf, std::path::PathBuf) {
+        let dir = Temp::create();
+        let (old, new) = (dir.0.join("movies"), dir.0.join("archive"));
+        fs::create_dir_all(old.join("Film (2020)/Extras")).unwrap();
+        fs::create_dir(&new).unwrap();
+        fs::write(old.join("Film (2020)/Film.mkv"), b"film").unwrap();
+        fs::write(old.join("Film (2020)/Extras/Trailer.mkv"), b"trailer").unwrap();
+        (dir, old, new)
+    }
+    fn paths(list: &[&str]) -> Vec<String> {
+        list.iter().map(|p| p.to_string()).collect()
+    }
+    const FILES: [&str; 2] = ["Film (2020)/Film.mkv", "Film (2020)/Extras/Trailer.mkv"];
+
+    #[test]
+    fn moves_files_keeping_relative_paths() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert_eq!(plan.count(Status::Move), 2);
+        assert_eq!(plan.bytes(), 11);
+        let placed = relocate::place(&plan).unwrap();
+        // Until the database commits, both names exist.
+        assert!(old.join(FILES[0]).exists() && new.join(FILES[0]).exists());
+        assert_eq!(placed.len(), 2);
+        assert!(relocate::cleanup(placed).is_empty());
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"trailer");
+        // Emptied folders go, the old library folder stays.
+        assert!(!old.join("Film (2020)").exists());
+        assert!(old.exists());
+    }
+
+    #[test]
+    fn conflict_moves_nothing() {
+        let (dir, old, new) = setup();
+        fs::create_dir(new.join("Film (2020)")).unwrap();
+        fs::write(new.join(FILES[0]), b"other").unwrap();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert_eq!(plan.conflicts(), vec![FILES[0].to_string()]);
+        assert_eq!(
+            relocate::place(&plan).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"other");
+        assert!(!new.join(FILES[1]).exists());
+        assert!(old.join(FILES[0]).exists() && old.join(FILES[1]).exists());
+    }
+
+    #[test]
+    fn failure_midway_rolls_back() {
+        let (dir, old, new) = setup();
+        fs::write(old.join("Film (2020)/Film.srt"), b"subs").unwrap();
+        let list = paths(&[FILES[0], FILES[1], "Film (2020)/Film.srt"]);
+        let plan = relocate::plan(&dir.0, &old, &new, &list).unwrap();
+        assert!(relocate::place_failing_at(&plan, 2).is_err());
+        assert_eq!(
+            fs::read_dir(&new).unwrap().count(),
+            0,
+            "created folders removed"
+        );
+        for path in &list {
+            assert!(old.join(path).exists());
+        }
+
+        // A destination that appears after the preview is never replaced.
+        let plan = relocate::plan(&dir.0, &old, &new, &list).unwrap();
+        fs::create_dir_all(new.join("Film (2020)/Extras")).unwrap();
+        fs::write(new.join(FILES[1]), b"late").unwrap();
+        assert_eq!(
+            relocate::place(&plan).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(!new.join(FILES[0]).exists());
+        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"late");
+        assert!(old.join(FILES[0]).exists());
+    }
+
+    #[test]
+    fn statuses_and_unsafe_paths() {
+        let (dir, old, new) = setup();
+        fs::create_dir(new.join("Film (2020)")).unwrap();
+        fs::write(new.join("Film (2020)/Moved.mkv"), b"moved").unwrap();
+        fs::hard_link(old.join(FILES[0]), new.join(FILES[0])).unwrap();
+        let list = paths(&[FILES[0], "Film (2020)/Moved.mkv", "Film (2020)/Gone.mkv"]);
+        let plan = relocate::plan(&dir.0, &old, &new, &list).unwrap();
+        let status: Vec<_> = plan.items.iter().map(|i| i.status).collect();
+        assert_eq!(status, [Status::Present, Status::Present, Status::Missing]);
+        assert_eq!(relocate::place(&plan).unwrap().len(), 0);
+
+        symlink(old.join(FILES[0]), old.join("Film (2020)/Link.mkv")).unwrap();
+        symlink(old.join("Film (2020)"), old.join("Linked")).unwrap();
+        for bad in [
+            "Film (2020)/Link.mkv",
+            "Linked/Film.mkv",
+            "../movies/x.mkv",
+            "/x.mkv",
+            "a//b.mkv",
+            ".hidden/a.mkv",
+        ] {
+            assert!(
+                relocate::plan(&dir.0, &old, &new, &paths(&[bad])).is_err(),
+                "{bad}"
+            );
+        }
+        // Both folders must be distinct and below the media root.
+        assert!(relocate::plan(&new, &old, &new, &paths(&FILES)).is_err());
+        assert!(relocate::plan(&dir.0, &old, &old, &paths(&FILES)).is_err());
+        assert!(relocate::plan(Path::new("/"), &old, &new, &paths(&FILES)).is_err());
+    }
+
+    #[test]
+    fn copies_across_file_systems_without_replacing() {
+        let (_dir, old, new) = setup();
+        let source = old.join(FILES[0]);
+        let modified = fs::metadata(&source).unwrap().modified().unwrap();
+        let mut file = fs::File::open(&source).unwrap();
+        let meta = file.metadata().unwrap();
+        let target = fs::File::open(&new).unwrap();
+        relocate::copy_for_test(&mut file, &meta, &target, "Film.mkv").unwrap();
+        assert_eq!(fs::read(new.join("Film.mkv")).unwrap(), b"film");
+        assert_eq!(
+            fs::metadata(new.join("Film.mkv"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            modified
+        );
+        let mut file = fs::File::open(&source).unwrap();
+        assert!(relocate::copy_for_test(&mut file, &meta, &target, "Film.mkv").is_err());
+        assert_eq!(fs::read(new.join("Film.mkv")).unwrap(), b"film");
+    }
+}

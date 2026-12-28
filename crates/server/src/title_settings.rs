@@ -1,0 +1,488 @@
+//! Library settings of a title or creator: quality profile, library folder
+//! and monitoring. Mounted behind the admin guard.
+//!
+//! File paths are stored relative to the owner's library folder. Changing the
+//! folder therefore needs an explicit choice: move the files along
+//! (`moveFiles: true`) or only point Hamster at the new folder (`false`).
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    routing::get,
+};
+use hamster_naming::relocate::{self, Status};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kind {
+    Movie,
+    Show,
+    Artist,
+    Author,
+}
+impl Kind {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Movie => "movies",
+            Self::Show => "tv_shows",
+            Self::Artist => "artists",
+            Self::Author => "authors",
+        }
+    }
+    fn media(self) -> &'static str {
+        match self {
+            Self::Movie => "movies",
+            Self::Show => "tv",
+            Self::Artist => "music",
+            Self::Author => "books",
+        }
+    }
+    // Every path stored relative to this owner's library folder.
+    fn files(self) -> &'static str {
+        match self {
+            Self::Movie => {
+                "SELECT relative_path,size_bytes FROM movie_files WHERE movie_id=$1
+                 UNION ALL SELECT p,size_bytes FROM media_versions v,
+                    LATERAL (VALUES (v.relative_path),(v.staged_source_path)) x(p)
+                 WHERE v.movie_id=$1 AND p IS NOT NULL"
+            }
+            Self::Show => {
+                "SELECT relative_path,size_bytes FROM episode_files WHERE tv_show_id=$1
+                 UNION ALL SELECT p,size_bytes FROM media_versions v,
+                    LATERAL (VALUES (v.relative_path),(v.staged_source_path)) x(p)
+                 WHERE v.tv_show_id=$1 AND p IS NOT NULL"
+            }
+            Self::Artist => {
+                "SELECT f.relative_path,f.size_bytes FROM track_files f
+                 JOIN albums a ON a.id=f.album_id WHERE a.artist_id=$1"
+            }
+            Self::Author => {
+                "SELECT f.relative_path,f.size_bytes FROM book_files f
+                 JOIN books b ON b.id=f.book_id WHERE b.author_id=$1"
+            }
+        }
+    }
+}
+
+pub fn router() -> Router<PgPool> {
+    let mut routes = Router::new();
+    for (name, kind) in [
+        ("movies", Kind::Movie),
+        ("tvshows", Kind::Show),
+        ("artists", Kind::Artist),
+        ("authors", Kind::Author),
+    ] {
+        routes = routes.route(
+            &format!("/{name}/{{id}}/settings"),
+            get(
+                move |State(pool): State<PgPool>,
+                      Path(id): Path<Uuid>,
+                      Query(query): Query<Preview>| async move {
+                    read(&pool, kind, id, query.root_folder_id, media_root()).await
+                },
+            )
+            .put(
+                move |State(pool): State<PgPool>,
+                      Path(id): Path<Uuid>,
+                      Json(change): Json<Change>| async move {
+                    let media = media_root().filter(|_| writable());
+                    // A disconnected client must not interrupt moves and their cleanup.
+                    tokio::spawn(async move { apply(&pool, kind, id, change, media).await })
+                        .await
+                        .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Update failed."))?
+                },
+            ),
+        );
+    }
+    routes
+}
+
+type Error = (StatusCode, Json<Value>);
+type Reply = Result<Json<Value>, Error>;
+fn fail(code: StatusCode, text: &str) -> Error {
+    (code, Json(json!({"error":text})))
+}
+fn invalid(text: &str) -> Error {
+    fail(StatusCode::UNPROCESSABLE_ENTITY, text)
+}
+fn db(e: sqlx::Error) -> Error {
+    if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("55P03") {
+        return fail(
+            StatusCode::CONFLICT,
+            "Files of this title are being changed. Try again in a moment.",
+        );
+    }
+    tracing::error!(%e, "title settings query failed");
+    fail(StatusCode::INTERNAL_SERVER_ERROR, "Library update failed.")
+}
+fn disk(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::AlreadyExists {
+        return fail(
+            StatusCode::CONFLICT,
+            "A file already exists in the new folder. Nothing was moved.",
+        );
+    }
+    tracing::warn!(%e, "moving files failed");
+    fail(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Could not move the files. Nothing was changed. Check that both folders are reachable, writable and contain only regular files without symlinks.",
+    )
+}
+
+fn writable() -> bool {
+    matches!(
+        std::env::var("HAMSTER_WRITABLE").as_deref(),
+        Ok("1" | "true")
+    )
+}
+fn media_root() -> Option<PathBuf> {
+    std::env::var_os("HAMSTER_MEDIA_ROOT")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.parent().is_some())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Preview {
+    root_folder_id: Option<Uuid>,
+}
+
+#[derive(Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Change {
+    quality_profile_id: Option<Uuid>,
+    root_folder_id: Option<Uuid>,
+    monitored: Option<bool>,
+    move_files: Option<bool>,
+}
+
+struct Current {
+    profile: Option<Uuid>,
+    root: Option<Uuid>,
+    path: Option<String>,
+    monitored: bool,
+}
+
+async fn current(
+    conn: &mut PgConnection,
+    kind: Kind,
+    id: Uuid,
+    lock: bool,
+) -> Result<Current, Error> {
+    let sql = format!(
+        "SELECT t.quality_profile_id,t.root_folder_id,r.path,t.monitored FROM {} t
+         LEFT JOIN root_folders r ON r.id=t.root_folder_id WHERE t.id=$1 {}",
+        kind.table(),
+        if lock { "FOR UPDATE OF t" } else { "" }
+    );
+    let (profile, root, path, monitored) =
+        sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>, Option<String>, bool)>(&sql)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?
+            .ok_or_else(|| fail(StatusCode::NOT_FOUND, "Not found."))?;
+    Ok(Current {
+        profile,
+        root,
+        path,
+        monitored,
+    })
+}
+
+async fn files(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<Vec<(String, i64)>, Error> {
+    sqlx::query_as::<_, (String, Option<i64>)>(kind.files())
+        .bind(id)
+        .fetch_all(conn)
+        .await
+        .map(|rows| rows.into_iter().map(|(p, b)| (p, b.unwrap_or(0))).collect())
+        .map_err(db)
+}
+
+/// A compatible library folder's path, or a 422.
+async fn folder(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<String, Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT path FROM root_folders WHERE id=$1 AND (media_type IS NULL OR media_type=$2)",
+    )
+    .bind(id)
+    .bind(kind.media())
+    .fetch_optional(conn)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| invalid("Choose a library folder for this media type."))
+}
+
+/// Paths that another title also uses under either folder. Moving them
+/// would break that title, so they count as conflicts.
+async fn shared(
+    conn: &mut PgConnection,
+    id: Uuid,
+    roots: [&str; 2],
+    paths: &[String],
+) -> Result<Vec<String>, Error> {
+    sqlx::query_scalar::<_, String>(
+        "WITH links(root_id,owner,path) AS (
+            SELECT m.root_folder_id,m.id,f.relative_path FROM movie_files f JOIN movies m ON m.id=f.movie_id
+            UNION ALL SELECT t.root_folder_id,t.id,f.relative_path FROM episode_files f JOIN tv_shows t ON t.id=f.tv_show_id
+            UNION ALL SELECT a.root_folder_id,a.id,f.relative_path FROM book_files f JOIN books b ON b.id=f.book_id JOIN authors a ON a.id=b.author_id
+            UNION ALL SELECT a.root_folder_id,a.id,f.relative_path FROM track_files f JOIN albums b ON b.id=f.album_id JOIN artists a ON a.id=b.artist_id
+            UNION ALL SELECT coalesce(m.root_folder_id,t.root_folder_id),coalesce(m.id,t.id),p.path FROM media_versions v
+                LEFT JOIN movies m ON m.id=v.movie_id LEFT JOIN tv_shows t ON t.id=v.tv_show_id
+                CROSS JOIN LATERAL (VALUES (v.relative_path),(v.staged_source_path)) p(path)
+        )
+        SELECT DISTINCT l.path FROM links l JOIN root_folders r ON r.id=l.root_id
+        WHERE l.owner<>$1 AND l.path=ANY($2) AND r.path=ANY($3) ORDER BY 1",
+    )
+    .bind(id)
+    .bind(paths)
+    .bind(roots.map(str::to_owned).to_vec())
+    .fetch_all(conn)
+    .await
+    .map_err(db)
+}
+
+fn summary(plan: &relocate::Plan, shared: &[String]) -> Value {
+    let mut conflicts = plan.conflicts();
+    conflicts.extend(shared.iter().cloned());
+    conflicts.sort();
+    conflicts.dedup();
+    json!({
+        "files": plan.count(Status::Move),
+        "bytes": plan.bytes(),
+        "present": plan.count(Status::Present),
+        "missing": plan.count(Status::Missing),
+        "conflicts": conflicts,
+    })
+}
+
+pub(crate) async fn read(
+    pool: &PgPool,
+    kind: Kind,
+    id: Uuid,
+    target: Option<Uuid>,
+    media: Option<PathBuf>,
+) -> Reply {
+    let mut conn = pool.acquire().await.map_err(db)?;
+    let now = current(&mut conn, kind, id, false).await?;
+    let list = files(&mut conn, kind, id).await?;
+    let mut body = json!({
+        "qualityProfileId": now.profile,
+        "rootFolderId": now.root,
+        "rootFolderPath": now.path,
+        "monitored": now.monitored,
+        "mediaType": kind.media(),
+        "files": list.len(),
+        "bytes": list.iter().map(|(_, b)| b).sum::<i64>(),
+    });
+    let Some(target) = target.filter(|t| Some(*t) != now.root) else {
+        return Ok(Json(body));
+    };
+    let to = folder(&mut conn, kind, target).await?;
+    let paths: Vec<String> = list.into_iter().map(|(p, _)| p).collect();
+    let mut preview = json!({"rootFolderId": target, "to": to, "from": now.path});
+    let unavailable = if now.path.is_none() {
+        Some("This title has no library folder yet, so there is nothing to move.")
+    } else if media.is_none() {
+        Some("Moving files needs HAMSTER_MEDIA_ROOT and write mode.")
+    } else {
+        None
+    };
+    if let Some(reason) = unavailable {
+        preview["unavailable"] = json!(reason);
+    } else if let (Some(media), Some(from)) = (media, now.path.clone()) {
+        let shared = shared(&mut conn, id, [&from, &to], &paths).await?;
+        let (f, t) = (PathBuf::from(&from), PathBuf::from(&to));
+        let plan = tokio::task::spawn_blocking(move || relocate::plan(&media, &f, &t, &paths))
+            .await
+            .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Preview failed."))?;
+        match plan {
+            Ok(plan) => {
+                let s = summary(&plan, &shared);
+                for key in ["files", "bytes", "present", "missing", "conflicts"] {
+                    preview[key] = s[key].clone();
+                }
+            }
+            Err(e) => {
+                tracing::warn!(%e, "move preview failed");
+                preview["unavailable"] = json!(
+                    "Cannot inspect the files. Check that both folders are reachable and below the media root."
+                );
+            }
+        }
+    }
+    body["move"] = preview;
+    Ok(Json(body))
+}
+
+/// `media` is the media root when file moves are allowed (write mode).
+pub(crate) async fn apply(
+    pool: &PgPool,
+    kind: Kind,
+    id: Uuid,
+    change: Change,
+    media: Option<PathBuf>,
+) -> Reply {
+    if change.quality_profile_id.is_none()
+        && change.root_folder_id.is_none()
+        && change.monitored.is_none()
+    {
+        return Err(invalid("Nothing to change."));
+    }
+    let mut tx = pool.begin().await.map_err(db)?;
+    let now = current(&mut tx, kind, id, true).await?;
+    if let Some(profile) = change.quality_profile_id {
+        let ok = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM quality_profiles WHERE id=$1 AND (media_type IS NULL OR media_type=$2))",
+        )
+        .bind(profile)
+        .bind(kind.media())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if !ok {
+            return Err(invalid("Choose a quality profile for this media type."));
+        }
+    }
+    let target = change.root_folder_id.filter(|r| Some(*r) != now.root);
+    let mut placement = None;
+    if let Some(target) = target {
+        let to = folder(&mut tx, kind, target).await?;
+        let Some(move_files) = change.move_files else {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "error": "Choose whether to move the files to the new folder.",
+                    "needsMoveChoice": true,
+                })),
+            ));
+        };
+        if move_files {
+            let Some(media) = media else {
+                return Err(fail(
+                    StatusCode::FORBIDDEN,
+                    "Moving files needs HAMSTER_MEDIA_ROOT and write mode.",
+                ));
+            };
+            let from = now.path.clone().ok_or_else(|| {
+                invalid("This title has no library folder yet. Keep the files where they are.")
+            })?;
+            // Keep imports, removals and renames out until the move commits.
+            sqlx::query(
+                "LOCK TABLE movie_files, episode_files, media_versions, book_files, track_files
+                 IN SHARE ROW EXCLUSIVE MODE NOWAIT",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+            if matches!(kind, Kind::Movie | Kind::Show) {
+                let column = if kind == Kind::Movie {
+                    "movie_id"
+                } else {
+                    "tv_show_id"
+                };
+                let busy = sqlx::query_scalar::<_, bool>(&format!(
+                    "SELECT EXISTS(SELECT FROM media_versions WHERE {column}=$1 AND status IN ('queued','encoding'))"
+                ))
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+                if busy {
+                    return Err(fail(
+                        StatusCode::CONFLICT,
+                        "Wait until encoding finishes before moving the files.",
+                    ));
+                }
+            }
+            let paths: Vec<String> = files(&mut tx, kind, id)
+                .await?
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            let shared = shared(&mut tx, id, [&from, &to], &paths).await?;
+            let (f, t) = (PathBuf::from(&from), PathBuf::from(&to));
+            let result = tokio::task::spawn_blocking(move || {
+                let plan = relocate::plan(&media, &f, &t, &paths)?;
+                if !shared.is_empty() || !plan.conflicts().is_empty() {
+                    return Ok(Err(summary(&plan, &shared)));
+                }
+                relocate::place(&plan).map(Ok)
+            })
+            .await
+            .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Moving files failed."))?
+            .map_err(disk)?;
+            match result {
+                Ok(placed) => placement = Some(placed),
+                Err(summary) => {
+                    return Err((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "error": "Some files already exist in the new folder or belong to another title. Nothing was moved.",
+                            "conflicts": summary["conflicts"],
+                        })),
+                    ));
+                }
+            }
+        }
+    }
+    // From here on, undo placed files if the database update fails.
+    let update = async {
+        let mut sets = vec![];
+        if change.quality_profile_id.is_some() {
+            sets.push("quality_profile_id=$2");
+        }
+        if target.is_some() {
+            sets.push("root_folder_id=$3");
+        }
+        if change.monitored.is_some() {
+            sets.push("monitored=$4");
+            if matches!(kind, Kind::Artist | Kind::Author) {
+                sets.push(
+                    "monitored_at=CASE WHEN $4 THEN COALESCE(monitored_at,now()) ELSE NULL END",
+                );
+            }
+        }
+        sets.push("updated_at=now()");
+        // Identifiers are constants. Never interpolate supplied values.
+        sqlx::query(&format!(
+            "UPDATE {} SET {} WHERE id=$1",
+            kind.table(),
+            sets.join(",")
+        ))
+        .bind(id)
+        .bind(change.quality_profile_id)
+        .bind(target)
+        .bind(change.monitored.unwrap_or(false))
+        .execute(&mut *tx)
+        .await
+    };
+    if let Err(e) = update.await {
+        if let Some(placed) = placement {
+            let _ = tokio::task::spawn_blocking(move || relocate::rollback(placed)).await;
+        }
+        return Err(db(e));
+    }
+    let moved = placement.as_ref().map_or(0, |p| p.len());
+    if let Err(e) = tx.commit().await {
+        // The outcome is unknown. Both copies stay, so either state still finds the files.
+        return Err(db(e));
+    }
+    let kept = match placement {
+        Some(placed) => tokio::task::spawn_blocking(move || relocate::cleanup(placed))
+            .await
+            .unwrap_or_default(),
+        None => vec![],
+    };
+    let mut body = read(pool, kind, id, None, None).await?.0;
+    body["moved"] = json!(moved);
+    body["kept"] = json!(kept);
+    Ok(Json(body))
+}
+
+#[cfg(test)]
+#[path = "title_settings_tests.rs"]
+mod tests;

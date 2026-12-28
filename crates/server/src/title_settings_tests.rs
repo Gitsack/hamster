@@ -1,0 +1,397 @@
+use super::*;
+use std::fs;
+
+// Moves lock the file tables with NOWAIT. Run these tests one at a time.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct Fixture {
+    _serial: tokio::sync::MutexGuard<'static, ()>,
+    pool: PgPool,
+    media: PathBuf,
+    old: Uuid,
+    new: Uuid,
+    tv: Uuid,
+    movie_profile: Uuid,
+    tv_profile: Uuid,
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.media);
+    }
+}
+
+async fn fixture() -> Fixture {
+    let serial = SERIAL.lock().await;
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(database, "hamster_smoke");
+    let media = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("hamster-settings-{}", Uuid::new_v4()));
+    fs::create_dir_all(media.join("movies")).unwrap();
+    fs::create_dir_all(media.join("archive")).unwrap();
+    fs::create_dir_all(media.join("tv")).unwrap();
+    let [old, new, tv, movie_profile, tv_profile] = [(); 5].map(|_| Uuid::new_v4());
+    for (id, path, kind) in [
+        (old, "movies", "movies"),
+        (new, "archive", "movies"),
+        (tv, "tv", "tv"),
+    ] {
+        sqlx::query("INSERT INTO root_folders(id,name,path,media_type,created_at) VALUES($1,$2,$3,$4,now())")
+            .bind(id)
+            .bind(path)
+            .bind(media.join(path).to_str())
+            .bind(kind)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (id, kind) in [(movie_profile, "movies"), (tv_profile, "tv")] {
+        sqlx::query("INSERT INTO quality_profiles(id,name,cutoff,media_type,created_at) VALUES($1,'Test',0,$2,now())")
+            .bind(id)
+            .bind(kind)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    Fixture {
+        _serial: serial,
+        pool,
+        media,
+        old,
+        new,
+        tv,
+        movie_profile,
+        tv_profile,
+    }
+}
+
+/// A movie in the old folder with a file and a ready version on disk.
+async fn movie(f: &Fixture, name: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO movies(id,title,root_folder_id,has_file,created_at) VALUES($1,$2,$3,true,now())")
+        .bind(id)
+        .bind(name)
+        .bind(f.old)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let dir = f.media.join("movies").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Film.mkv"), b"film").unwrap();
+    fs::write(dir.join("Film - 720p.mp4"), b"copy").unwrap();
+    sqlx::query("INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) VALUES($1,$2,4,now())")
+        .bind(id)
+        .bind(format!("{name}/Film.mkv"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO media_versions(movie_id,label,status,relative_path,size_bytes,created_at) VALUES($1,'720p','ready',$2,4,now())")
+        .bind(id)
+        .bind(format!("{name}/Film - 720p.mp4"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    id
+}
+
+async fn root_of(f: &Fixture, id: Uuid) -> Option<Uuid> {
+    sqlx::query_scalar("SELECT root_folder_id FROM movies WHERE id=$1")
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+}
+
+fn change(value: Value) -> Change {
+    serde_json::from_value(value).unwrap()
+}
+
+fn status(reply: Reply) -> (StatusCode, Value) {
+    match reply {
+        Ok(Json(body)) => (StatusCode::OK, body),
+        Err((code, Json(body))) => (code, body),
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn validates_media_type_and_move_choice() {
+    let f = fixture().await;
+    let id = movie(&f, "Validation").await;
+    let media = Some(f.media.clone());
+    for body in [
+        json!({"qualityProfileId": f.tv_profile}),
+        json!({"rootFolderId": f.tv, "moveFiles": false}),
+        json!({"qualityProfileId": Uuid::new_v4()}),
+        json!({}),
+    ] {
+        let (code, _) = status(apply(&f.pool, Kind::Movie, id, change(body), media.clone()).await);
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    // A folder change without an explicit choice must ask first.
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"rootFolderId": f.new})),
+            media.clone(),
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["needsMoveChoice"], true);
+    // Unknown fields are refused rather than ignored.
+    assert!(serde_json::from_value::<Change>(json!({"path": "/etc"})).is_err());
+    // Moving needs write mode and a media root.
+    let (code, _) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"rootFolderId": f.new, "moveFiles": true})),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    let (code, _) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            Uuid::new_v4(),
+            change(json!({"monitored": true})),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+
+    // Profile and monitoring alone change only those columns.
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"qualityProfileId": f.movie_profile, "monitored": true})),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["qualityProfileId"], json!(f.movie_profile));
+    assert_eq!(body["monitored"], true);
+    assert_eq!(body["rootFolderId"], json!(f.old));
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn keep_files_only_updates_the_folder() {
+    let f = fixture().await;
+    let id = movie(&f, "Keep").await;
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"rootFolderId": f.new, "moveFiles": false})),
+            Some(f.media.clone()),
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["moved"], 0);
+    assert_eq!(root_of(&f, id).await, Some(f.new));
+    assert!(f.media.join("movies/Keep/Film.mkv").exists());
+    assert!(!f.media.join("archive/Keep").exists());
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn move_files_previews_then_moves_everything() {
+    let f = fixture().await;
+    let id = movie(&f, "Move").await;
+    let (_, preview) =
+        status(read(&f.pool, Kind::Movie, id, Some(f.new), Some(f.media.clone())).await);
+    assert_eq!(preview["files"], 2);
+    assert_eq!(preview["move"]["files"], 2, "{preview}");
+    assert_eq!(preview["move"]["bytes"], 8);
+    assert_eq!(preview["move"]["conflicts"], json!([]));
+
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"rootFolderId": f.new, "moveFiles": true})),
+            Some(f.media.clone()),
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["moved"], 2);
+    assert_eq!(body["kept"], json!([]));
+    assert_eq!(root_of(&f, id).await, Some(f.new));
+    // Relative paths now resolve under the new folder.
+    let paths: Vec<(String, String)> = sqlx::query_as(
+        "SELECT r.path,f.relative_path FROM movie_files f JOIN movies m ON m.id=f.movie_id
+         JOIN root_folders r ON r.id=m.root_folder_id WHERE m.id=$1",
+    )
+    .bind(id)
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    let (root, rel) = &paths[0];
+    assert_eq!(
+        fs::read(std::path::Path::new(root).join(rel)).unwrap(),
+        b"film"
+    );
+    assert_eq!(
+        fs::read(f.media.join("archive/Move/Film - 720p.mp4")).unwrap(),
+        b"copy"
+    );
+    assert!(!f.media.join("movies/Move").exists());
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn conflicts_move_nothing() {
+    let f = fixture().await;
+    let id = movie(&f, "Clash").await;
+    fs::create_dir_all(f.media.join("archive/Clash")).unwrap();
+    fs::write(f.media.join("archive/Clash/Film - 720p.mp4"), b"other").unwrap();
+    let (_, preview) =
+        status(read(&f.pool, Kind::Movie, id, Some(f.new), Some(f.media.clone())).await);
+    assert_eq!(
+        preview["move"]["conflicts"],
+        json!(["Clash/Film - 720p.mp4"]),
+        "{preview}"
+    );
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"rootFolderId": f.new, "moveFiles": true, "monitored": true})),
+            Some(f.media.clone()),
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(
+        body["conflicts"],
+        json!(["Clash/Film - 720p.mp4"]),
+        "{body}"
+    );
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+    let monitored: bool = sqlx::query_scalar("SELECT monitored FROM movies WHERE id=$1")
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert!(!monitored, "nothing else changes either");
+    assert!(f.media.join("movies/Clash/Film.mkv").exists());
+    assert!(!f.media.join("archive/Clash/Film.mkv").exists());
+    assert_eq!(
+        fs::read(f.media.join("archive/Clash/Film - 720p.mp4")).unwrap(),
+        b"other"
+    );
+
+    // A file another title also uses is never moved away from it.
+    let other = movie(&f, "Shared").await;
+    sqlx::query("INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) VALUES($1,'Shared/Film.mkv',4,now())")
+        .bind(id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    fs::remove_file(f.media.join("archive/Clash/Film - 720p.mp4")).unwrap();
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"rootFolderId": f.new, "moveFiles": true})),
+            Some(f.media.clone()),
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["conflicts"], json!(["Shared/Film.mkv"]));
+    assert!(f.media.join("movies/Shared/Film.mkv").exists());
+    assert_eq!(root_of(&f, other).await, Some(f.old));
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn creators_and_shows_list_their_files() {
+    let f = fixture().await;
+    let [show, season, episode, artist, album, author, book] = [(); 7].map(|_| Uuid::new_v4());
+    sqlx::raw_sql(&format!(
+        "INSERT INTO tv_shows(id,title,root_folder_id,created_at) VALUES('{show}','Show','{tv}',now());
+         INSERT INTO seasons(id,tv_show_id,season_number,created_at) VALUES('{season}','{show}',1,now());
+         INSERT INTO episodes(id,tv_show_id,season_id,season_number,episode_number,title,created_at) VALUES('{episode}','{show}','{season}',1,1,'Pilot',now());
+         INSERT INTO episode_files(episode_id,tv_show_id,relative_path,size_bytes,created_at) VALUES('{episode}','{show}','Show/S01E01.mkv',5,now());
+         INSERT INTO artists(id,name,created_at) VALUES('{artist}','Band',now());
+         INSERT INTO albums(id,artist_id,title,created_at) VALUES('{album}','{artist}','Record',now());
+         INSERT INTO track_files(album_id,relative_path,size_bytes,created_at) VALUES('{album}','Band/Record/01.flac',6,now());
+         INSERT INTO authors(id,name,created_at) VALUES('{author}','Writer',now());
+         INSERT INTO books(id,author_id,title,created_at) VALUES('{book}','{author}','Novel',now());
+         INSERT INTO book_files(book_id,relative_path,size_bytes,created_at) VALUES('{book}','Writer/Novel.epub',7,now());",
+        tv = f.tv
+    ))
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    for (kind, id, bytes, media) in [
+        (Kind::Show, show, 5, "tv"),
+        (Kind::Artist, artist, 6, "music"),
+        (Kind::Author, author, 7, "books"),
+    ] {
+        let (code, body) = status(read(&f.pool, kind, id, None, None).await);
+        assert_eq!(code, StatusCode::OK, "{body}");
+        assert_eq!(
+            (body["files"].clone(), body["bytes"].clone()),
+            (json!(1), json!(bytes))
+        );
+        assert_eq!(body["mediaType"], media);
+    }
+    // A movie folder is not a TV folder.
+    let (code, _) = status(
+        apply(
+            &f.pool,
+            Kind::Show,
+            show,
+            change(json!({"rootFolderId": f.old, "moveFiles": false})),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    // Creators keep monitored_at in step with monitoring.
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Author,
+            author,
+            change(json!({"monitored": true})),
+            None,
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let since: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT monitored_at FROM authors WHERE id=$1")
+            .bind(author)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert!(since.is_some());
+}

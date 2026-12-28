@@ -1,6 +1,7 @@
 //! Administrator-reviewed, same-directory file naming. Mount behind the admin guard.
 mod files;
 mod pattern;
+pub mod relocate;
 #[cfg(test)]
 mod tests;
 use axum::{
