@@ -241,7 +241,9 @@ function EntryRow({
   const pct = Math.min(100, Math.max(0, Number(row.progress) || 0))
   const left = !paused && eta(row.eta)
   const detail = historyDetail(row)
-  const inspect = source && source !== title
+  const release = source && source !== title ? source : undefined
+  // History repeats a title for every grab, so its release name is always visible.
+  const inspect = release && !row.eventType
   const related = !scoped && historyFilter(row)
   const importIssue = row.stuck || status === 'import_failed'
   const output = admin && (failed || status === 'importing') && row.outputPath
@@ -265,6 +267,7 @@ function EntryRow({
       )}
       <div className="activity-main">
         <strong>{media ? <a href={media.href}>{title}</a> : title}</strong>
+        {release && row.eventType && <p className="activity-release">{release}</p>}
         <div className="activity-meta">
           {stamp}
           {row.downloadClient && (

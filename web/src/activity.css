@@ -210,6 +210,10 @@ a.activity-note:hover {
   color: var(--accent);
   text-decoration: underline;
 }
+.activity-release {
+  color: var(--dim);
+  font: 12px/1.5 var(--mono);
+}
 .activity-meta,
 .activity-meter {
   color: var(--dim);
