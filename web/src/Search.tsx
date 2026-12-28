@@ -21,6 +21,7 @@ type Props = {
   initialEpisode?: { id: string; code: string }
   target?: Target
   hasFile?: boolean
+  autoSearch?: boolean
 }
 type Release = {
   title: string
@@ -83,6 +84,7 @@ export default function Search({
   hasFile,
   initialEpisode,
   initialQuery = '',
+  autoSearch = false,
 }: Props) {
   const cache = useQueryClient()
   const linked = target && !['artists', 'authors'].includes(target.section)
@@ -117,7 +119,7 @@ export default function Search({
     : ''
   // The target comes from the library, never from the editable search string.
   const [submitted, submit] = useState<{ query: string; refresh?: boolean } | null>(
-    linked && query.trim() ? { query } : null
+    (linked || autoSearch) && query.trim() ? { query } : null
   )
   function reset() {
     submit(null)
