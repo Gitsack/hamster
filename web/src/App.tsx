@@ -65,6 +65,8 @@ import {
 import Tracks from './Tracks'
 import { activeKind, detailTitle, isSeries, kindChoices, kindLabels } from './kinds'
 import { artworkBox, artworkUrl } from './artwork'
+import { useWatchStates, WatchedMark, WatchedToggle } from './WatchedControls'
+import { unwatched, type WatchState } from './watched'
 
 type Navigation = Pick<Props, 'section' | 'navigate'>
 
@@ -536,6 +538,7 @@ function Details({
   const [item, setItem] = useState<ItemDetail>()
   const [error, setError] = useState('')
   const [attempt, retry] = useState(0)
+  const watch = useWatchStates(section, context)
   useEffect(() => {
     let active = true
     setError('')
@@ -618,6 +621,7 @@ function Details({
             item &&
             (section === 'tvshows' ? (
               <Episodes
+                context={context}
                 jobs={context?.jobs}
                 matching={
                   context?.writable &&
@@ -658,6 +662,16 @@ function Details({
                       )
                     )
                   }
+                />
+              )}
+              {section === 'movies' && context?.writable && item && watch && (
+                <WatchedToggle
+                  context={context}
+                  kind="movie"
+                  ids={[item.id]}
+                  sources={[item.media?.src]}
+                  watched={!!watch.get(item.id)?.watched}
+                  name={item.title}
                 />
               )}
               {trailer}
@@ -874,9 +888,11 @@ function LibraryCard({
   files,
   navigate,
   transfer,
+  watch,
   context,
 }: Navigation & {
   movie: LibraryItem
+  watch?: WatchState
   sort: string
   files: boolean
   transfer?: Transfer
@@ -904,6 +920,7 @@ function LibraryCard({
         <span className="library-caption">
           <strong title={movie.title}>{movie.title}</strong>
           <span className="library-subtitle">{subtitle || '—'}</span>
+          <WatchedMark state={watch} />
           {extra && (
             <span className="library-sort-value" title={files ? movie.file?.path : extra}>
               {extra}
@@ -962,15 +979,29 @@ function LibraryCard({
   )
 }
 
-const groups = {
+type Group =
+  | 'All'
+  | 'Unwatched'
+  | 'Downloading'
+  | 'Available'
+  | 'Partial'
+  | 'Missing'
+  | 'Monitored'
+  | 'Unmonitored'
+  | 'Requested'
+const groups: Record<
+  Group,
+  (movie: LibraryItem, transfers: Map<string, Transfer>, watch?: Map<string, WatchState>) => boolean
+> = {
   All: () => true,
-  Downloading: (movie: LibraryItem, transfers: Map<string, Transfer>) => transfers.has(movie.id),
-  Available: (movie: LibraryItem) => movie.hasFile && !movie.partial,
-  Partial: (movie: LibraryItem) => !!movie.partial,
-  Missing: (movie: LibraryItem) => !movie.hasFile && !movie.partial,
-  Monitored: (movie: LibraryItem) => movie.monitored,
-  Unmonitored: (movie: LibraryItem) => !movie.monitored,
-  Requested: (movie: LibraryItem) => movie.requested,
+  Unwatched: (movie, _, watch) => unwatched(movie, watch?.get(movie.id)),
+  Downloading: (movie, transfers) => transfers.has(movie.id),
+  Available: (movie) => movie.hasFile && !movie.partial,
+  Partial: (movie) => !!movie.partial,
+  Missing: (movie) => !movie.hasFile && !movie.partial,
+  Monitored: (movie) => movie.monitored,
+  Unmonitored: (movie) => !movie.monitored,
+  Requested: (movie) => movie.requested,
 }
 
 type View = {
@@ -978,7 +1009,7 @@ type View = {
   genre: string
   kind?: string
   filters: Filters
-  group: keyof typeof groups
+  group: Group
   limit: number
   scroll: number
 }
@@ -1029,6 +1060,7 @@ function Collection({
   onItems: (items: LibraryItem[]) => void
 }) {
   const transfers = useTransfers(section, context)
+  const watch = useWatchStates(section, context)
   const saved = views[section]
   const storageKey = 'library.view.' + section
   const [stored] = useState(() => savedView(preference(storageKey), Object.keys(groups)))
@@ -1046,7 +1078,7 @@ function Collection({
   const fields = useMemo(() => filterFields(section, movies, filters), [section, movies, filters])
   const active = Object.values(filters).filter(Boolean).length
   const [group, setGroup] = useState(
-    () => (saved?.group ?? stored.group ?? defaultGroup(section, all)) as keyof typeof groups
+    () => (saved?.group ?? stored.group ?? defaultGroup(section, all)) as Group
   )
   useEffect(() => {
     preference(storageKey, JSON.stringify({ group, filters }))
@@ -1103,24 +1135,25 @@ function Collection({
   const visible = useMemo(
     () =>
       sorted(
-        matches.filter((movie) => groups[group](movie, transfers)),
+        matches.filter((movie) => groups[group](movie, transfers, watch)),
         sort,
         files
       ),
-    [matches, group, sort, files, transfers]
+    [matches, group, sort, files, transfers, watch]
   )
   useLayoutEffect(() => onItems(visible), [visible, onItems])
   const tabs = useMemo(() => {
-    const keys: Array<keyof typeof groups> = creator
+    const keys: Group[] = creator
       ? ['All', 'Monitored', 'Unmonitored']
       : ['All', 'Available', 'Missing', 'Requested']
     if (section === 'tvshows' || section === 'albums') keys.splice(2, 0, 'Partial')
+    if (watch || group === 'Unwatched') keys.splice(keys.indexOf('Missing'), 0, 'Unwatched')
     if (transfers.size || group === 'Downloading') keys.push('Downloading')
     return keys.map((name) => ({
       name,
-      count: matches.filter((movie) => groups[name](movie, transfers)).length,
+      count: matches.filter((movie) => groups[name](movie, transfers, watch)).length,
     }))
-  }, [matches, section, creator, transfers, group])
+  }, [matches, section, creator, transfers, group, watch])
   function clearFilters() {
     setFilters({})
     setGroup('All')
@@ -1277,6 +1310,7 @@ function Collection({
                 files={files}
                 navigate={navigate}
                 transfer={transfers.get(movie.id)}
+                watch={watch?.get(movie.id)}
                 context={context}
               />
             ))}

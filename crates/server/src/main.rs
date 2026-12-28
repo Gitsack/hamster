@@ -5,6 +5,7 @@ mod personal;
 mod review;
 mod storage;
 mod upgrade;
+mod watched;
 use axum::{
     Extension, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -77,6 +78,7 @@ fn app(
         .merge(hamster_watchlist::router())
         .merge(calendar::router())
         .merge(personal::router())
+        .merge(watched::router())
         .route(
             "/dashboard",
             get(|State(pool): State<PgPool>| async move {
@@ -281,6 +283,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         if !upgrade::has_sessions(&mut conn).await? {
             return Err(
                 "Missing session table. Back up and run --migrate with HAMSTER_WRITABLE=true."
+                    .into(),
+            );
+        }
+        if !watched::has_table(&mut conn).await? {
+            return Err(
+                "Missing watched table. Back up and run --migrate with HAMSTER_WRITABLE=true."
                     .into(),
             );
         }

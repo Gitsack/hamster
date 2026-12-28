@@ -1,3 +1,4 @@
+use crate::watched;
 use axum::{
     Extension, Json, Router,
     extract::{Query, State},
@@ -17,8 +18,8 @@ pub fn router() -> Router<PgPool> {
         .route("/user/resume", get(resume).put(bookmark))
 }
 
-type Reply = Result<Json<Vec<Value>>, StatusCode>;
-fn problem(error: sqlx::Error) -> StatusCode {
+pub(crate) type Reply = Result<Json<Vec<Value>>, StatusCode>;
+pub(crate) fn problem(error: sqlx::Error) -> StatusCode {
     tracing::error!(code=?error.as_database_error().and_then(|e|e.code()),"library view unavailable");
     StatusCode::INTERNAL_SERVER_ERROR
 }
@@ -67,18 +68,20 @@ async fn tonight(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Mark {
+pub(crate) struct Mark {
     #[serde(rename = "userId")]
     user_id: Uuid,
     kind: String,
     id: Uuid,
     start: f64,
+    duration: Option<f64>,
     transcode: bool,
 }
 
 // Serialize a user's changes in one UPDATE, retaining at most 50 recent
-// positions. A zero position removes the entry. Never accept a URL or title.
-async fn bookmark(
+// positions. A zero position removes the entry, and so does finishing a movie or
+// episode, which marks it as watched. Never accept a URL or title.
+pub(crate) async fn bookmark(
     State(pool): State<PgPool>,
     Extension(user): Extension<User>,
     Json(mark): Json<Mark>,
@@ -90,6 +93,7 @@ async fn bookmark(
         mark.kind.as_str(),
         "movie" | "episode" | "stream" | "audiobook"
     ) || !(0.0..=604800.).contains(&mark.start)
+        || mark.duration.is_some_and(|d| !(0.0..=604800.).contains(&d))
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -109,28 +113,49 @@ async fn bookmark(
             return Err(StatusCode::NOT_FOUND);
         }
     }
+    let finished = watched::finished(&mark.kind, mark.start, mark.duration);
+    let mut tx = pool.begin().await.map_err(problem)?;
+    if finished {
+        watched::record(&mut tx, user.id, &mark.kind, mark.id)
+            .await
+            .map_err(problem)?;
+    }
     sqlx::query("UPDATE users u SET preferences=jsonb_set(coalesce(preferences,'{}'),'{resume}',coalesce((
         SELECT jsonb_agg(entry ORDER BY stamp DESC) FROM (
             SELECT x AS entry,(x->>'at')::timestamptz AS stamp FROM jsonb_array_elements(coalesce(u.preferences->'resume','[]')) x
               WHERE x->>'id'<>$2::uuid::text AND (x->>'at')::timestamptz>now()-interval '30 days'
             UNION ALL
-            SELECT jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'at',now()),now()
+            SELECT jsonb_strip_nulls(jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'duration',$6::float8,'at',now())),now()
               WHERE $4>0
             ORDER BY stamp DESC LIMIT 50
         ) r
     ),'[]')) WHERE u.id=$1")
-    .bind(user.id).bind(mark.id).bind(mark.kind).bind(mark.start).bind(mark.transcode)
-    .execute(&pool).await.map_err(problem)?;
+    .bind(user.id).bind(mark.id).bind(mark.kind).bind(if finished { 0. } else { mark.start }).bind(mark.transcode)
+    .bind(mark.duration.filter(|d| *d > 0.))
+    .execute(&mut *tx).await.map_err(problem)?;
+    tx.commit().await.map_err(problem)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn resume(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
+pub(crate) async fn resume(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
     sqlx::query_scalar(include_str!("resume.sql"))
         .bind(user.id)
         .fetch_all(&pool)
         .await
         .map(Json)
         .map_err(problem)
+}
+
+#[cfg(test)]
+pub(crate) fn mark(user_id: Uuid, kind: &str, id: Uuid, start: f64, duration: Option<f64>) -> Mark {
+    Mark {
+        user_id,
+        kind: kind.to_owned(),
+        id,
+        start,
+        duration,
+        transcode: false,
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +195,7 @@ mod tests {
                 id: file,
                 kind: "movie".to_owned(),
                 start,
+                duration: None,
                 transcode: false,
             })
         };

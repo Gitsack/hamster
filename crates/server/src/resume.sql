@@ -4,12 +4,13 @@ WITH marks AS (
  WHERE u.id=$1 AND (m->>'at')::timestamptz>now()-interval '30 days'
 )
 SELECT b.m || jsonb_build_object(
+ 'itemId',coalesce(v.id,s.id),
  'title',coalesce(v.title,t.title,e.title,k.title||coalesce(' · Part '||kf.part_number,'')),
  'subtitle',CASE WHEN e.id IS NOT NULL THEN concat(s.title,' · S',e.season_number,' E',e.episode_number)
                  ELSE coalesce(a.title,v.year::text,w.name) END,
  'art',coalesce(v.poster_url,s.poster_url,a.image_url,k.cover_url,'/api/v1/playback/artwork/books/'||k.id),
  'section',CASE b.kind WHEN 'movie' THEN 'movies' WHEN 'episode' THEN 'tvshows' WHEN 'audiobook' THEN 'books' ELSE 'albums' END,
- 'duration',coalesce(v.runtime*60,e.runtime*60,t.duration_ms/1000,CASE WHEN kf.part_number IS NULL THEN k.duration_minutes*60 END))
+ 'duration',coalesce((b.m->>'duration')::float8,v.runtime*60,e.runtime*60,t.duration_ms/1000,CASE WHEN kf.part_number IS NULL THEN k.duration_minutes*60 END))
 FROM marks b
 LEFT JOIN movie_files mf ON b.kind='movie' AND mf.id=b.id
 LEFT JOIN movies v ON v.id=mf.movie_id

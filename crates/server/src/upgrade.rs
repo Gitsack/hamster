@@ -69,6 +69,11 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
             .execute(&mut *tx)
             .await?;
     }
+    if migrate && !crate::watched::has_table(&mut tx).await? {
+        sqlx::raw_sql(include_str!("watched.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     // Additive lookup indexes. Only take the table locks when one is missing.
     if migrate
         && sqlx::query_scalar::<_, bool>(

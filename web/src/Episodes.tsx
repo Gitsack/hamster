@@ -14,6 +14,9 @@ import {
 } from 'lucide-react'
 import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
+import type { Context } from './Tools'
+import { useWatchedEpisodes, WatchedToggle } from './WatchedControls'
+import { markable } from './watched'
 import { seasonsOf } from './seasons'
 import { SeasonBrowser } from './SeasonBrowser'
 import { RefreshShow } from './TvRemoval'
@@ -38,10 +41,14 @@ function Episode({
   row,
   guide,
   managing,
+  watched,
+  context,
   find,
 }: {
   item: ItemDetail
   row: DetailRow
+  watched: boolean
+  context?: Context
   guide: Guide
   managing: boolean
   find: (row: DetailRow) => void
@@ -77,7 +84,7 @@ function Episode({
         <strong>{row.title}</strong>
         <small>
           <Icon aria-label={state} data-state={state} />
-          {[code(row), row.meta].filter(Boolean).join(' · ')}
+          {[code(row), row.meta, watched && 'Watched'].filter(Boolean).join(' · ')}
         </small>
       </span>
       {row.overview && <ChevronDown />}
@@ -164,6 +171,16 @@ function Episode({
         ) : (
           <small>{state}</small>
         )}
+        {context?.writable && !managing && row.episodeId && (row.available || watched) && (
+          <WatchedToggle
+            context={context}
+            kind="episode"
+            ids={[row.episodeId]}
+            sources={[row.media?.src]}
+            watched={watched}
+            name={code(row)}
+          />
+        )}
       </div>
       {expanded && <p>{row.overview}</p>}
     </li>
@@ -175,8 +192,10 @@ export default function Episodes({
   request,
   jobs,
   matching,
+  context,
 }: {
   item: ItemDetail
+  context?: Context
   request?: Api
   jobs?: boolean
   matching?: ReactNode
@@ -193,12 +212,16 @@ export default function Episodes({
   const [onDisk, filter] = useState(false)
   const [limit, setLimit] = useState(40)
   const rows = item.rows ?? []
+  const watched = useWatchedEpisodes(item.id, context)
+  const seen = (row: DetailRow) => !!row.episodeId && !!watched?.has(row.episodeId)
   const seasons = seasonsOf(rows)
   if (!seasons.length && !request) return null
   const managing = !!request && (manage || !seasons.length)
   const focus = seasons.find((s) => s.number === selected) ?? seasons[0]
   const current = focus?.number ?? 1
   const season = focus?.episodes ?? []
+  const marks = markable(season)
+  const seasonSeen = marks.length > 0 && marks.every(seen)
   const words = query.toLowerCase().trim().split(/\s+/)
   const searching = !!words[0]
   const matches = (searching ? rows : season).filter((row) => {
@@ -223,7 +246,7 @@ export default function Episodes({
   }
   return (
     <section className="episode-list" aria-label="Episodes">
-      <NextEpisode rows={rows} show={show} />
+      <NextEpisode rows={rows} watched={watched} show={show} />
       <SeasonBrowser
         title={item.title}
         showId={item.id}
@@ -234,6 +257,24 @@ export default function Episodes({
         busy={busy}
         onBusy={setSeasonBusy}
         searching={searching}
+        watched={season.filter(seen).length}
+        mark={
+          context?.writable &&
+          watched &&
+          focus &&
+          marks.length > 0 && (
+            <WatchedToggle
+              key={current}
+              context={context}
+              kind="episode"
+              ids={marks.map((row) => row.episodeId!)}
+              sources={marks.map((row) => row.media?.src)}
+              watched={seasonSeen}
+              name={focus.name}
+              text="season"
+            />
+          )
+        }
         header={
           request &&
           rows.length > 0 && (
@@ -257,8 +298,13 @@ export default function Episodes({
               <button
                 key={code(row)}
                 data-state={episodeState(row)}
-                title={[row.title, episodeState(row), row.meta].filter(Boolean).join(' · ')}
-                aria-label={code(row) + ' · ' + episodeState(row)}
+                data-watched={seen(row) || undefined}
+                title={[row.title, episodeState(row), seen(row) && 'Watched', row.meta]
+                  .filter(Boolean)
+                  .join(' · ')}
+                aria-label={
+                  code(row) + ' · ' + episodeState(row) + (seen(row) ? ' · Watched' : '')
+                }
                 onClick={() => show(row)}
               >
                 {row.episodeNumber}
@@ -318,6 +364,8 @@ export default function Episodes({
               find={setRelease}
               guide={guide}
               managing={managing}
+              watched={seen(row)}
+              context={context}
               item={item}
               row={row}
               key={row.episodeId ?? code(row)}

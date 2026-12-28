@@ -252,7 +252,7 @@ dialog:has(> .sheet-body > .show-intro) {
 .unrequest-season:hover {
   color: var(--red);
 }
-.season-focus .unrequest-season:not(:only-of-type) {
+.season-focus :is(.primary, .request-current) ~ .unrequest-season {
   width: 36px;
   border: 0;
 }
@@ -324,7 +324,7 @@ dialog:has(> .sheet-body > .show-intro) {
     flex-grow: 1;
     height: 40px;
   }
-  .season-focus button:not(:only-of-type).unrequest-season {
+  .season-focus :is(.primary, .request-current) ~ .unrequest-season {
     flex: none;
     width: 40px;
     border: 1px solid var(--line);

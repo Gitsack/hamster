@@ -122,13 +122,31 @@ try {
         )
       ).rows[0].i.length
     assert.equal(await fileIndexes(), 3)
+    // The table in schema.sql and the upgrade must stay identical.
+    const watchedTable = async () =>
+      (
+        await fresh.query(`
+          SELECT a.attname AS name, format_type(a.atttypid,a.atttypmod) AS def, a.attnotnull AS required,
+            pg_get_expr(d.adbin,d.adrelid) AS value
+          FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+          WHERE a.attrelid=to_regclass('user_watched') AND a.attnum>0
+          UNION ALL SELECT conname, pg_get_constraintdef(oid), NULL, NULL FROM pg_constraint
+          WHERE conrelid=to_regclass('user_watched')
+          UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename='user_watched'
+          ORDER BY 1, 2`)
+      ).rows
+    const watchedSchema = await watchedTable()
+    assert.ok(watchedSchema.length > 10)
+    await fresh.query('DROP TABLE user_watched')
+    run('--check', 0)
     await fresh.query('DROP TABLE hamster_sessions')
     await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
     assert.equal(await fileIndexes(), 1)
     run('--migrate', 0)
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.equal(await fileIndexes(), 3)
-    await fresh.query('DROP TABLE hamster_sessions')
+    assert.deepEqual(await watchedTable(), watchedSchema)
+    await fresh.query('DROP TABLE hamster_sessions, user_watched')
     await fresh.query('UPDATE hamster_schema SET version=67')
     run('--migrate', 1, /Unsupported/)
     await fresh.query('UPDATE hamster_schema SET version=66')
@@ -163,6 +181,7 @@ try {
     run('--migrate', 0)
     assert.equal(await count(), 66)
     assert.equal(await sessionTable(), 'hamster_sessions')
+    assert.deepEqual(await watchedTable(), watchedSchema)
     await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
