@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowUpRight, Check, ChevronRight, Plus, Search } from 'lucide-react'
 import type { Api } from './api'
+import { ProviderAlert } from './ProviderAlert'
 import { LibraryDialog } from './LibraryDialog'
 import type { Section } from './types'
 import { CatalogCover } from './CatalogCover'
@@ -106,25 +107,25 @@ export default function EditionCatalog({
   const config = configs[kind]
   const [hits, setHits] = useState<Edition[]>()
   const [draft, setDraft] = useState<Edition>()
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>()
   const [added, setAdded] = useState<Record<string, string>>({})
   const [success, setSuccess] = useState<{ title: string; id: string }>()
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
-  async function search(event: FormEvent) {
-    event.preventDefault()
+  async function search(event?: FormEvent) {
+    event?.preventDefault()
     if (!term.trim() || busy) return
     const abort = new AbortController()
     pending.current = abort
     setBusy(true)
-    setError('')
+    setError(undefined)
     setSuccess(undefined)
     setHits(undefined)
     try {
       const query = new URLSearchParams({ kind, q: term.trim(), region: region() })
       setHits(await request<Edition[]>('editions/search?' + query, undefined, abort.signal))
     } catch (err) {
-      if (!abort.signal.aborted) setError((err as Error).message)
+      if (!abort.signal.aborted) setError(err)
     } finally {
       setBusy(false)
     }
@@ -233,7 +234,7 @@ export default function EditionCatalog({
         )
       })}
       {!writable && <p>Enable writes on the server to add titles.</p>}
-      {error && <p role="alert">{error}</p>}
+      <ProviderAlert error={error} retry={() => void search()} />
       {draft && writable && (
         <AddEdition
           request={request}

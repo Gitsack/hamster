@@ -322,11 +322,22 @@ async function check() {
 
 let server
 let seeded = false
+let services
+const browserTest = process.env.HAMSTER_BROWSER_TEST === '1'
 try {
   await db.connect()
   assert.equal((await db.query('SELECT current_database() AS name')).rows[0].name, 'hamster_smoke')
   await db.query('BEGIN')
   await seed()
+  if (browserTest) {
+    // Chosen streaming services make every Explore card look up its offers.
+    services = (
+      await db.query(
+        `INSERT INTO app_settings(key,value,created_at) SELECT 'selectedStreamingProviders','[8,9]',now()
+         WHERE NOT EXISTS (SELECT FROM app_settings WHERE key='selectedStreamingProviders') RETURNING id`
+      )
+    ).rows[0]?.id
+  }
   await db.query('COMMIT')
   seeded = true
   server = spawn(binary, [], {
@@ -340,7 +351,10 @@ try {
       HAMSTER_AUTO_IMPORT: 'false',
       HAMSTER_NOTIFICATIONS: 'false',
       BIND_ADDR: bind,
-      TMDB_API_KEY: '',
+      // The browser pass serves a slow TMDB mock; debug builds accept its URL.
+      ...(browserTest
+        ? { TMDB_API_KEY: 'smoke', HAMSTER_TMDB_URL: 'http://127.0.0.1:43338/3' }
+        : { TMDB_API_KEY: '' }),
     },
   })
   await new Promise((resolve, reject) => {
@@ -357,7 +371,7 @@ try {
       await sleep(100)
     }
   }
-  if (process.env.HAMSTER_BROWSER_TEST === '1') {
+  if (browserTest) {
     execFileSync('python3', [fileURLToPath(new URL('browser.py', import.meta.url))], {
       env: { ...process.env, TEST_EMAIL: email, TEST_PASSWORD: password },
       stdio: 'inherit',
@@ -376,6 +390,7 @@ try {
       await db.query('DELETE FROM movies WHERE id=$1', [id])
       await db.query('DELETE FROM root_folders WHERE id=$1', [id])
       await db.query('DELETE FROM users WHERE email IN ($1, $2)', [email, reader])
+      if (services) await db.query('DELETE FROM app_settings WHERE id=$1', [services])
     }
   } finally {
     await db.end()

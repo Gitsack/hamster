@@ -12,6 +12,7 @@ uuid = { version = "1", features = ["serde", "v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 tracing = "0.1"
 hamster-auth = { path = "crates/auth" }
+hamster-providers = { path = "crates/providers" }
 
 [profile.dev]
 debug = "line-tables-only"

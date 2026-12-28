@@ -336,6 +336,17 @@ dialog.discover-add {
   max-width: 500px;
   margin: 12px auto;
 }
+.discover .provider-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  text-align: center;
+}
+.discover .provider-alert button {
+  margin-left: 0;
+}
 .discover-form .discover-fetch {
   display: flex;
   align-items: center;

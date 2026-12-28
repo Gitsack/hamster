@@ -2,7 +2,6 @@
 use super::*;
 use std::collections::HashSet;
 
-static PACE: Mutex<Option<Instant>> = Mutex::const_new(None);
 const PAGES: usize = 20;
 
 async fn key(pool: &PgPool) -> Result<String, Error> {
@@ -22,33 +21,35 @@ async fn key(pool: &PgPool) -> Result<String, Error> {
 
 async fn call(pool: &PgPool, path: &str, params: &[(&str, &str)]) -> Result<Value, Error> {
     let key = key(pool).await?;
-    let c = client()?;
-    pace(&PACE, 1100).await;
-    let data = get(c
-        .get(format!("https://comicvine.gamespot.com/api/{path}/"))
-        .query(&[("api_key", key.as_str()), ("format", "json")])
-        .query(params))
+    let c = client();
+    let data = get(
+        Provider::ComicVine,
+        c.get(format!("{}/{path}/", Provider::ComicVine.base()))
+            .query(&[("api_key", key.as_str()), ("format", "json")])
+            .query(params),
+    )
     .await?;
     match data["status_code"].as_i64() {
         Some(1) => Ok(data),
-        Some(100) => Err(bad("ComicVine rejected the API key.")),
+        Some(100) => Err(bad(
+            "ComicVine rejected the API key. Check it in Settings → Media → Libraries.",
+        )),
         Some(107) => Err(problem(
             StatusCode::TOO_MANY_REQUESTS,
             "ComicVine's request limit is reached. Try again in an hour.",
         )),
-        _ => Err(upstream()),
+        _ => Err(Provider::ComicVine.unexpected()),
     }
 }
 
 pub async fn search(pool: &PgPool, q: &str) -> Result<Vec<Match>, Error> {
-    let _slot = slot().await?;
     let data = call(
         pool,
         "search",
         &[("query", q), ("resources", "volume"), ("limit", "20")],
     )
     .await?;
-    volumes(&data).ok_or_else(upstream)
+    volumes(&data).ok_or_else(|| Provider::ComicVine.unexpected())
 }
 
 pub(crate) fn volumes(data: &Value) -> Option<Vec<Match>> {
@@ -73,7 +74,6 @@ pub(crate) fn volumes(data: &Value) -> Option<Vec<Match>> {
 }
 
 pub async fn issues(pool: &PgPool, volume: u32) -> Result<Vec<Entry>, Error> {
-    let _slot = slot().await?;
     let filter = format!("volume:{volume}");
     let mut list = Vec::new();
     let mut seen = HashSet::new();
@@ -94,7 +94,10 @@ pub async fn issues(pool: &PgPool, volume: u32) -> Result<Vec<Entry>, Error> {
             ],
         )
         .await?;
-        let count = data["results"].as_array().ok_or_else(upstream)?.len();
+        let count = data["results"]
+            .as_array()
+            .ok_or_else(|| Provider::ComicVine.unexpected())?
+            .len();
         list.extend(
             entries(&data)
                 .into_iter()

@@ -653,6 +653,7 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-formats",
+ "hamster-providers",
  "reqwest",
  "serde",
  "serde_json",
@@ -669,6 +670,7 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-formats",
+ "hamster-providers",
  "hamster-titles",
  "reqwest",
  "serde",
@@ -826,6 +828,18 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "hamster-providers"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

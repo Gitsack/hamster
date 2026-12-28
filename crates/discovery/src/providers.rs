@@ -1,49 +1,23 @@
 use super::*;
+use hamster_providers::{Provider, client};
 use std::time::Duration;
-use tokio::{
-    sync::{Mutex, Semaphore},
-    time::{Instant, sleep_until, timeout},
-};
+use tokio::time::timeout;
 
-static SLOTS: Semaphore = Semaphore::const_new(4);
-static MUSIC: Mutex<Option<Instant>> = Mutex::const_new(None);
-static TMDB: Mutex<Option<Instant>> = Mutex::const_new(None);
-
-fn upstream() -> Error {
-    problem(
-        StatusCode::BAD_GATEWAY,
-        "Metadata provider unavailable. Try again or add manually.",
-    )
+async fn get(provider: Provider, req: reqwest::RequestBuilder) -> Result<Value, Error> {
+    hamster_providers::json(provider, req, 2_097_152).await
 }
-fn client() -> Result<reqwest::Client, Error> {
-    reqwest::Client::builder()
-        .user_agent("Hamster/2.0 (https://github.com/Gitsack/hamster)")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|_| upstream())
+fn source(kind: Kind) -> Provider {
+    match kind {
+        Movies | Tvshows => Provider::Tmdb,
+        Books | Authors => Provider::OpenLibrary,
+        Albums | Artists => Provider::MusicBrainz,
+    }
 }
-async fn pace(lock: &Mutex<Option<Instant>>, ms: u64) {
-    let mut next = lock.lock().await;
-    if let Some(at) = *next {
-        sleep_until(at).await
-    }
-    *next = Some(Instant::now() + Duration::from_millis(ms));
+fn musicbrainz(path: &str) -> String {
+    format!("{}/{path}", Provider::MusicBrainz.base())
 }
-
-async fn get(req: reqwest::RequestBuilder) -> Result<Value, Error> {
-    let mut res = req.send().await.map_err(|_| upstream())?;
-    if !res.status().is_success() {
-        return Err(upstream());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|_| upstream())? {
-        if bytes.len() + chunk.len() > 2_097_152 {
-            return Err(upstream());
-        }
-        bytes.extend(chunk);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| upstream())
+fn openlibrary(path: &str) -> String {
+    format!("{}{path}", Provider::OpenLibrary.base())
 }
 
 pub async fn tmdb_key(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
@@ -66,13 +40,12 @@ async fn tmdb(
         bad("Add a TMDB API key in Settings → Media → Libraries or set TMDB_API_KEY.")
     })?;
     let mut req = c
-        .get(format!("https://api.themoviedb.org/3/{path}"))
+        .get(format!("{}/{path}", Provider::Tmdb.base()))
         .query(&[("api_key", key)]);
     if let Some(query) = q {
         req = req.query(&[("query", query)])
     }
-    pace(&TMDB, 275).await;
-    get(req).await
+    get(Provider::Tmdb, req).await
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -130,36 +103,29 @@ fn parse(kind: Kind, v: &Value) -> Option<Metadata> {
     }
     Some(d)
 }
-fn busy() -> Error {
-    problem(
-        StatusCode::TOO_MANY_REQUESTS,
-        "Another lookup is in progress. Try again shortly.",
-    )
-}
 pub async fn recording_search(q: &str, artist: &str) -> Result<Value, Error> {
-    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
     let query = if artist.is_empty() {
         q.to_owned()
     } else {
         format!("{q} AND artist:{artist}")
     };
-    let c = client()?;
-    pace(&MUSIC, 1100).await;
-    let data = get(c.get("https://musicbrainz.org/ws/2/recording/").query(&[
-        ("query", query.as_str()),
-        ("limit", "25"),
-        ("fmt", "json"),
-    ]))
+    let data = get(
+        Provider::MusicBrainz,
+        client().get(musicbrainz("recording/")).query(&[
+            ("query", query.as_str()),
+            ("limit", "25"),
+            ("fmt", "json"),
+        ]),
+    )
     .await?;
     if !data["recordings"].is_array() {
-        return Err(upstream());
+        return Err(Provider::MusicBrainz.unexpected());
     }
     Ok(data)
 }
 
 pub async fn search(pool: &PgPool, kind: Kind, q: &str) -> Result<Vec<Metadata>, Error> {
-    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
-    let c = client()?;
+    let c = client();
     let (data, key) = match kind {
         Movies | Tvshows => (
             tmdb(
@@ -176,13 +142,17 @@ pub async fn search(pool: &PgPool, kind: Kind, q: &str) -> Result<Vec<Metadata>,
             "results",
         ),
         Books | Authors => {
-            let url = if kind == Books {
-                "https://openlibrary.org/search.json"
+            let url = openlibrary(if kind == Books {
+                "/search.json"
             } else {
-                "https://openlibrary.org/search/authors.json"
-            };
+                "/search/authors.json"
+            });
             (
-                get(c.get(url).query(&[("q", q), ("limit", "15")])).await?,
+                get(
+                    Provider::OpenLibrary,
+                    c.get(url).query(&[("q", q), ("limit", "15")]),
+                )
+                .await?,
                 "docs",
             )
         }
@@ -192,11 +162,15 @@ pub async fn search(pool: &PgPool, kind: Kind, q: &str) -> Result<Vec<Metadata>,
             } else {
                 ("artist", "artists")
             };
-            pace(&MUSIC, 1100).await;
             (
-                get(c
-                    .get(format!("https://musicbrainz.org/ws/2/{endpoint}/"))
-                    .query(&[("query", q), ("limit", "15"), ("fmt", "json")]))
+                get(
+                    Provider::MusicBrainz,
+                    c.get(musicbrainz(&format!("{endpoint}/"))).query(&[
+                        ("query", q),
+                        ("limit", "15"),
+                        ("fmt", "json"),
+                    ]),
+                )
                 .await?,
                 key,
             )
@@ -204,7 +178,7 @@ pub async fn search(pool: &PgPool, kind: Kind, q: &str) -> Result<Vec<Metadata>,
     };
     Ok(data[key]
         .as_array()
-        .ok_or_else(upstream)?
+        .ok_or_else(|| source(kind).unexpected())?
         .iter()
         .take(20)
         .filter_map(|v| parse(kind, v))
@@ -217,11 +191,10 @@ fn show(id: &str) -> String {
 }
 
 pub async fn seasons(pool: &PgPool, id: &str) -> Result<(Vec<Group>, Value), Error> {
-    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
     timeout(Duration::from_secs(55), async {
-        let c = client()?;
+        let c = client();
         let data = tmdb(pool, &c, &show(id), None).await?;
-        let rows = data["seasons"].as_array().ok_or_else(upstream)?;
+        let rows = data["seasons"].as_array().ok_or_else(tmdb_unexpected)?;
         if rows.len() > 80 {
             return Err(bad("Over 80 seasons. Add manually instead."));
         }
@@ -231,9 +204,9 @@ pub async fn seasons(pool: &PgPool, id: &str) -> Result<(Vec<Group>, Value), Err
             let number = row["season_number"]
                 .as_i64()
                 .and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(upstream)?;
+                .ok_or_else(tmdb_unexpected)?;
             let season = tmdb(pool, &c, &format!("tv/{id}/season/{number}"), None).await?;
-            let episodes = season["episodes"].as_array().ok_or_else(upstream)?;
+            let episodes = season["episodes"].as_array().ok_or_else(tmdb_unexpected)?;
             count += episodes.len();
             if count > 5000 {
                 return Err(bad("Over 5,000 episodes. Add manually instead."));
@@ -244,7 +217,7 @@ pub async fn seasons(pool: &PgPool, id: &str) -> Result<(Vec<Group>, Value), Err
                     let n = ep["episode_number"]
                         .as_i64()
                         .and_then(|v| i32::try_from(v).ok())
-                        .ok_or_else(upstream)?;
+                        .ok_or_else(tmdb_unexpected)?;
                     Ok((
                         n,
                         text(&ep["name"]).unwrap_or_else(|| format!("Episode {n}")),
@@ -260,12 +233,27 @@ pub async fn seasons(pool: &PgPool, id: &str) -> Result<(Vec<Group>, Value), Err
         Ok((groups, data))
     })
     .await
-    .map_err(|_| upstream())?
+    .map_err(|_| {
+        tracing::warn!(
+            provider = "TMDB",
+            show = id,
+            "season lookup exceeded 55 seconds"
+        );
+        problem(
+            StatusCode::GATEWAY_TIMEOUT,
+            "TMDB took too long to list every season. Try again or add manually.",
+        )
+    })?
+}
+fn tmdb_unexpected() -> Error {
+    Provider::Tmdb.unexpected()
 }
 
 fn track_groups(data: &Value) -> Result<(Vec<Group>, Vec<Value>), Error> {
     // Prefer a complete official edition, keeping its disc and track positions.
-    let releases = data["releases"].as_array().ok_or_else(upstream)?;
+    let releases = data["releases"]
+        .as_array()
+        .ok_or_else(|| Provider::MusicBrainz.unexpected())?;
     for official in [true, false] {
         'edition: for release in releases.iter().take(5) {
             if (release["status"] == "Official") != official {
@@ -339,28 +327,26 @@ pub async fn tracks(id: &str) -> Result<Vec<Group>, Error> {
     Ok(track_data(id).await?.0)
 }
 pub async fn track_data(id: &str) -> Result<(Vec<Group>, Vec<Value>), Error> {
-    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
-    let c = client()?;
-    pace(&MUSIC, 1100).await;
-    let data = get(c.get("https://musicbrainz.org/ws/2/release").query(&[
-        ("release-group", id),
-        ("inc", "recordings media"),
-        ("limit", "5"),
-        ("fmt", "json"),
-    ]))
+    let data = get(
+        Provider::MusicBrainz,
+        client().get(musicbrainz("release")).query(&[
+            ("release-group", id),
+            ("inc", "recordings media"),
+            ("limit", "5"),
+            ("fmt", "json"),
+        ]),
+    )
     .await
-    .map_err(|_| {
-        problem(
-            StatusCode::BAD_GATEWAY,
-            "MusicBrainz unavailable. Untick automatic lookup to continue.",
-        )
+    .map_err(|(code, Json(mut body))| {
+        let reason = body["error"].as_str().unwrap_or_default();
+        body["error"] = json!(format!("{reason} Untick automatic lookup to continue."));
+        (code, Json(body))
     })?;
     track_groups(&data)
 }
 
 pub async fn metadata(pool: &PgPool, kind: Kind, id: &str, related: bool) -> Result<Value, Error> {
-    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
-    let c = client()?;
+    let c = client();
     match kind {
         Movies | Tvshows => {
             let path = if kind == Movies {
@@ -376,7 +362,11 @@ pub async fn metadata(pool: &PgPool, kind: Kind, id: &str, related: bool) -> Res
             } else {
                 ".json"
             };
-            get(c.get(format!("https://openlibrary.org{id}{suffix}"))).await
+            get(
+                Provider::OpenLibrary,
+                c.get(openlibrary(&format!("{id}{suffix}"))),
+            )
+            .await
         }
         Artists | Albums => {
             let endpoint = match (kind, related) {
@@ -386,8 +376,7 @@ pub async fn metadata(pool: &PgPool, kind: Kind, id: &str, related: bool) -> Res
                 (Artists, false) => format!("artist/{id}?fmt=json"),
                 _ => format!("release-group/{id}?inc=artist-credits&fmt=json"),
             };
-            pace(&MUSIC, 1100).await;
-            get(c.get(format!("https://musicbrainz.org/ws/2/{endpoint}"))).await
+            get(Provider::MusicBrainz, c.get(musicbrainz(&endpoint))).await
         }
     }
 }
@@ -403,7 +392,6 @@ pub async fn recommend(
 ) -> Result<Vec<Value>, Error> {
     let (rows, reason) = match kind {
         "movie" | "tv" => {
-            let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
             let category = if kind == "movie" { Movies } else { Tvshows };
             let date = if category == Movies {
                 "primary_release_date"
@@ -430,10 +418,10 @@ pub async fn recommend(
                 ("top-rated", _) => (format!("{kind}/top_rated"), "Top rated on TMDB"),
                 _ => (format!("{kind}/popular"), "Popular on TMDB"),
             };
-            let data = tmdb(pool, &client()?, &endpoint, None).await?;
+            let data = tmdb(pool, &client(), &endpoint, None).await?;
             return Ok(data["results"]
                 .as_array()
-                .ok_or_else(upstream)?
+                .ok_or_else(tmdb_unexpected)?
                 .iter()
                 .take(20)
                 .filter_map(|row| {
@@ -558,7 +546,7 @@ pub async fn library_card(pool: &PgPool, kind: &str, external: &str) -> Result<V
     };
     found
         .and_then(|d| card(kind, d, "Requested"))
-        .ok_or_else(upstream)
+        .ok_or_else(|| source(category).unexpected())
 }
 
 /// An Open Library work record. Search rows and work records name fields differently.
@@ -724,15 +712,9 @@ impl Explore {
         let Some(path) = self.path(kind, seed)? else {
             return Ok(None);
         };
-        // A browse page starts several lanes together. Briefly queue them
-        // instead of dropping the fifth request whenever all slots are busy.
-        let Ok(Ok(_slot)) = timeout(Duration::from_secs(3), SLOTS.acquire()).await else {
-            return Ok(None);
-        };
-        let Ok(http) = client() else {
-            return Ok(None);
-        };
-        Ok(tmdb(pool, &http, &path, None).await.ok())
+        // A browse page starts several lanes together. The provider client
+        // queues them, and a failure is already logged there.
+        Ok(tmdb(pool, &client(), &path, None).await.ok())
     }
 }
 
@@ -769,8 +751,7 @@ pub async fn video_lookup(
         }
         _ => return Err(bad("Invalid video lookup")),
     };
-    let _slot = SLOTS.try_acquire().map_err(|_| busy())?;
-    tmdb(pool, &client()?, &path, None).await
+    tmdb(pool, &client(), &path, None).await
 }
 
 #[cfg(test)]

@@ -18,21 +18,23 @@ fn host(region: &str) -> &'static str {
 }
 
 pub async fn search(q: &str, region: &str) -> Result<Vec<Match>, Error> {
-    let _slot = slot().await?;
-    let data = get(client()?
-        .get(format!("https://{}/1.0/catalog/products", host(region)))
-        .query(&[
-            ("keywords", q),
-            ("num_results", "20"),
-            ("products_sort_by", "Relevance"),
-            ("image_sizes", "500"),
-            (
-                "response_groups",
-                "contributors,media,product_attrs,product_desc",
-            ),
-        ]))
+    let data = get(
+        Provider::Audible,
+        client()
+            .get(format!("https://{}/1.0/catalog/products", host(region)))
+            .query(&[
+                ("keywords", q),
+                ("num_results", "20"),
+                ("products_sort_by", "Relevance"),
+                ("image_sizes", "500"),
+                (
+                    "response_groups",
+                    "contributors,media,product_attrs,product_desc",
+                ),
+            ]),
+    )
     .await?;
-    parse(&data).ok_or_else(upstream)
+    parse(&data).ok_or_else(|| Provider::Audible.unexpected())
 }
 
 fn names(v: &Value) -> Option<String> {

@@ -36,6 +36,7 @@ import {
   useQuickAdd,
   type Candidate,
 } from './LibraryStatus'
+import { ProviderAlert } from './ProviderAlert'
 import './discover.css'
 import { isTmdbArtwork, releaseGroupCover } from './artwork'
 
@@ -294,7 +295,7 @@ function TrackSearch({
         </button>
       </form>
       {tracks.error ? (
-        <p role="alert">{tracks.error.message}</p>
+        <ProviderAlert error={tracks.error} retry={() => void tracks.refetch()} />
       ) : !tracks.data ? (
         <p>Search MusicBrainz by track title.</p>
       ) : !tracks.data.length ? (
@@ -427,7 +428,7 @@ function Catalog({
   const [draft, setDraft] = useState<Match>()
   const [added, setAdded] = useState<Record<string, string>>({})
   const [hits, setHits] = useState<Match[]>()
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>()
   const [success, setSuccess] = useState<{ title: string; id: string }>()
   const searchRef = useRef<AbortController | null>(null)
   useEffect(() => () => searchRef.current?.abort(), [])
@@ -437,7 +438,7 @@ function Catalog({
   function choose(items?: Match[], index?: number) {
     preview(items, index)
     setManual(false)
-    setError('')
+    setError(undefined)
     setSuccess(undefined)
   }
   async function search(e?: FormEvent) {
@@ -457,7 +458,7 @@ function Catalog({
         )
       )
     } catch (err) {
-      if (!abort.signal.aborted) setError((err as Error).message)
+      if (!abort.signal.aborted) setError(err)
     } finally {
       setBusy(false)
     }
@@ -480,7 +481,7 @@ function Catalog({
     const providerId = item.providerId!
     setAdded((previous) => ({ ...previous, [providerId]: id }))
     if (video) void cache.invalidateQueries({ queryKey: ['explore', userId, kind] })
-    setError('')
+    setError(undefined)
     setSuccess({ title: item.title, id })
     refresh()
   }
@@ -616,7 +617,7 @@ function Catalog({
         )
       })}
       {!writable && <p>Enable writes on the server to add titles.</p>}
-      {error && <p role="alert">{error}</p>}
+      <ProviderAlert error={error} retry={() => void search()} />
       {selected && (
         <CatalogPreview
           saves={video && writable ? saves : undefined}

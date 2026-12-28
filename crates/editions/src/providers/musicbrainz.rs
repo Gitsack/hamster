@@ -1,7 +1,5 @@
 use super::*;
 
-static PACE: Mutex<Option<Instant>> = Mutex::const_new(None);
-
 /// Match every word against the song or the artist.
 pub(crate) fn query(q: &str) -> Option<String> {
     let words = q
@@ -18,16 +16,14 @@ pub(crate) fn query(q: &str) -> Option<String> {
 
 pub async fn search(q: &str) -> Result<Vec<Match>, Error> {
     let query = query(q).ok_or_else(|| bad("Enter a short search term."))?;
-    let _slot = slot().await?;
-    let c = client()?;
-    pace(&PACE, 1100).await;
-    let data = get(c.get("https://musicbrainz.org/ws/2/recording/").query(&[
-        ("query", query.as_str()),
-        ("limit", "25"),
-        ("fmt", "json"),
-    ]))
+    let c = client();
+    let data = get(
+        Provider::MusicBrainz,
+        c.get(format!("{}/recording/", Provider::MusicBrainz.base()))
+            .query(&[("query", query.as_str()), ("limit", "25"), ("fmt", "json")]),
+    )
     .await?;
-    parse(&data).ok_or_else(upstream)
+    parse(&data).ok_or_else(|| Provider::MusicBrainz.unexpected())
 }
 
 pub(crate) fn parse(data: &Value) -> Option<Vec<Match>> {

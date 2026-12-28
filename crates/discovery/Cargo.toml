@@ -8,6 +8,7 @@ publish = false
 axum.workspace = true
 hamster-auth.workspace = true
 hamster-formats = { path = "../formats" }
+hamster-providers.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
