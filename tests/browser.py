@@ -935,6 +935,8 @@ with sync_playwright() as pw:
     check_release_dialog(p)
     check_episode_actions(p)
     check_season_requests(p)
+    # The partial-failure scenario deliberately rejects one season request.
+    errors.remove(('http://127.0.0.1:43337/api/v1/tvshows/00000000-0000-0000-0000-000000000003/season/5/request', 409))
     check_tv_removal(p)
     p.route('**/api/v1/settings/watch-providers?*',lambda route:route.fulfill(json={'providers':[]}))
     for slug in ('overview','watchlist','for-you','calendar','discover','releases','activity',
