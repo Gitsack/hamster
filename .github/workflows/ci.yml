@@ -52,7 +52,6 @@ jobs:
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: debug
           # Pull requests reuse the cache from main instead of evicting it with their own.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
@@ -84,7 +83,8 @@ jobs:
       - run: echo "/usr/local/cargo/bin" >> "$GITHUB_PATH"
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: debug
+          # Reads the rust job's cache: its default key is "rust", the job id.
+          shared-key: rust
           save-if: false
       - run: cargo build --locked -p hamster-server
       - uses: actions/setup-node@v4
