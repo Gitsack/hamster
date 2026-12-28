@@ -10,6 +10,15 @@ use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Album covers served from beside the tracks, in order of preference.
+pub const COVERS: [&str; 5] = [
+    "folder.jpg",
+    "cover.jpg",
+    "folder.png",
+    "cover.png",
+    "cover.webp",
+];
+
 const TRACKS: &str = include_str!("tracks.sql");
 
 pub async fn track(
@@ -76,13 +85,7 @@ pub async fn artwork(
     if let Some(root) = root
         && let Some(parent) = std::path::Path::new(&relative).parent()
     {
-        for name in [
-            "folder.jpg",
-            "cover.jpg",
-            "folder.png",
-            "cover.png",
-            "cover.webp",
-        ] {
+        for name in COVERS {
             if let Ok(cover) =
                 file::open(root.clone(), parent.join(name).display().to_string()).await
             {

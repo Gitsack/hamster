@@ -14,7 +14,10 @@ use hamster_naming::relocate::{self, Status};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,7 +113,11 @@ fn invalid(text: &str) -> Error {
     fail(StatusCode::UNPROCESSABLE_ENTITY, text)
 }
 fn db(e: sqlx::Error) -> Error {
-    if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("55P03") {
+    // Lock timeout or deadlock: an import or rename is busy with these files.
+    if matches!(
+        e.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("55P03" | "40P01")
+    ) {
         return fail(
             StatusCode::CONFLICT,
             "Files of this title are being changed. Try again in a moment.",
@@ -148,15 +155,22 @@ async fn inspect(
     from: &str,
     to: &str,
     paths: Vec<String>,
+    extras: relocate::Extras,
 ) -> Result<std::io::Result<relocate::Plan>, String> {
     let (f, t) = (PathBuf::from(from), PathBuf::from(to));
-    hamster_storage::run(from, move || relocate::plan(&media, &f, &t, &paths))
-        .await
-        .map_err(|problem| {
-            format!("The library folder {from} is offline. {problem} Nothing was moved.")
-        })
+    hamster_storage::run(from, move || {
+        relocate::plan_with(&media, &f, &t, &paths, &extras)
+    })
+    .await
+    .map_err(|problem| {
+        format!("The library folder {from} is offline. {problem} Nothing was moved.")
+    })
 }
+const SAME_FOLDER: &str = "The new folder is the same directory as the current one, for example one share mounted twice. Nothing was moved. Choose Keep files where they are.";
 fn disk(e: std::io::Error) -> Error {
+    if relocate::is_same_folder(&e) {
+        return invalid(SAME_FOLDER);
+    }
     if e.kind() == std::io::ErrorKind::StorageFull {
         return fail(
             StatusCode::INSUFFICIENT_STORAGE,
@@ -235,6 +249,24 @@ async fn current(
         path,
         monitored,
     })
+}
+
+/// Untracked files that belong with the tracked ones: album covers, which
+/// playback serves from beside the tracks.
+fn extras(kind: Kind, paths: &[String]) -> relocate::Extras {
+    if kind != Kind::Artist {
+        return relocate::Extras::default();
+    }
+    let folders: std::collections::BTreeSet<_> = paths
+        .iter()
+        .filter_map(|p| p.rsplit_once('/').map(|(dir, _)| dir))
+        .collect();
+    relocate::Extras(
+        folders
+            .into_iter()
+            .flat_map(|dir| hamster_playback::COVERS.map(|name| format!("{dir}/{name}")))
+            .collect(),
+    )
 }
 
 async fn files(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<Vec<(String, i64)>, Error> {
@@ -340,7 +372,10 @@ pub(crate) async fn read(
         let shared = shared(&mut conn, id, [&from, &to], &paths).await?;
         let plan = match storage(&mut conn, &from, &to).await? {
             Some(problem) => Err(problem),
-            None => inspect(media, &from, &to, paths).await,
+            None => {
+                let extras = extras(kind, &paths);
+                inspect(media, &from, &to, paths, extras).await
+            }
         };
         match plan {
             Err(problem) => preview["unavailable"] = json!(problem),
@@ -351,7 +386,9 @@ pub(crate) async fn read(
                 }
                 preview["copy"] = json!(plan.cross_device);
                 preview["free"] = json!(plan.free);
-                if !plan.fits() {
+                if plan.same_folder {
+                    preview["unavailable"] = json!(SAME_FOLDER);
+                } else if !plan.fits() {
                     preview["unavailable"] = json!(short(&plan));
                 }
             }
@@ -367,6 +404,9 @@ pub(crate) async fn read(
     Ok(Json(body))
 }
 
+/// How long a move may go without progress before the storage counts as stalled.
+const STALL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// `media` is the media root when file moves are allowed (write mode).
 pub(crate) async fn apply(
     pool: &PgPool,
@@ -375,114 +415,307 @@ pub(crate) async fn apply(
     change: Change,
     media: Option<PathBuf>,
 ) -> Reply {
+    apply_with(
+        pool,
+        kind,
+        id,
+        change,
+        media,
+        STALL,
+        relocate::place_watched,
+    )
+    .await
+}
+
+type Place = fn(&relocate::Plan, &AtomicU64) -> std::io::Result<relocate::Placement>;
+
+/// What phase one moved, checked again under the locks before committing.
+struct Moved {
+    root: Option<Uuid>,
+    paths: Vec<String>,
+    placement: relocate::Placement,
+}
+
+/// Two phases, so a long copy never holds locks that imports need:
+/// 1. Without a transaction or table lock: check, plan and place the files.
+/// 2. Briefly, in lock order root folders → title → file tables (the order
+///    imports use, so they cannot deadlock): check nothing changed meanwhile,
+///    update and commit. Only then are the originals unlinked.
+///
+/// Any failure after phase one removes what it placed.
+pub(crate) async fn apply_with(
+    pool: &PgPool,
+    kind: Kind,
+    id: Uuid,
+    change: Change,
+    media: Option<PathBuf>,
+    stall: std::time::Duration,
+    place: Place,
+) -> Reply {
     if change.quality_profile_id.is_none()
         && change.root_folder_id.is_none()
         && change.monitored.is_none()
     {
         return Err(invalid("Nothing to change."));
     }
-    let mut tx = pool.begin().await.map_err(db)?;
-    let now = current(&mut tx, kind, id, true).await?;
-    if let Some(profile) = change.quality_profile_id {
-        let ok = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM quality_profiles WHERE id=$1 AND (media_type IS NULL OR media_type=$2))",
-        )
-        .bind(profile)
-        .bind(kind.media())
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        if !ok {
-            return Err(invalid("Choose a quality profile for this media type."));
+    let moved = if change.move_files == Some(true) {
+        prepare(pool, kind, id, &change, media, stall, place).await?
+    } else {
+        None
+    };
+    let result = commit(pool, kind, id, &change, moved.as_ref()).await;
+    match (result, moved) {
+        (Ok(()), Some(moved)) => {
+            let count = moved.placement.len();
+            let kept = tokio::task::spawn_blocking(move || relocate::cleanup(moved.placement))
+                .await
+                .unwrap_or_default();
+            let mut body = read(pool, kind, id, None, None).await?.0;
+            body["moved"] = json!(count);
+            body["kept"] = json!(kept);
+            Ok(Json(body))
+        }
+        (Ok(()), None) => {
+            let mut body = read(pool, kind, id, None, None).await?.0;
+            body["moved"] = json!(0);
+            body["kept"] = json!([]);
+            Ok(Json(body))
+        }
+        (Err(Committed::Unknown(e)), _) => {
+            // The outcome is unknown. Both copies stay, so either state still finds the files.
+            Err(e)
+        }
+        (Err(Committed::No(e)), moved) => {
+            if let Some(moved) = moved {
+                let _ =
+                    tokio::task::spawn_blocking(move || relocate::rollback(moved.placement)).await;
+            }
+            Err(e)
         }
     }
-    let target = change.root_folder_id.filter(|r| Some(*r) != now.root);
-    let mut placement = None;
-    if let Some(target) = target {
-        let to = folder(&mut tx, kind, target).await?;
-        let Some(move_files) = change.move_files else {
-            return Err((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
-                    "error": "Choose whether to move the files to the new folder.",
-                    "needsMoveChoice": true,
-                })),
-            ));
-        };
-        if move_files {
-            let Some(media) = media else {
+}
+
+async fn busy_encoding(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<(), Error> {
+    let column = match kind {
+        Kind::Movie => "movie_id",
+        Kind::Show => "tv_show_id",
+        _ => return Ok(()),
+    };
+    let busy = sqlx::query_scalar::<_, bool>(&format!(
+        "SELECT EXISTS(SELECT FROM media_versions WHERE {column}=$1 AND status IN ('queued','encoding'))"
+    ))
+    .bind(id)
+    .fetch_one(conn)
+    .await
+    .map_err(db)?;
+    if busy {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "Wait until encoding finishes before moving the files.",
+        ));
+    }
+    Ok(())
+}
+
+async fn sorted_paths(conn: &mut PgConnection, kind: Kind, id: Uuid) -> Result<Vec<String>, Error> {
+    let mut paths: Vec<String> = files(conn, kind, id)
+        .await?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    paths.sort();
+    Ok(paths)
+}
+
+/// Phase one: everything up to placed files, without locks.
+async fn prepare(
+    pool: &PgPool,
+    kind: Kind,
+    id: Uuid,
+    change: &Change,
+    media: Option<PathBuf>,
+    stall: std::time::Duration,
+    place: Place,
+) -> Result<Option<Moved>, Error> {
+    let mut conn = pool.acquire().await.map_err(db)?;
+    let now = current(&mut conn, kind, id, false).await?;
+    let Some(target) = change.root_folder_id.filter(|r| Some(*r) != now.root) else {
+        return Ok(None);
+    };
+    let to = folder(&mut conn, kind, target).await?;
+    let Some(media) = media else {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "Moving files needs HAMSTER_MEDIA_ROOT and write mode.",
+        ));
+    };
+    let from = now.path.clone().ok_or_else(|| {
+        invalid("This title has no library folder yet. Keep the files where they are.")
+    })?;
+    busy_encoding(&mut conn, kind, id).await?;
+    let paths = sorted_paths(&mut conn, kind, id).await?;
+    let shared = shared(&mut conn, id, [&from, &to], &paths).await?;
+    // Refuse up front while either folder is offline or too full.
+    if let Some(problem) = storage(&mut conn, &from, &to).await? {
+        return Err(offline(problem));
+    }
+    drop(conn);
+    let extras = extras(kind, &paths);
+    let plan = inspect(media, &from, &to, paths.clone(), extras)
+        .await
+        .map_err(offline)?
+        .map_err(disk)?;
+    if plan.same_folder {
+        return Err(invalid(SAME_FOLDER));
+    }
+    if !shared.is_empty() || !plan.conflicts().is_empty() {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Some files already exist in the new folder or belong to another title. Nothing was moved.",
+                "conflicts": summary(&plan, &shared)["conflicts"],
+            })),
+        ));
+    }
+    if !plan.fits() {
+        return Err(fail(StatusCode::INSUFFICIENT_STORAGE, &short(&plan)));
+    }
+    let placement = watched(plan, stall, place).await?;
+    Ok(Some(Moved {
+        root: now.root,
+        paths,
+        placement,
+    }))
+}
+
+/// Run `place` on its own thread. A long copy is fine while it makes
+/// progress. Once nothing moves for `stall`, give up waiting and remove
+/// whatever it placed as soon as the stuck call returns.
+async fn watched(
+    plan: relocate::Plan,
+    stall: std::time::Duration,
+    place: Place,
+) -> Result<relocate::Placement, Error> {
+    let progress = std::sync::Arc::new(AtomicU64::new(0));
+    let (send, mut receive) = tokio::sync::oneshot::channel();
+    let counter = progress.clone();
+    std::thread::Builder::new()
+        .name("library-move".into())
+        .spawn(move || {
+            let _ = send.send(place(&plan, &counter));
+        })
+        .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Moving files failed."))?;
+    let mut seen = 0;
+    loop {
+        match tokio::time::timeout(stall, &mut receive).await {
+            Ok(Ok(result)) => return result.map_err(disk),
+            Ok(Err(_)) => {
                 return Err(fail(
-                    StatusCode::FORBIDDEN,
-                    "Moving files needs HAMSTER_MEDIA_ROOT and write mode.",
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Moving files failed.",
                 ));
-            };
-            let from = now.path.clone().ok_or_else(|| {
-                invalid("This title has no library folder yet. Keep the files where they are.")
-            })?;
-            // Keep imports, removals and renames out until the move commits.
+            }
+            Err(_) => {
+                let now = progress.load(Ordering::Relaxed);
+                if now != seen {
+                    seen = now;
+                    continue;
+                }
+                tracing::warn!("library storage stopped responding while moving files");
+                tokio::spawn(async move {
+                    if let Ok(Ok(placed)) = receive.await {
+                        let _ =
+                            tokio::task::spawn_blocking(move || relocate::rollback(placed)).await;
+                    }
+                });
+                return Err(fail(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The library storage stopped responding while moving the files. Nothing was changed. Files copied so far are removed once it responds again.",
+                ));
+            }
+        }
+    }
+}
+
+enum Committed {
+    /// Rolled back or never started: undo placed files.
+    No(Error),
+    /// The commit itself failed: it may or may not have applied.
+    Unknown(Error),
+}
+
+/// Phase two: validate, check that nothing changed since phase one, update.
+async fn commit(
+    pool: &PgPool,
+    kind: Kind,
+    id: Uuid,
+    change: &Change,
+    moved: Option<&Moved>,
+) -> Result<(), Committed> {
+    let mut tx = pool.begin().await.map_err(db).map_err(Committed::No)?;
+    let checks = async {
+        // Bounded waits: an import holding these locks finishes quickly.
+        sqlx::query("SET LOCAL lock_timeout = '30s'")
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        // Root folder rows first, like imports, which lock them FOR UPDATE.
+        let roots: Vec<Uuid> = [change.root_folder_id, moved.and_then(|m| m.root)]
+            .into_iter()
+            .flatten()
+            .collect();
+        sqlx::query("SELECT id FROM root_folders WHERE id=ANY($1) ORDER BY id FOR KEY SHARE")
+            .bind(&roots)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+        let now = current(&mut tx, kind, id, true).await?;
+        if let Some(profile) = change.quality_profile_id {
+            let ok = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM quality_profiles WHERE id=$1 AND (media_type IS NULL OR media_type=$2))",
+            )
+            .bind(profile)
+            .bind(kind.media())
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)?;
+            if !ok {
+                return Err(invalid("Choose a quality profile for this media type."));
+            }
+        }
+        let target = change.root_folder_id.filter(|r| Some(*r) != now.root);
+        if let Some(target) = target {
+            folder(&mut tx, kind, target).await?;
+            if change.move_files.is_none() {
+                return Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({
+                        "error": "Choose whether to move the files to the new folder.",
+                        "needsMoveChoice": true,
+                    })),
+                ));
+            }
+        }
+        if let Some(moved) = moved {
+            // Keep imports, removals and renames out until the commit.
             sqlx::query(
                 "LOCK TABLE movie_files, episode_files, media_versions, book_files, track_files
-                 IN SHARE ROW EXCLUSIVE MODE NOWAIT",
+                 IN SHARE ROW EXCLUSIVE MODE",
             )
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-            if matches!(kind, Kind::Movie | Kind::Show) {
-                let column = if kind == Kind::Movie {
-                    "movie_id"
-                } else {
-                    "tv_show_id"
-                };
-                let busy = sqlx::query_scalar::<_, bool>(&format!(
-                    "SELECT EXISTS(SELECT FROM media_versions WHERE {column}=$1 AND status IN ('queued','encoding'))"
-                ))
-                .bind(id)
-                .fetch_one(&mut *tx)
-                .await
-                .map_err(db)?;
-                if busy {
-                    return Err(fail(
-                        StatusCode::CONFLICT,
-                        "Wait until encoding finishes before moving the files.",
-                    ));
-                }
-            }
-            let paths: Vec<String> = files(&mut tx, kind, id)
-                .await?
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect();
-            let shared = shared(&mut tx, id, [&from, &to], &paths).await?;
-            // Refuse up front while either folder is offline or too full.
-            if let Some(problem) = storage(&mut tx, &from, &to).await? {
-                return Err(offline(problem));
-            }
-            let plan = inspect(media, &from, &to, paths)
-                .await
-                .map_err(offline)?
-                .map_err(disk)?;
-            if !shared.is_empty() || !plan.conflicts().is_empty() {
-                return Err((
+            busy_encoding(&mut tx, kind, id).await?;
+            if now.root != moved.root
+                || target.is_none()
+                || sorted_paths(&mut tx, kind, id).await? != moved.paths
+            {
+                return Err(fail(
                     StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": "Some files already exist in the new folder or belong to another title. Nothing was moved.",
-                        "conflicts": summary(&plan, &shared)["conflicts"],
-                    })),
+                    "The title's files changed while they were being moved. Nothing was changed. Try again.",
                 ));
             }
-            if !plan.fits() {
-                return Err(fail(StatusCode::INSUFFICIENT_STORAGE, &short(&plan)));
-            }
-            // No time limit: copying a season across disks takes as long as it takes.
-            let placed = tokio::task::spawn_blocking(move || relocate::place(&plan))
-                .await
-                .map_err(|_| fail(StatusCode::INTERNAL_SERVER_ERROR, "Moving files failed."))?
-                .map_err(disk)?;
-            placement = Some(placed);
         }
-    }
-    // From here on, undo placed files if the database update fails.
-    let update = async {
         let mut sets = vec![];
         if change.quality_profile_id.is_some() {
             sets.push("quality_profile_id=$2");
@@ -511,28 +744,11 @@ pub(crate) async fn apply(
         .bind(change.monitored.unwrap_or(false))
         .execute(&mut *tx)
         .await
+        .map_err(db)?;
+        Ok(())
     };
-    if let Err(e) = update.await {
-        if let Some(placed) = placement {
-            let _ = tokio::task::spawn_blocking(move || relocate::rollback(placed)).await;
-        }
-        return Err(db(e));
-    }
-    let moved = placement.as_ref().map_or(0, |p| p.len());
-    if let Err(e) = tx.commit().await {
-        // The outcome is unknown. Both copies stay, so either state still finds the files.
-        return Err(db(e));
-    }
-    let kept = match placement {
-        Some(placed) => tokio::task::spawn_blocking(move || relocate::cleanup(placed))
-            .await
-            .unwrap_or_default(),
-        None => vec![],
-    };
-    let mut body = read(pool, kind, id, None, None).await?.0;
-    body["moved"] = json!(moved);
-    body["kept"] = json!(kept);
-    Ok(Json(body))
+    checks.await.map_err(Committed::No)?;
+    tx.commit().await.map_err(db).map_err(Committed::Unknown)
 }
 
 #[cfg(test)]

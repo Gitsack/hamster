@@ -6,6 +6,7 @@ pub mod file;
 mod hls;
 mod music;
 pub mod pages;
+pub use music::COVERS;
 mod settings;
 mod subtitles;
 
