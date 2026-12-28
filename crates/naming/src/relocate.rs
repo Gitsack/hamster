@@ -26,7 +26,7 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use uuid::Uuid;
 
@@ -75,6 +75,40 @@ fn same_folder() -> io::Error {
 fn dir_id(dir: &File) -> io::Result<(u64, u64)> {
     let meta = dir.metadata()?;
     Ok((meta.dev(), meta.ino()))
+}
+
+fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "The move was cancelled.")
+}
+
+/// How a running move reports progress and learns that it should stop.
+#[derive(Clone, Copy)]
+pub struct Control<'a> {
+    /// Files placed, bytes copied and syncs done. A caller watching it can
+    /// tell a long copy from stalled storage.
+    pub progress: &'a AtomicU64,
+    /// Checked before every file and every copied chunk.
+    pub cancel: &'a AtomicBool,
+}
+impl Control<'_> {
+    fn check(&self) -> io::Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        Ok(())
+    }
+    fn tick(&self, n: u64) {
+        self.progress.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+/// Sync a copy to disk after this many bytes, so the final sync stays short.
+const SYNC_EVERY: u64 = 256 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// Test stand-in for a file system without hard links.
+    pub(crate) static NO_HARD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn changed() -> io::Error {
@@ -136,11 +170,14 @@ fn split(path: &str) -> io::Result<(Vec<&str>, &str)> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// Device, inode, size and modification time. Not ctime: linking a second
+/// name to an inode changes its ctime, so two names of one file would look
+/// changed after the first was moved.
 struct Identity {
     dev: u64,
     ino: u64,
     size: u64,
-    changed: (i64, i64),
+    modified: (i64, i64),
 }
 impl Identity {
     fn of(meta: &std::fs::Metadata) -> Self {
@@ -148,7 +185,7 @@ impl Identity {
             dev: meta.dev(),
             ino: meta.ino(),
             size: meta.len(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
+            modified: (meta.mtime(), meta.mtime_nsec()),
         }
     }
     fn same_file(&self, other: &Self) -> bool {
@@ -207,11 +244,13 @@ pub struct Plan {
     pub free: u64,
     /// Both folders, or a subfolder in both, are one directory.
     pub same_folder: bool,
+    /// Bytes kept free on the new folder's file system after copying.
+    pub reserve: u64,
 }
 impl Plan {
     /// Whether the new folder can take the copies. Hard links need no space.
     pub fn fits(&self) -> bool {
-        !self.cross_device || self.bytes().saturating_add(RESERVE) <= self.free
+        !self.cross_device || self.bytes().saturating_add(self.reserve) <= self.free
     }
     pub fn count(&self, status: Status) -> usize {
         self.items.iter().filter(|i| i.status == status).count()
@@ -281,13 +320,15 @@ pub fn plan_with(
         if let (Some(a), Some(b)) = (&old_dir, &new_dir) {
             same_folder |= dir_id(a)? == dir_id(b)?;
         }
-        let source = match old_dir {
-            Some(dir) => regular(&dir, name)?.map(|(_, m)| m),
-            None => None,
+        let look = |dir: Option<File>| match dir {
+            Some(dir) => regular(&dir, name).map(|f| f.map(|(_, m)| m)),
+            None => Ok(None),
         };
-        let target = match new_dir {
-            Some(dir) => regular(&dir, name)?.map(|(_, m)| m),
-            None => None,
+        let (source, target) = match (look(old_dir), look(new_dir)) {
+            (Ok(source), Ok(target)) => (source, target),
+            // A symlinked or otherwise odd cover is simply left where it is.
+            _ if optional => continue,
+            (Err(e), _) | (_, Err(e)) => return Err(e),
         };
         let source_id = source.as_ref().map(Identity::of);
         let target_id = target.as_ref().map(Identity::of);
@@ -315,6 +356,7 @@ pub fn plan_with(
         cross_device,
         free,
         same_folder,
+        reserve: RESERVE,
     })
 }
 
@@ -370,9 +412,10 @@ fn stage(
     source: &mut File,
     meta: &std::fs::Metadata,
     dir: &File,
-    progress: &AtomicU64,
+    control: Control,
+    reserve: u64,
 ) -> io::Result<String> {
-    if available(dir)? < meta.len().saturating_add(RESERVE) {
+    if available(dir)? < meta.len().saturating_add(reserve) {
         return Err(full());
     }
     let temp = format!(".hamster-move-{}.part", Uuid::new_v4());
@@ -385,15 +428,23 @@ fn stage(
     .into();
     let result = (|| {
         let mut buffer = vec![0; 1 << 20];
-        let mut written = 0u64;
+        let (mut written, mut unsynced) = (0u64, 0u64);
         loop {
+            control.check()?;
             let n = source.read(&mut buffer)?;
             if n == 0 {
                 break;
             }
             target.write_all(&buffer[..n])?;
             written += n as u64;
-            progress.fetch_add(n as u64, Ordering::Relaxed);
+            unsynced += n as u64;
+            control.tick(n as u64);
+            // Flush as we go: one sync of a whole film can outlast the stall limit.
+            if unsynced >= SYNC_EVERY {
+                target.sync_data()?;
+                unsynced = 0;
+                control.tick(1);
+            }
         }
         if written != meta.len() {
             return Err(changed());
@@ -424,17 +475,26 @@ fn copy(
     meta: &std::fs::Metadata,
     dir: &File,
     name: &str,
-    progress: &AtomicU64,
+    control: Control,
+    reserve: u64,
 ) -> io::Result<()> {
-    let temp = stage(source, meta, dir, progress)?;
+    let temp = stage(source, meta, dir, control, reserve)?;
     publish(dir, &temp, name)
+}
+
+fn link(source_dir: &File, name: &str, target_dir: &File) -> Result<(), Errno> {
+    #[cfg(test)]
+    if NO_HARD_LINKS.get() {
+        return Err(Errno::PERM);
+    }
+    linkat(source_dir, name, target_dir, name, AtFlags::empty())
 }
 
 fn place_one(
     plan: &Plan,
     item: &Item,
     created: &mut Vec<PathBuf>,
-    progress: &AtomicU64,
+    control: Control,
 ) -> io::Result<Placed> {
     let expected = item.source.ok_or_else(changed)?;
     let (parents, name) = split(&item.path)?;
@@ -446,11 +506,12 @@ fn place_one(
     }
     let target_dir = make_dirs(&plan.to, &parents, created)?;
     // linkat never replaces an existing entry.
-    let copied = match linkat(&source_dir, name, &target_dir, name, AtFlags::empty()) {
+    let copied = match link(&source_dir, name, &target_dir) {
         Ok(()) => false,
         Err(Errno::EXIST) => return Err(io::ErrorKind::AlreadyExists.into()),
-        Err(Errno::XDEV | Errno::PERM | Errno::NOTSUP | Errno::MLINK) => {
-            copy(&mut source, &meta, &target_dir, name, progress)?;
+        // Other devices, and file systems without hard links (FAT, many shares).
+        Err(Errno::XDEV | Errno::PERM | Errno::NOTSUP | Errno::MLINK | Errno::NOSYS) => {
+            copy(&mut source, &meta, &target_dir, name, control, plan.reserve)?;
             true
         }
         Err(e) => return Err(e.into()),
@@ -472,18 +533,25 @@ fn place_one(
 
 /// Put every movable file at its destination, or change nothing.
 pub fn place(plan: &Plan) -> io::Result<Placement> {
-    place_watched(plan, &AtomicU64::new(0))
+    let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+    place_watched(
+        plan,
+        Control {
+            progress: &progress,
+            cancel: &cancel,
+        },
+    )
 }
 
-/// Like [`place`], counting files and copied bytes into `progress`, so a
-/// caller can tell a long copy from stalled storage.
-pub fn place_watched(plan: &Plan, progress: &AtomicU64) -> io::Result<Placement> {
-    place_with(plan, progress, |_| Ok(()))
+/// Like [`place`], reporting progress and stopping early once cancelled.
+/// A cancelled move removes what it placed before it returns.
+pub fn place_watched(plan: &Plan, control: Control) -> io::Result<Placement> {
+    place_with(plan, control, |_| Ok(()))
 }
 
 fn place_with(
     plan: &Plan,
-    progress: &AtomicU64,
+    control: Control,
     before: impl Fn(usize) -> io::Result<()>,
 ) -> io::Result<Placement> {
     if plan.same_folder {
@@ -510,9 +578,12 @@ fn place_with(
         .filter(|i| i.status == Status::Move)
         .enumerate()
     {
-        match before(i).and_then(|_| place_one(plan, item, &mut placement.created, progress)) {
+        let next = before(i)
+            .and_then(|_| control.check())
+            .and_then(|_| place_one(plan, item, &mut placement.created, control));
+        match next {
             Ok(placed) => {
-                progress.fetch_add(1, Ordering::Relaxed);
+                control.tick(1);
                 placement.placed.push(placed)
             }
             Err(e) => {
@@ -558,12 +629,28 @@ fn remove_entry(root: &Path, path: &str, expected: &Identity) -> io::Result<()> 
     dir.sync_all()
 }
 
+/// Whether `path` below `root` is still the file `expected` names.
+fn holds(root: &Path, path: &str, expected: &Identity) -> bool {
+    let Ok((parents, name)) = split(path) else {
+        return false;
+    };
+    let Ok(Some(dir)) = open_dir(root).and_then(|r| find_dir(&r, &parents)) else {
+        return false;
+    };
+    matches!(regular(&dir, name), Ok(Some((_, meta)))
+        if Identity::of(&meta).same_file(expected) && meta.len() == expected.size)
+}
+
 /// Undo `place`: remove placed files and the folders it created.
-/// Returns destination paths that could not be removed.
+/// A new name only goes while the old name still holds the original, so
+/// undoing never removes the last copy, whatever happened meanwhile.
+/// Returns destination paths that were kept.
 pub fn rollback(placement: Placement) -> Vec<String> {
     let mut kept = vec![];
     for placed in placement.placed.iter().rev() {
-        if remove_entry(&placement.to, &placed.path, &placed.target).is_err() {
+        if !holds(&placement.from, &placed.path, &placed.source)
+            || remove_entry(&placement.to, &placed.path, &placed.target).is_err()
+        {
             kept.push(placed.path.clone());
         }
     }
@@ -636,13 +723,21 @@ pub fn cleanup(placement: Placement) -> Vec<String> {
 
 #[cfg(test)]
 pub(crate) fn place_failing_at(plan: &Plan, at: usize) -> io::Result<Placement> {
-    place_with(plan, &AtomicU64::new(0), |i| {
-        if i == at {
-            Err(io::Error::other("injected failure"))
-        } else {
-            Ok(())
-        }
-    })
+    let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+    place_with(
+        plan,
+        Control {
+            progress: &progress,
+            cancel: &cancel,
+        },
+        |i| {
+            if i == at {
+                Err(io::Error::other("injected failure"))
+            } else {
+                Ok(())
+            }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -652,7 +747,12 @@ pub(crate) fn copy_for_test(
     dir: &File,
     name: &str,
 ) -> io::Result<()> {
-    copy(source, meta, dir, name, &AtomicU64::new(0))
+    let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+    let control = Control {
+        progress: &progress,
+        cancel: &cancel,
+    };
+    copy(source, meta, dir, name, control, RESERVE)
 }
 
 /// A copy interrupted after staging, as if the process died before publishing.
@@ -662,5 +762,25 @@ pub(crate) fn stage_for_test(
     meta: &std::fs::Metadata,
     dir: &File,
 ) -> io::Result<String> {
-    stage(source, meta, dir, &AtomicU64::new(0))
+    let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
+    stage(
+        source,
+        meta,
+        dir,
+        Control {
+            progress: &progress,
+            cancel: &cancel,
+        },
+        RESERVE,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn stage_with_for_test(
+    source: &mut File,
+    meta: &std::fs::Metadata,
+    dir: &File,
+    control: Control,
+) -> io::Result<String> {
+    stage(source, meta, dir, control, RESERVE)
 }

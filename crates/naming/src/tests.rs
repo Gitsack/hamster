@@ -532,6 +532,141 @@ mod relocate_tests {
     }
 
     #[test]
+    fn rollback_never_removes_the_last_name_left() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let abandoned = relocate::place(&plan).unwrap();
+        // Something else finished the move meanwhile and removed the old names.
+        let retry = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        assert!(relocate::cleanup(relocate::place(&retry).unwrap()).is_empty());
+        assert!(!old.join(FILES[0]).exists());
+        // Undoing the abandoned move must keep the new names, the only ones left.
+        let mut kept = relocate::rollback(abandoned);
+        kept.sort();
+        let mut all = paths(&FILES);
+        all.sort();
+        assert_eq!(kept, all);
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"trailer");
+    }
+
+    #[test]
+    fn hard_linked_files_and_symlinked_covers_do_not_block_a_move() {
+        let (dir, old, new) = setup();
+        let film = old.join("Film (2020)");
+        // Two tracked names of one inode, and two covers sharing another.
+        fs::hard_link(film.join("Film.mkv"), film.join("Film (copy).mkv")).unwrap();
+        fs::write(film.join("folder.jpg"), b"cover").unwrap();
+        fs::hard_link(film.join("folder.jpg"), film.join("cover.jpg")).unwrap();
+        symlink("/etc/hostname", film.join("folder.png")).unwrap();
+        let tracked = paths(&[FILES[0], FILES[1], "Film (2020)/Film (copy).mkv"]);
+        let extras = relocate::Extras(paths(&[
+            "Film (2020)/folder.jpg",
+            "Film (2020)/cover.jpg",
+            "Film (2020)/folder.png",
+        ]));
+        let plan = relocate::plan_with(&dir.0, &old, &new, &tracked, &extras).unwrap();
+        // The symlinked cover is left out rather than failing the whole plan.
+        assert_eq!(plan.count(Status::Move), 5);
+        let placed = relocate::place(&plan).unwrap();
+        assert_eq!(placed.len(), 5);
+        assert!(relocate::cleanup(placed).is_empty());
+        let moved = new.join("Film (2020)");
+        assert_eq!(fs::read(moved.join("Film (copy).mkv")).unwrap(), b"film");
+        assert_eq!(fs::read(moved.join("cover.jpg")).unwrap(), b"cover");
+        assert!(!moved.join("folder.png").exists());
+        assert!(fs::symlink_metadata(film.join("folder.png")).is_ok());
+    }
+
+    fn control<'a>(
+        progress: &'a std::sync::atomic::AtomicU64,
+        cancel: &'a std::sync::atomic::AtomicBool,
+    ) -> relocate::Control<'a> {
+        relocate::Control { progress, cancel }
+    }
+
+    #[test]
+    fn a_cancelled_move_stops_before_the_next_file_and_undoes_itself() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(true));
+        let err = relocate::place_watched(&plan, control(&progress, &cancel)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(fs::read_dir(&new).unwrap().count(), 0);
+        assert_eq!(progress.load(Ordering::Relaxed), 0);
+        // A copy checks between chunks too and leaves no staged file behind.
+        let mut file = fs::File::open(old.join(FILES[0])).unwrap();
+        let meta = file.metadata().unwrap();
+        let target = fs::File::open(&new).unwrap();
+        let staged =
+            relocate::stage_with_for_test(&mut file, &meta, &target, control(&progress, &cancel));
+        assert_eq!(staged.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(hidden(&new), Vec::<String>::new());
+        for path in FILES {
+            assert!(old.join(path).exists());
+        }
+    }
+
+    #[test]
+    fn file_systems_without_hard_links_copy_then_remove_the_originals() {
+        let (dir, old, new) = setup();
+        relocate::NO_HARD_LINKS.set(true);
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = relocate::place(&plan);
+        relocate::NO_HARD_LINKS.set(false);
+        let placed = placed.unwrap();
+        // Copies are new inodes; the originals stay until the commit.
+        let (a, b) = (
+            fs::metadata(old.join(FILES[0])).unwrap(),
+            fs::metadata(new.join(FILES[0])).unwrap(),
+        );
+        assert_ne!(
+            std::os::unix::fs::MetadataExt::ino(&a),
+            std::os::unix::fs::MetadataExt::ino(&b)
+        );
+        assert_eq!(a.modified().unwrap(), b.modified().unwrap());
+        assert!(relocate::cleanup(placed).is_empty());
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"trailer");
+        assert!(!old.join("Film (2020)").exists());
+        assert_eq!(hidden(&new.join("Film (2020)")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn moves_across_devices_copy_for_real() {
+        use std::os::unix::fs::MetadataExt;
+        let (dir, old, _new) = setup();
+        // /dev/shm is a separate tmpfs on Linux. Without one, nothing to test here.
+        let shm = Path::new("/dev/shm");
+        let Ok(meta) = fs::metadata(shm) else {
+            eprintln!("no /dev/shm, skipped");
+            return;
+        };
+        if meta.dev() == fs::metadata(&old).unwrap().dev() {
+            eprintln!("/dev/shm is on the same device, skipped");
+            return;
+        }
+        let real = shm.join(format!("hamster-relocate-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&real).unwrap();
+        let other = dir.0.join("other-disk");
+        let _mount = Mount::new(&other, &real);
+        let mut plan = relocate::plan(&dir.0, &old, &other, &paths(&FILES)).unwrap();
+        assert!(plan.cross_device);
+        // A small /dev/shm cannot hold the usual reserve.
+        plan.reserve = 0;
+        let placed = relocate::place(&plan).unwrap();
+        assert!(relocate::cleanup(placed).is_empty());
+        let result = (
+            fs::read(real.join(FILES[0])).unwrap(),
+            fs::read(real.join(FILES[1])).unwrap(),
+            old.join("Film (2020)").exists(),
+        );
+        fs::remove_dir_all(&real).unwrap();
+        assert_eq!(result, (b"film".to_vec(), b"trailer".to_vec(), false));
+    }
+
+    #[test]
     fn a_crash_before_the_commit_keeps_both_copies_and_a_retry_finishes() {
         let (dir, old, new) = setup();
         let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
