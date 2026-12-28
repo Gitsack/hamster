@@ -7,6 +7,7 @@ import {
   CircleDashed,
   Clock,
   Plus,
+  Send,
   TriangleAlert,
 } from 'lucide-react'
 import type { Api } from './api'
@@ -31,6 +32,7 @@ export type Candidate = {
   image?: string
   overview?: string
   providerId?: string
+  genres?: string[]
 }
 
 const labels: Record<Status, string> = {
@@ -177,6 +179,58 @@ export function useQuickAdd(
   return { mutation, error, ready }
 }
 
+/**
+ * Household members ask through the normal approval flow: save the title to their
+ * watchlist, then move it to their requests. Admins see it under pending requests.
+ */
+export function useQuickRequest(
+  request: Api,
+  section: 'movies' | 'tvshows',
+  onError?: (item: Candidate, message: string) => void
+) {
+  const cache = useQueryClient()
+  const media = section === 'movies' ? 'movie' : 'tv'
+  return useMutation({
+    mutationFn: async (item: Candidate) => {
+      const target = media + '/' + encodeURIComponent(item.providerId!)
+      let saved: unknown
+      try {
+        await request(
+          'watchlist/' + target,
+          {
+            title: Array.from(item.title).slice(0, 255).join(''),
+            year: item.year,
+            posterUrl: item.image && item.image.length <= 512 ? item.image : null,
+            genres: item.genres?.slice(0, 20).map((g) => Array.from(g).slice(0, 64).join('')) ?? [],
+          },
+          undefined,
+          'PUT'
+        )
+      } catch (error) {
+        // Already saved is fine. Anything else surfaces if the request below fails too.
+        saved = error
+      }
+      try {
+        // A one-click request for a show covers all regular seasons.
+        await request(
+          'me/requests/' + target,
+          section === 'tvshows' ? { season: -1 } : {},
+          undefined,
+          'PUT'
+        )
+      } catch (error) {
+        throw saved ?? error
+      }
+    },
+    onSuccess: () => {
+      void cache.invalidateQueries({ queryKey: ['library-status', section] })
+      for (const queryKey of [['explore'], ['recommendations'], ['similar']])
+        void cache.invalidateQueries({ queryKey, refetchType: 'none' })
+    },
+    onError: (e, item) => onError?.(item, (e as Error).message),
+  })
+}
+
 export function StatusAction({
   section,
   title,
@@ -184,6 +238,7 @@ export function StatusAction({
   add,
   busy,
   compact,
+  verb = 'Add',
 }: {
   section: Section
   title: string
@@ -191,6 +246,8 @@ export function StatusAction({
   add?: () => void
   busy?: boolean
   compact?: boolean
+  /** Request for household members, who go through approval. */
+  verb?: 'Add' | 'Request'
 }) {
   const target = statusTarget(section, title, entry)
   if (target)
@@ -204,16 +261,18 @@ export function StatusAction({
   return (
     <button
       className={'status-action primary' + (compact ? ' compact' : '')}
-      aria-label={'Add ' + title}
-      title="Add with the default quality profile"
+      aria-label={verb + ' ' + title}
+      title={
+        verb === 'Add' ? 'Add with the default quality profile' : 'Ask an administrator to add this'
+      }
       disabled={busy}
       onClick={(event) => {
         event.stopPropagation()
         add()
       }}
     >
-      <Plus aria-hidden />
-      {!compact && <span>{busy ? 'Adding…' : 'Add'}</span>}
+      {verb === 'Add' ? <Plus aria-hidden /> : <Send aria-hidden />}
+      {!compact && <span>{busy ? (verb === 'Add' ? 'Adding…' : 'Requesting…') : verb}</span>}
     </button>
   )
 }

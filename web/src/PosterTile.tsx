@@ -20,6 +20,7 @@ type Props = {
   status?: Entry
   add?: () => void
   adding?: boolean
+  verb?: 'Add' | 'Request'
   open: () => void
 }
 
@@ -37,6 +38,7 @@ export function PosterTile({
   status,
   add,
   adding,
+  verb,
   open,
 }: Props) {
   const label = [
@@ -84,7 +86,7 @@ export function PosterTile({
         )
       )}
       {!status && !library && add && (
-        <StatusAction section={section} title={title} add={add} busy={adding} compact />
+        <StatusAction section={section} title={title} add={add} busy={adding} verb={verb} compact />
       )}
     </div>
   )

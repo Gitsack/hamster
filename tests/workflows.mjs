@@ -45,6 +45,24 @@ export async function checkWorkflows(api, db, env, viewer, root, clip) {
     await member('me/requests/movie/456789', {}, 'PUT', 204)
     const approval = { title: 'River', year: 2024, id, externalId: '456789', mediaType: 'movie' }
     await member('requests/approve', approval, 'POST', 403)
+    // Members ask through approval. Adding to the shared library directly stays admin-only.
+    const direct = { kind: 'movies', rootFolderId: root, title: 'Not mine', providerId: '777' }
+    await member('discovery', direct, 'POST', 403)
+    assert.equal((await db.query("SELECT FROM movies WHERE title='Not mine'")).rowCount, 0)
+    const seen = await member('me/library/status?section=movies&ids=456789,777')
+    assert.deepEqual(seen.items['456789'], {
+      status: 'requested',
+      libraryId: id,
+      downloadId: null,
+      files: 0,
+      total: 1,
+    })
+    assert.equal(seen.items['777'], undefined)
+    assert.equal(seen.defaults, null)
+    assert.equal(
+      (await api('me/library/status?section=movies&ids=456789')).defaults.rootFolderId,
+      root
+    )
     await member('automation', undefined, 'GET', 403)
     assert.equal((await api('requests/pending')).items[0].votes, 1)
     assert.equal((await api('requests/approve', approval)).id, id)

@@ -9,7 +9,7 @@ import { DetailStrip } from './DetailStrip'
 import { ExploreFilters, filterQuery, sortOptions } from './ExploreFilters'
 import { ExploreCredits } from './ExploreCredits'
 import { useSetup } from './SetupChecklist'
-import { useLibraryStatus, useQuickAdd, type Candidate } from './LibraryStatus'
+import { useLibraryStatus, useQuickAdd, useQuickRequest, type Candidate } from './LibraryStatus'
 
 type Kind = 'movies' | 'tvshows'
 export type Video = {
@@ -37,6 +37,8 @@ type Props = {
   /** One-click additions; without it, tiles only show their library state. */
   onAdded?: (item: Candidate, id: string) => void
   onAddError?: (item: Candidate, message: string) => void
+  /** Household members get Request, which goes through approval, instead of Add. */
+  requestable?: boolean
 }
 
 export type Browser = Props & {
@@ -163,6 +165,7 @@ function PosterCards({ context, items }: { context: Browser; items: Video[] }) {
     writable,
     onAdded,
     onAddError,
+    requestable,
     saves: { mutation, isSaved },
   } = context
   const matches = previews(context, items)
@@ -171,6 +174,7 @@ function PosterCards({ context, items }: { context: Browser; items: Video[] }) {
     kind,
     matches.map((item) => item.providerId)
   )
+  const ask = useQuickRequest(request, kind, onAddError)
   const quick = useQuickAdd(
     request,
     kind,
@@ -193,11 +197,21 @@ function PosterCards({ context, items }: { context: Browser; items: Video[] }) {
         busy={mutation.isPending}
         status={status.items[item.providerId]}
         add={
-          writable && onAdded && quick.ready(item) ? () => quick.mutation.mutate(item) : undefined
+          !writable
+            ? undefined
+            : onAdded
+              ? quick.ready(item)
+                ? () => quick.mutation.mutate(item)
+                : undefined
+              : requestable
+                ? () => ask.mutate(item)
+                : undefined
         }
         adding={
-          quick.mutation.isPending && quick.mutation.variables?.providerId === item.providerId
+          (quick.mutation.isPending && quick.mutation.variables?.providerId === item.providerId) ||
+          (ask.isPending && ask.variables?.providerId === item.providerId)
         }
+        verb={onAdded ? 'Add' : 'Request'}
         open={() => choose(matches, index)}
       />
     </li>
