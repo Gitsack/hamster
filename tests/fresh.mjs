@@ -326,10 +326,11 @@ try {
     setupSteps(await api('settings/overview'))
       .filter((step) => !step.done)
       .map((step) => step.key)
-  assert.deepEqual(await pending(), ['folders', 'metadata', 'quality', 'indexers', 'clients'])
+  // --init seeds quality profiles, so a fresh install starts one step in.
+  assert.deepEqual(await pending(), ['folders', 'metadata', 'indexers', 'clients'])
   const media = env.HAMSTER_MEDIA_ROOT
   const root = await api('rootfolders', { mediaType: 'movies', path: media, name: 'Movies' })
-  assert.deepEqual(await pending(), ['metadata', 'quality', 'indexers', 'clients'])
+  assert.deepEqual(await pending(), ['metadata', 'indexers', 'clients'])
   const movie = await api(
     'discovery',
     { kind: 'movies', rootFolderId: root.id, title: 'Bright River', year: 2025 },
