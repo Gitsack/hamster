@@ -83,7 +83,33 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
             .execute(&mut *tx)
             .await?;
     }
+    if migrate {
+        genre_names(&mut tx).await?;
+    }
     tx.commit().await?;
+    Ok(())
+}
+
+// TMDB's official English genre names (movie and TV lists; shared IDs agree).
+const TMDB_GENRES: &str = "(VALUES (12,'Adventure'),(14,'Fantasy'),(16,'Animation'),(18,'Drama'),(27,'Horror'),(28,'Action'),(35,'Comedy'),(36,'History'),(37,'Western'),(53,'Thriller'),(80,'Crime'),(99,'Documentary'),(878,'Science Fiction'),(9648,'Mystery'),(10402,'Music'),(10749,'Romance'),(10751,'Family'),(10752,'War'),(10759,'Action & Adventure'),(10762,'Kids'),(10763,'News'),(10764,'Reality'),(10765,'Sci-Fi & Fantasy'),(10766,'Soap'),(10767,'Talk'),(10768,'War & Politics'),(10770,'TV Movie'))";
+
+// Early imports stored TMDB genre IDs instead of names. Idempotent: rows without
+// numeric entries are untouched. Unknown IDs are dropped, duplicates removed.
+async fn genre_names(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+    for table in ["movies", "tv_shows"] {
+        let sql = format!(
+            "UPDATE {table} t SET genres = (
+               SELECT coalesce(json_agg(n ORDER BY o), '[]'::json) FROM (
+                 SELECT n, min(o) o FROM (
+                   SELECT CASE WHEN e.v ~ '^[0-9]+$' THEN (SELECT g.n FROM {TMDB_GENRES} g(i, n) WHERE g.i = e.v::numeric) ELSE e.v END n, e.o
+                   FROM json_array_elements_text(t.genres) WITH ORDINALITY e(v, o)
+                 ) x WHERE n IS NOT NULL GROUP BY n
+               ) y)
+             WHERE json_typeof(t.genres) = 'array'
+               AND EXISTS (SELECT 1 FROM json_array_elements_text(t.genres) e(v) WHERE e.v ~ '^[0-9]+$')"
+        );
+        sqlx::query(&sql).execute(&mut *conn).await?;
+    }
     Ok(())
 }
 
@@ -141,4 +167,49 @@ async fn check_previous(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn numeric_genres_become_names() -> Result<(), sqlx::Error> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await?;
+        let mut conn = pool.acquire().await?;
+        sqlx::raw_sql("CREATE TEMP TABLE movies (LIKE public.movies INCLUDING DEFAULTS);
+        CREATE TEMP TABLE tv_shows (LIKE public.tv_shows INCLUDING DEFAULTS);
+        INSERT INTO tv_shows(title,genres,created_at) VALUES
+          ('ids','[\"18\",\"80\",\"10765\",\"10759\",\"18\",\"999999\"]',now()),
+          ('names','[\"Sci-Fi & Fantasy\",\"Drama\"]',now()),
+          ('none',NULL,now());
+        INSERT INTO movies(title,genres,created_at) VALUES ('film','[28,\"878\",\"Drama\"]',now());")
+            .execute(&mut *conn)
+            .await?;
+        for _ in 0..2 {
+            super::genre_names(&mut conn).await?;
+            let rows = sqlx::query_as::<_, (String, Option<String>)>(
+                "SELECT title, genres::text FROM (SELECT title,genres FROM tv_shows UNION ALL SELECT title,genres FROM movies) a ORDER BY title",
+            )
+            .fetch_all(&mut *conn)
+            .await?;
+            let got: Vec<_> = rows
+                .into_iter()
+                .map(|(t, g)| (t, g.map(|g| g.replace([' ', '\n'], ""))))
+                .collect();
+            assert_eq!(
+                got[0].1.as_deref(),
+                Some("[\"Action\",\"ScienceFiction\",\"Drama\"]")
+            );
+            assert_eq!(
+                got[1].1.as_deref(),
+                Some("[\"Drama\",\"Crime\",\"Sci-Fi&Fantasy\",\"Action&Adventure\"]")
+            );
+            assert_eq!(got[2].1.as_deref(), Some("[\"Sci-Fi&Fantasy\",\"Drama\"]"));
+            assert_eq!(got[3].1, None);
+        }
+        Ok(())
+    }
 }
