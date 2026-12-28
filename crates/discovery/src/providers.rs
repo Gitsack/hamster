@@ -541,6 +541,49 @@ fn card(kind: &str, d: Metadata, reason: &str) -> Option<Value> {
     Some(card)
 }
 
+/// A request card for one album or book, built from the provider's own record so
+/// an approval never trusts the title, cover or creator a member saved.
+pub async fn library_card(pool: &PgPool, kind: &str, external: &str) -> Result<Value, Error> {
+    let category = match kind {
+        "album" => Albums,
+        "book" => Books,
+        _ => return Err(bad("Invalid media type")),
+    };
+    let id = enrich::canonical(category, external)?;
+    let raw = metadata(pool, category, &id, false).await?;
+    let found = if category == Albums {
+        parse(Albums, &raw)
+    } else {
+        work(&raw)
+    };
+    found
+        .and_then(|d| card(kind, d, "Requested"))
+        .ok_or_else(upstream)
+}
+
+/// An Open Library work record. Search rows and work records name fields differently.
+fn work(v: &Value) -> Option<Metadata> {
+    Some(Metadata {
+        title: text(&v["title"])?,
+        provider_id: text(&v["key"]),
+        creator_id: text(&v["authors"][0]["author"]["key"]),
+        year: v["first_publish_date"].as_str().and_then(|s| {
+            s.split(|c: char| !c.is_ascii_digit())
+                .find(|part| part.len() == 4)?
+                .parse()
+                .ok()
+        }),
+        image: v["covers"][0]
+            .as_u64()
+            .map(|n| format!("https://covers.openlibrary.org/b/id/{n}-L.jpg")),
+        overview: match &v["description"] {
+            Value::String(s) => Some(s.clone()),
+            other => text(&other["value"]),
+        },
+        ..Default::default()
+    })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Explore {
@@ -733,6 +776,24 @@ pub async fn video_lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn work_records_become_request_cards() {
+        let raw = json!({"key":"/works/OL5W","title":"Dune","first_publish_date":"August 1, 1965",
+            "authors":[{"author":{"key":"/authors/OL7A"}}],"covers":[42],"description":{"value":"Arrakis"}});
+        let card = card("book", work(&raw).unwrap(), "Requested").unwrap();
+        assert_eq!(card["externalId"], "/works/OL5W");
+        assert_eq!(card["year"], 1965);
+        assert_eq!(card["creatorId"], "/authors/OL7A");
+        assert_eq!(card["overview"], "Arrakis");
+        assert_eq!(
+            card["posterUrl"],
+            "https://covers.openlibrary.org/b/id/42-L.jpg"
+        );
+        let bare = work(&json!({"key":"/works/OL6W","title":"Untitled draft"})).unwrap();
+        assert_eq!((bare.year, bare.image, bare.creator_id), (None, None, None));
+        assert!(work(&json!({"key":"/works/OL7W"})).is_none());
+    }
+
     #[test]
     fn explore_routes_are_bounded_and_media_specific() {
         let path = |kind, params: Value, seed| {

@@ -53,7 +53,15 @@ const descriptions = {
   'me/requests':
     'Admins can see these requests. Moving a title to Saved keeps any shared downloads.',
   'requests/pending':
-    'Approve a request for the shared library. New videos use the default compatible folder and quality profile.',
+    'Approve a request for the shared library. New titles use the default compatible folder and quality profile.',
+}
+// Approval checks these provider IDs before adding a title. Legacy suggestion
+// IDs and unmatched local IDs still need a manual review in Search.
+const verifiable = {
+  movie: /^[1-9]\d{0,8}$/,
+  tv: /^[1-9]\d{0,8}$/,
+  album: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+  book: /^\/works\/OL\d{1,20}W$/,
 }
 function target(item: Target) {
   return item.mediaType + '/' + encodeURIComponent(item.externalId)
@@ -470,7 +478,7 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                     ? 'Requested'
                     : null
             const date = countdown(item.releaseDate)
-            const approve = item.id || video
+            const approve = item.id || verifiable[item.mediaType].test(item.externalId)
             const canRequest = (!item.available && !item.inQueue) || item.mediaType === 'tv'
             const requestOptions = () => {
               setError('')
