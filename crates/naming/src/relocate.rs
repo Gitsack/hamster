@@ -96,6 +96,38 @@ pub fn kept(e: &io::Error) -> Option<&str> {
     e.get_ref()?.downcast_ref::<Kept>().map(|k| k.0.as_str())
 }
 
+/// A move that failed partway, with the new names its rollback had to keep.
+#[derive(Debug)]
+pub struct Partial {
+    pub error: io::Error,
+    pub kept: Vec<String>,
+}
+impl std::fmt::Display for Partial {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{}. The new folder keeps {} file(s) that could not be removed safely: {}",
+            self.error,
+            self.kept.len(),
+            self.kept.join(", ")
+        )
+    }
+}
+impl std::error::Error for Partial {}
+/// The new names a failed move kept, if any. Never dropped silently.
+pub fn kept_after(e: &io::Error) -> Option<&[String]> {
+    e.get_ref()?
+        .downcast_ref::<Partial>()
+        .map(|p| p.kept.as_slice())
+}
+fn partial(error: io::Error, kept: Vec<String>) -> io::Error {
+    if kept.is_empty() {
+        return error;
+    }
+    tracing::warn!(?kept, %error, "a failed move kept files in the new folder");
+    io::Error::new(error.kind(), Partial { error, kept })
+}
+
 /// Device and inode of an open directory.
 fn dir_id(dir: &File) -> io::Result<(u64, u64)> {
     let meta = dir.metadata()?;
@@ -658,14 +690,59 @@ fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
 /// reject such a rename: there the name is hard-linked to its new name and
 /// then unlinked, which never replaces either. With neither, it fails and
 /// the caller keeps the file.
-fn rename_aside(dir: &File, root: &Path, path: &str, from: &str, to: &str) -> io::Result<()> {
+///
+/// NFS can report an error for an unlink that did happen, so a failed unlink
+/// is checked, never answered by removing the new name blindly: that name may
+/// be the only one left. When restoring, the new name is the real one and is
+/// never removed; a hidden extra name is harmless and stays.
+fn rename_aside(
+    dir: &File,
+    root: &Path,
+    path: &str,
+    from: &str,
+    to: &str,
+    restoring: bool,
+) -> io::Result<()> {
     match rename_noreplace(dir, from, dir, to) {
         Ok(()) => (),
         Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
             link_at(dir, from, dir, to)?;
+            let file = |name: &str| match regular(dir, name) {
+                Ok(Some((_, meta))) => Some(Identity::of(&meta)),
+                _ => None,
+            };
+            let linked = file(to);
+            // Only once both names are the same regular file may the old one go.
+            if !matches!((file(from), linked), (Some(a), Some(b)) if a.same_file(&b)) {
+                tracing::warn!(
+                    path,
+                    from,
+                    to,
+                    "a hard link was not the same file, both names kept"
+                );
+                return Err(changed());
+            }
             if let Err(e) = unlink_old(dir, from) {
-                let _ = unlinkat(dir, to, AtFlags::empty());
-                return Err(e.into());
+                match file(from) {
+                    // It did happen: the file now has only its new name.
+                    None => (),
+                    // It did not: the old name is intact. Remove the extra
+                    // name, unless it is the real name being restored.
+                    Some(old) if linked.is_some_and(|l| l.same_file(&old)) => {
+                        if !restoring {
+                            let _ = unlinkat(dir, to, AtFlags::empty());
+                        } else {
+                            tracing::warn!(
+                                path,
+                                from,
+                                "kept a hidden extra name after a failed unlink"
+                            );
+                        }
+                        return Err(e.into());
+                    }
+                    // Something else has the old name now: keep everything.
+                    Some(_) => return Err(e.into()),
+                }
             }
         }
         Err(e) => return Err(e.into()),
@@ -856,8 +933,8 @@ fn place_with(
                 placement.placed.push(placed)
             }
             Err(e) => {
-                rollback(placement);
-                return Err(e);
+                let kept = rollback(placement);
+                return Err(partial(e, kept));
             }
         }
     }
@@ -888,11 +965,11 @@ fn remove_verified(
         return Err(changed());
     }
     let aside = format!(".hamster-check-{}.part", Uuid::new_v4());
-    rename_aside(&dir, root, path, name, &aside)?;
+    rename_aside(&dir, root, path, name, &aside, false)?;
     let still =
         matches!(regular(&dir, &aside), Ok(Some((_, m))) if Identity::of(&m).same_file(expected));
     if !still || !readable(other, path, keep) {
-        if rename_aside(&dir, root, path, &aside, name).is_err() {
+        if rename_aside(&dir, root, path, &aside, name, true).is_err() {
             tracing::error!(path, aside, "could not restore a file after a failed check");
         }
         return Err(changed());

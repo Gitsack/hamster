@@ -1126,3 +1126,25 @@ async fn a_users_copy_in_the_new_folder_blocks_the_move() {
     assert!(!f.media.join("archive/Mine/Film - 720p.mp4").exists());
     f.cleanup(&[]).await;
 }
+
+#[test]
+fn a_failed_move_reports_the_files_its_rollback_kept() {
+    let partial = relocate::Partial {
+        error: std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "Show/S01E02.mkv already exists in the new folder",
+        ),
+        kept: vec!["Show/S01E01.mkv".into()],
+    };
+    let (code, Json(body)) = disk(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        partial,
+    ));
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(body["kept"], json!(["Show/S01E01.mkv"]));
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("Show/S01E02.mkv") && error.contains("Show/S01E01.mkv"),
+        "{error}"
+    );
+}

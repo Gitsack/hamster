@@ -171,6 +171,13 @@ async fn inspect(
 }
 const SAME_FOLDER: &str = "Hamster cannot prove that the new folder is separate storage: it may be the same disk seen twice, a pool or overlay that contains the current folder, or a folder Hamster cannot write to. Nothing was moved. Choose Keep files where they are if the files are already there.";
 fn disk(e: std::io::Error) -> Error {
+    // A failed move that had to keep files: the usual answer plus those files.
+    if relocate::kept_after(&e).is_some() {
+        return match e.into_inner().map(|e| e.downcast::<relocate::Partial>()) {
+            Some(Ok(partial)) => report_kept(disk(partial.error), partial.kept),
+            _ => fail(StatusCode::INTERNAL_SERVER_ERROR, "Moving files failed."),
+        };
+    }
     if relocate::is_same_folder(&e) {
         return invalid(SAME_FOLDER);
     }
@@ -508,13 +515,14 @@ fn busy_error() -> Error {
 /// meanwhile, so the copies are the only ones left. Never silently.
 fn report_kept(mut error: Error, kept: Vec<String>) -> Error {
     if !kept.is_empty() {
-        tracing::warn!(?kept, "a failed move kept copies whose originals are gone");
-        error.1.0["kept"] = json!(kept);
+        tracing::warn!(?kept, "a failed move kept files in the new folder");
         error.1.0["error"] = json!(format!(
-            "{} The new folder keeps {} file(s) whose originals were renamed or removed meanwhile.",
+            "{} The new folder keeps {} file(s) that could not be removed safely: {}.",
             error.1.0["error"].as_str().unwrap_or("The move failed."),
-            kept.len()
+            kept.len(),
+            kept.join(", ")
         ));
+        error.1.0["kept"] = json!(kept);
     }
     error
 }

@@ -954,6 +954,104 @@ mod relocate_tests {
         assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
     }
 
+    /// Run `f` with no-replace renames rejected and these unlink errors queued.
+    fn on_nfs<T>(errors: &[Option<bool>], f: impl FnOnce() -> T) -> T {
+        relocate::NO_NOREPLACE.set(true);
+        relocate::UNLINK_ERRORS.with_borrow_mut(|e| e.extend(errors.iter().copied()));
+        let result = f();
+        relocate::UNLINK_ERRORS.with_borrow_mut(|e| e.clear());
+        relocate::NO_NOREPLACE.set(false);
+        result
+    }
+
+    #[test]
+    fn cleanup_survives_an_unlink_error_that_did_take_effect() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = relocate::place(&plan).unwrap();
+        // The unlink of each old name happens, but the reply says it failed.
+        let kept = on_nfs(&[Some(true), Some(true)], || relocate::cleanup(placed));
+        assert!(kept.is_empty(), "{kept:?}");
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"trailer");
+        assert!(!old.join("Film (2020)").exists());
+    }
+
+    #[test]
+    fn cleanup_keeps_the_original_after_an_unlink_error_that_did_not_take_effect() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = relocate::place(&plan).unwrap();
+        let kept = on_nfs(&[Some(false), Some(false)], || relocate::cleanup(placed));
+        assert_eq!(kept.len(), 2);
+        for path in FILES {
+            assert!(old.join(path).exists() && new.join(path).exists(), "{path}");
+        }
+        // The extra name the fallback made is gone again.
+        assert_eq!(hidden(&old.join("Film (2020)")), Vec::<String>::new());
+    }
+
+    /// Clean up a move whose new folder turns out to be a view of the old one,
+    /// so every original is set aside and then restored.
+    fn restore_on_nfs(errors: &[Option<bool>]) -> (Temp, std::path::PathBuf, Vec<String>) {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = without_hard_links(|| relocate::place(&plan)).unwrap();
+        let _pool = Pool::new(&new, &old);
+        let kept = on_nfs(errors, || relocate::cleanup(placed));
+        (dir, old, kept)
+    }
+
+    #[test]
+    fn a_restore_keeps_the_real_name_after_an_unlink_error_that_did_not_take_effect() {
+        // Set aside fine, then the restore's unlink of the hidden name fails.
+        let (_dir, old, kept) = restore_on_nfs(&[None, Some(false), None, Some(false)]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(old.join(FILES[1])).unwrap(), b"trailer");
+    }
+
+    #[test]
+    fn a_restore_keeps_the_real_name_after_an_unlink_error_that_did_take_effect() {
+        let (_dir, old, kept) = restore_on_nfs(&[None, Some(true), None, Some(true)]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(old.join(FILES[1])).unwrap(), b"trailer");
+        assert_eq!(hidden(&old.join("Film (2020)")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_move_that_fails_partway_reports_what_its_rollback_kept() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        // While the second file is copied, the first one's original disappears
+        // and the user puts a file at the second one's name.
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (seen, first, second) = (calls.clone(), old.join(FILES[0]), new.join(FILES[1]));
+        relocate::AFTER_COPY.set(Some(Box::new(move || {
+            seen.set(seen.get() + 1);
+            if seen.get() == 2 {
+                fs::remove_file(&first).unwrap();
+                fs::write(&second, b"mine").unwrap();
+            }
+        })));
+        let result = without_hard_links(|| relocate::place(&plan));
+        relocate::AFTER_COPY.set(None);
+        let err = result.unwrap_err();
+        // Rollback could not remove the first copy, the only one left. Say so.
+        let message = err.to_string();
+        assert!(
+            message.contains(FILES[1]) && message.contains(FILES[0]),
+            "{message}"
+        );
+        assert_eq!(
+            relocate::kept_after(&err),
+            Some(&[FILES[0].to_string()][..])
+        );
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"mine");
+    }
+
     #[test]
     fn without_a_safe_way_to_remove_them_the_originals_stay_and_are_reported() {
         let (dir, old, new) = setup();
