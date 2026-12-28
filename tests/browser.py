@@ -164,7 +164,8 @@ def check_discovery(page):
     check_width(page)
     page.get_by_role('button',name='Download options').click()
     assert page.get_by_label('Release name').input_value() == 'Long Way Home 2024'
-    assert not requests,requests
+    page.wait_for_function("!document.querySelector('dialog.release-dialog [role=status]')")
+    assert [u for u in requests if '/indexers/search' not in u]==[],requests
     check_width(page)
     page.get_by_label('Close releases').click()
     page.route('**/api/v1/rootfolders',lambda r:r.fulfill(json=[
@@ -532,6 +533,53 @@ def check_release_dialog(page):
     finally:
         page.unroute('**/api/v1/**',mock)
         page.set_viewport_size(original)
+
+def check_release_autosearch(page):
+    from urllib.parse import parse_qs, urlsplit
+
+    searches=[]
+    def indexers(route):
+        q=parse_qs(urlsplit(route.request.url).query)['q'][0]
+        searches.append(q)
+        route.fulfill(json=dict(sources=1,skippedIndexers=[],results=[
+            dict(title=q.replace(' ','.')+'.1080p',token='t'+str(len(searches)),protocol='usenet',indexer='News',size=4500)],clients=[]))
+    page.route('**/api/v1/capabilities',lambda r:r.fulfill(json={'writable':True,'jobs':False,'media':['movies','tv']}))
+    for pat in ('for-you','recommendations/*'):
+        page.route('**/api/v1/'+pat,lambda r:r.fulfill(json={'cards':[],'lanes':[]}))
+    page.route('**/api/v1/watch-providers/*',lambda r:r.fulfill(json={'providers':{},'links':[]}))
+    page.route('**/api/v1/movies/discover?*',lambda r:r.fulfill(json=dict(page=1,totalPages=1,results=[])))
+    page.route('**/api/v1/tvshows/discover?*',lambda r:r.fulfill(json=dict(page=1,totalPages=1,results=[])))
+    page.route('**/api/v1/me/library/status?*',lambda r:r.fulfill(json=dict(items={},defaults={})))
+    page.route('**/api/v1/discovery/search?*',lambda r:r.fulfill(json=[
+        dict(title='Long Way Home',year=2024,providerId='154',overview='A trip across the ocean.')]))
+    page.route('**/api/v1/for-you/extras/movie/*',lambda r:r.fulfill(json={'key':None,'cast':[]}))
+    page.route('**/api/v1/indexers/search?*',indexers)
+    try:
+        # The standalone Direct tab never searches on its own.
+        page.goto('http://127.0.0.1:43337/#/tools/discover/direct')
+        page.get_by_label('Release name').wait_for()
+        page.wait_for_timeout(300)
+        assert not searches,searches
+        page.goto('http://127.0.0.1:43337/#/tools/discover/movies')
+        page.get_by_label('Search catalog').fill('Long way')
+        page.get_by_label('Search catalog').press('Enter')
+        page.locator('.discover-result').click()
+        with page.expect_request('**/api/v1/indexers/search?*'):
+            page.get_by_role('button',name='Download options').click()
+        dialog=page.locator('dialog.release-dialog')
+        dialog.locator('.release-item').wait_for()
+        assert searches==['Long Way Home 2024'],searches
+        assert dialog.get_by_label('Release name').input_value()=='Long Way Home 2024'
+        # The form stays open so the user can refine and search again.
+        dialog.get_by_label('Release name').fill('Long Way Home 4K')
+        dialog.get_by_label('Release name').press('Enter')
+        dialog.get_by_text('Long.Way.Home.4K.1080p',exact=False).wait_for()
+        assert searches==['Long Way Home 2024','Long Way Home 4K'],searches
+        check_width(page)
+    finally:
+        for pat in ('capabilities','for-you','recommendations/*','watch-providers/*','movies/discover?*',
+                    'for-you/extras/movie/*','tvshows/discover?*','me/library/status?*','discovery/search?*','indexers/search?*'):
+            page.unroute('**/api/v1/'+pat)
 
 def check_episode_actions(page):
     from urllib.parse import parse_qs, urlsplit
@@ -1064,6 +1112,128 @@ def check_streaming(page):
     page.unroute('**/api/v1/watch-providers/batch')
     page.unroute('**/api/v1/watch-providers/links?*')
 
+def check_library_status(page):
+    page.route('**/api/v1/capabilities',lambda r:r.fulfill(json={
+        'writable':True,'jobs':False,'media':['movies','tv']}))
+    for pat in ('for-you','recommendations/*'):
+        page.route('**/api/v1/'+pat,lambda r:r.fulfill(json={'cards':[],'lanes':[]}))
+    page.route('**/api/v1/watch-providers/batch',lambda r:r.fulfill(json={'providers':{}}))
+    page.route('**/api/v1/movies/discover?*',lambda r:r.fulfill(json=dict(page=1,totalPages=1,results=[
+        dict(tmdbId=155,title='On the shelf',year=2021)])))
+    page.route('**/api/v1/tvshows/discover?*',lambda r:r.fulfill(json=dict(page=1,totalPages=1,results=[])))
+    page.route('**/api/v1/discovery/search?*',lambda r:r.fulfill(json=[
+        dict(title='Long Way Home',year=2024,providerId='154',image='https://image.tmdb.org/t/p/w500/a.jpg'),
+        dict(title='On the shelf',year=2021,providerId='155'),
+        dict(title='Fetching',year=2022,providerId='156'),
+        dict(title='Half there',year=2023,providerId='157')]))
+    added=set()
+    lookups=[]
+    def status(route):
+        from urllib.parse import parse_qs, urlsplit
+        query=parse_qs(urlsplit(route.request.url).query)
+        body=dict(section=query['section'][0],ids=query['ids'][0].split(','))
+        lookups.append(body['ids'])
+        known={'155':dict(status='available',libraryId='lib155',downloadId=None,files=1,total=1),
+               '156':dict(status='downloading',libraryId='lib156',downloadId='d1',files=0,total=1),
+               '157':dict(status='partial',libraryId='lib157',downloadId=None,files=2,total=5)}
+        if '154' in added:
+            known['154']=dict(status='requested',libraryId='new154',downloadId=None,files=0,total=1)
+        route.fulfill(json=dict(items={k:v for k,v in known.items() if k in body['ids']},
+                                defaults=dict(rootFolderId='films',qualityProfileId='hd')))
+    page.route('**/api/v1/me/library/status?*',status)
+    additions=[]
+    def add(route):
+        additions.append(route.request.post_data_json)
+        added.add('154')
+        route.fulfill(status=201,json=dict(id='new154'))
+    page.route('**/api/v1/discovery',add)
+    page.goto('http://127.0.0.1:43337/#/tools/discover/movies')
+    badge=page.get_by_role('link',name='In library · Open On the shelf',exact=True).first
+    badge.wait_for()
+    assert badge.get_attribute('href')=='#/movies/lib155'
+    page.get_by_label('Search catalog').fill('Long way')
+    page.get_by_label('Search catalog').press('Enter')
+    rows=page.locator('.discover-result')
+    rows.nth(3).wait_for()
+    # One batched lookup covers the whole result page.
+    page.wait_for_function("document.querySelectorAll('.discover-result .library-status').length===3")
+    assert sorted(lookups[-1])==['154','155','156','157'],lookups
+    assert rows.nth(1).locator('.library-status').inner_text()=='In library'
+    assert rows.nth(2).locator('.library-status').inner_text()=='Downloading'
+    assert rows.nth(3).locator('.library-status').inner_text()=='Partially available · 2/5'
+    assert not rows.nth(0).locator('.library-status').count()
+    assert page.get_by_role('link',name='Open On the shelf',exact=True).get_attribute('href')=='#/movies/lib155'
+    assert page.get_by_role('link',name='View progress for Fetching',exact=True).get_attribute('href')=='#/tools/activity?download=d1'
+    assert page.get_by_role('link',name='Open Half there',exact=True).get_attribute('href')=='#/movies/lib157'
+    page.get_by_role('button',name='Add Long Way Home',exact=True).click()
+    page.get_by_role('link',name='Open Long Way Home',exact=True).wait_for()
+    assert rows.nth(0).locator('.library-status').inner_text()=='Requested'
+    assert not page.locator('dialog[open]').count()
+    assert len(additions)==1,additions
+    a=additions[0]
+    assert (a['kind'],a['providerId'],a['title'],a['year'])==('movies','154','Long Way Home',2024),a
+    assert (a['rootFolderId'],a['qualityProfileId'])==('films','hd'),a
+    page.get_by_role('status').filter(has_text='Long Way Home added.').wait_for()
+    assert page.locator('.ws-body').evaluate('el=>el.scrollWidth <= el.clientWidth+1')
+    for pat in ('capabilities','for-you','recommendations/*','watch-providers/batch','movies/discover?*',
+                'tvshows/discover?*','discovery/search?*','me/library/status?*','discovery'):
+        page.unroute('**/api/v1/'+pat)
+
+def check_member_request(page):
+    from urllib.parse import parse_qs, urlsplit
+    def member(route):
+        data=route.fetch().json()
+        route.fulfill(json={**data,'isAdmin':False})
+    page.route('**/api/v1/me',member)
+    page.route('**/api/v1/capabilities',lambda r:r.fulfill(json={'writable':True,'jobs':False,'media':['movies','tv']}))
+    for pat in ('for-you','recommendations/*'):
+        page.route('**/api/v1/'+pat,lambda r:r.fulfill(json={'cards':[],'lanes':[]}))
+    page.route('**/api/v1/watch-providers/batch',lambda r:r.fulfill(json={'providers':{}}))
+    lane=lambda kind:dict(page=1,totalPages=1,results=[dict(tmdbId=301,title=kind+' wish',year=2024),
+                                                       dict(tmdbId=302,title=kind+' owned',year=2023)])
+    page.route('**/api/v1/movies/discover?*',lambda r:r.fulfill(json=lane('Movie')))
+    page.route('**/api/v1/tvshows/discover?*',lambda r:r.fulfill(json=lane('Show')))
+    asked=set()
+    def status(route):
+        ids=parse_qs(urlsplit(route.request.url).query)['ids'][0].split(',')
+        items={'302':dict(status='available',libraryId='lib302',downloadId=None,files=1,total=1)}
+        if '301' in asked:
+            items['301']=dict(status='requested',libraryId=None,downloadId=None,files=0,total=0)
+        route.fulfill(json=dict(items={k:v for k,v in items.items() if k in ids},defaults=None))
+    page.route('**/api/v1/me/library/status?*',status)
+    writes=[]
+    def write(route):
+        req=route.request
+        writes.append((req.method,urlsplit(req.url).path.split('/api/v1/')[1],req.post_data_json))
+        if '/me/requests/' in req.url:
+            asked.add('301')
+        route.fulfill(status=204)
+    for pat in ('watchlist/**','me/requests/**','discovery'):
+        page.route('**/api/v1/'+pat,write)
+    try:
+        for kind,media,label in (('movies','movie','Movie'),('tvshows','tv','Show')):
+            writes.clear()
+            asked.clear()
+            page.goto('http://127.0.0.1:43337/#/tools/discover/'+kind)
+            page.reload()
+            page.get_by_role('heading',name='Explore').wait_for()
+            owned=page.get_by_role('link',name=f'In library · Open {label} owned',exact=True).first
+            owned.wait_for()
+            assert not page.get_by_role('button',name=f'Add {label} wish').count()
+            page.get_by_role('button',name=f'{label} wish · 2024',exact=True).first.hover()
+            page.get_by_role('button',name=f'Request {label} wish',exact=True).first.click()
+            page.locator('.poster-tile .library-status[data-status=requested]').first.wait_for()
+            assert [(m,p) for m,p,_ in writes]==[('PUT',f'watchlist/{media}/301'),('PUT',f'me/requests/{media}/301')],writes
+            assert writes[1][2]==({'season':-1} if media=='tv' else {}),writes
+    finally:
+        for pat in ('me','capabilities','for-you','recommendations/*','watch-providers/batch','movies/discover?*',
+                    'tvshows/discover?*','me/library/status?*','watchlist/**','me/requests/**','discovery'):
+            page.unroute('**/api/v1/'+pat)
+        # Back to the real administrator session.
+        page.goto('http://127.0.0.1:43337/#/')
+        page.reload()
+        page.get_by_label('Library overview').wait_for()
+
 def check_deck(page):
     """Use local provider/player fixtures. Never write to the read-only server."""
     decisions = []
@@ -1369,6 +1539,7 @@ with sync_playwright() as pw:
     check_music_library(p)
     check_activity(p)
     check_release_dialog(p)
+    check_release_autosearch(p)
     check_episode_actions(p)
     check_season_requests(p)
     # The partial-failure scenario deliberately rejects one season request.
@@ -1391,6 +1562,8 @@ with sync_playwright() as pw:
     # The stale-save scenario deliberately returns exactly one conflict.
     errors.remove(('http://127.0.0.1:43337/api/v1/watchlist/movie/414', 409))
     check_deck(p)
+    check_library_status(p)
+    check_member_request(p)
     p.get_by_role('button', name='Open navigation').click()
     p.keyboard.press('Escape')
     p.locator('.nav-drawer').wait_for(state='hidden')

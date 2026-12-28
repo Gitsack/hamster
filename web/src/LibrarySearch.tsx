@@ -11,6 +11,7 @@ import { CatalogPreview, usePreviewSelection } from './Discover'
 // Members have catalog access but cannot run external indexer or provider searches.
 export default function LibrarySearch({ context }: { context: Context }) {
   const [query, setQuery] = useState('')
+  const [notice, setNotice] = useState('')
   const term = useDeferredValue(query.trim().toLowerCase())
   const { request, user, enabled } = context
   const videos = (['movies', 'tvshows'] as const).filter((kind) => enabled.includes(kind))
@@ -108,7 +109,10 @@ export default function LibrarySearch({ context }: { context: Context }) {
             choose={choose}
             added={{}}
             writable={context.writable}
+            requestable
+            onAddError={(item, message) => setNotice(item.title + ': ' + message)}
           />
+          {notice && <p role="alert">{notice}</p>}
           {selected && (
             <CatalogPreview
               saves={context.writable ? saves : undefined}

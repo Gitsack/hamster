@@ -181,3 +181,191 @@ async fn private_requests_and_shared_missing_titles() -> Result<(), sqlx::Error>
     pool.close().await;
     Ok(())
 }
+
+#[test]
+fn library_status_prefers_transfers_then_coverage() {
+    use status::label;
+    assert_eq!(label(1, 1, true, true), "downloading");
+    assert_eq!(label(3, 3, false, false), "available");
+    assert_eq!(label(1, 3, true, false), "partial");
+    assert_eq!(label(0, 3, true, false), "requested");
+    assert_eq!(label(0, 0, false, false), "missing");
+}
+
+async fn lookup(pool: &PgPool, user: Uuid, section: &str, ids: &[&str]) -> Value {
+    let url = format!(
+        "/me/library/status?section={section}&ids={}",
+        ids.join(",").replace('/', "%2F")
+    );
+    call(pool, user, "GET", &url, 200).await
+}
+
+#[tokio::test]
+async fn library_status_rejects_oversized_batches() {
+    let pool = PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/no_database")
+        .unwrap();
+    let many = vec!["1"; 101].join(",");
+    for query in [
+        "section=games&ids=1".to_owned(),
+        format!("section=movies&ids={many}"),
+        "section=movies&ids=1,,2".to_owned(),
+    ] {
+        call(
+            &pool,
+            Uuid::nil(),
+            "GET",
+            &format!("/me/library/status?{query}"),
+            422,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    sqlx::query("SET search_path TO pg_temp, pg_catalog")
+        .execute(&pool)
+        .await?;
+    for name in [
+        "recommendation_feedback",
+        "quality_profiles",
+        "root_folders",
+        "user_settings",
+        "movies",
+        "tv_shows",
+        "seasons",
+        "episodes",
+        "books",
+        "authors",
+        "albums",
+        "artists",
+        "tracks",
+        "downloads",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES)"
+        ))
+        .execute(&pool)
+        .await?;
+    }
+    let movie = |tmdb: &str, file: bool, requested: bool| {
+        sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO movies(tmdb_id,title,has_file,requested,created_at) VALUES($1,'Film',$2,$3,now()) RETURNING id",
+        )
+        .bind(tmdb.to_owned())
+        .bind(file)
+        .bind(requested)
+        .fetch_one(&pool)
+    };
+    let owned = movie("1", true, false).await?;
+    movie("2", false, true).await?;
+    movie("3", false, false).await?;
+    let fetching = movie("4", false, true).await?;
+    let transfer: Uuid = sqlx::query_scalar(
+        "INSERT INTO downloads(title,status,movie_id,created_at) VALUES('Film','downloading',$1,now()) RETURNING id",
+    )
+    .bind(fetching)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query("INSERT INTO downloads(title,status,movie_id,created_at) VALUES('Old','completed',$1,now())")
+        .bind(owned)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,title,created_at)
+        VALUES($1,'movie','5','requested','Wish',now())")
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+    let generic: Uuid = sqlx::query_scalar(
+        "INSERT INTO quality_profiles(name,cutoff,created_at) VALUES('Any',0,now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let film: Uuid = sqlx::query_scalar("INSERT INTO quality_profiles(name,cutoff,media_type,created_at) VALUES('HD',0,'movies',now()) RETURNING id")
+        .fetch_one(&pool)
+        .await?;
+    let root: Uuid = sqlx::query_scalar("INSERT INTO root_folders(name,path,media_type,created_at) VALUES('Films','/films','movies',now()) RETURNING id")
+        .fetch_one(&pool)
+        .await?;
+    let page = lookup(
+        &pool,
+        Uuid::nil(),
+        "movies",
+        &["1", "2", "3", "4", "5", "6"],
+    )
+    .await;
+    let items = &page["items"];
+    assert_eq!(items["1"]["status"], "available");
+    assert_eq!(items["1"]["libraryId"], json!(owned));
+    assert_eq!(items["1"]["downloadId"], Value::Null);
+    assert_eq!(items["2"]["status"], "requested");
+    assert_eq!(items["3"]["status"], "missing");
+    assert_eq!(items["4"]["status"], "downloading");
+    assert_eq!(items["4"]["downloadId"], json!(transfer));
+    // A household request for a title nobody added yet.
+    assert_eq!(items["5"]["status"], "requested");
+    assert_eq!(items["5"]["libraryId"], Value::Null);
+    assert!(items.get("6").is_none(), "{page}");
+    assert_eq!(
+        page["defaults"],
+        json!({"rootFolderId":root,"qualityProfileId":film})
+    );
+    // The admin's saved default wins over the most specific profile.
+    sqlx::query("INSERT INTO user_settings(user_id,default_quality_profile_id,created_at) VALUES($1,$2,now())")
+        .bind(Uuid::nil())
+        .bind(generic)
+        .execute(&pool)
+        .await?;
+    let page = lookup(&pool, Uuid::nil(), "movies", &["1"]).await;
+    assert_eq!(page["defaults"]["qualityProfileId"], json!(generic));
+    let member = lookup(&pool, Uuid::new_v4(), "movies", &["1"]).await;
+    assert_eq!(member["defaults"], Value::Null);
+
+    let show: Uuid = sqlx::query_scalar(
+        "INSERT INTO tv_shows(title,tmdb_id,created_at) VALUES('Skyline','10',now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query("WITH s AS (INSERT INTO seasons(tv_show_id,season_number,created_at) VALUES($1,1,now()) RETURNING id)
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,has_file,air_date,created_at)
+        SELECT $1,s.id,1,n,n=1,current_date - 7 + n*30,now() FROM s, generate_series(1,3) n")
+        .bind(show)
+        .execute(&pool)
+        .await?;
+    // Episode 1 is on disk and aired, episode 2 and 3 have not aired yet.
+    let tv = lookup(&pool, Uuid::nil(), "tvshows", &["10"]).await;
+    assert_eq!(tv["items"]["10"]["status"], "available", "{tv}");
+    sqlx::query("UPDATE episodes SET air_date=current_date - 1")
+        .execute(&pool)
+        .await?;
+    let tv = lookup(&pool, Uuid::nil(), "tvshows", &["10"]).await;
+    assert_eq!(tv["items"]["10"]["status"], "partial");
+    assert_eq!(tv["items"]["10"]["files"], 1);
+    assert_eq!(tv["items"]["10"]["total"], 3);
+
+    let author: Uuid = sqlx::query_scalar(
+        "INSERT INTO authors(name,openlibrary_id,created_at) VALUES('Ann','/authors/OL1A',now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO books(author_id,title,openlibrary_id,has_file,requested,created_at)
+        VALUES($1,'One','/works/OL1W',true,false,now()),($1,'Two','/works/OL2W',false,true,now())",
+    )
+    .bind(author)
+    .execute(&pool)
+    .await?;
+    let books = lookup(&pool, Uuid::nil(), "books", &["/works/OL1W", "/works/OL2W"]).await;
+    assert_eq!(books["items"]["/works/OL1W"]["status"], "available");
+    assert_eq!(books["items"]["/works/OL2W"]["status"], "requested");
+    let authors = lookup(&pool, Uuid::nil(), "authors", &["/authors/OL1A"]).await;
+    assert_eq!(authors["items"]["/authors/OL1A"]["status"], "partial");
+    pool.close().await;
+    Ok(())
+}

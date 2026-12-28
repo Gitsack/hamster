@@ -3,6 +3,7 @@ import type { Api } from './api'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
 import { CoverPreview } from './TrailerButton'
+import { StatusAction, StatusBadge, statusLabel, type Entry } from './LibraryStatus'
 import './poster-tile.css'
 
 type Props = {
@@ -16,6 +17,10 @@ type Props = {
   saved?: boolean
   save?: () => void
   busy?: boolean
+  status?: Entry
+  add?: () => void
+  adding?: boolean
+  verb?: 'Add' | 'Request'
   open: () => void
 }
 
@@ -30,9 +35,17 @@ export function PosterTile({
   saved,
   save,
   busy,
+  status,
+  add,
+  adding,
+  verb,
   open,
 }: Props) {
-  const label = [title, year, library ? 'In library' : saved ? 'Saved' : null]
+  const label = [
+    title,
+    year,
+    statusLabel(status) ?? (library ? 'In library' : saved ? 'Saved' : null),
+  ]
     .filter(Boolean)
     .join(' · ')
   return (
@@ -53,7 +66,9 @@ export function PosterTile({
         </span>
       </button>
       <CoverPreview request={request} section={section} id={id} title={title} openDetails={open} />
-      {library || saved ? (
+      {status ? (
+        <StatusBadge entry={status} link={{ section, title }} />
+      ) : library || saved ? (
         <span className="poster-status" title={library ? 'In library' : 'Saved'}>
           {library ? <Check /> : <BookmarkCheck />}
         </span>
@@ -69,6 +84,9 @@ export function PosterTile({
             <Bookmark />
           </button>
         )
+      )}
+      {!status && !library && add && (
+        <StatusAction section={section} title={title} add={add} busy={adding} verb={verb} compact />
       )}
     </div>
   )

@@ -48,7 +48,7 @@ export function ReleaseDialog({ close, image, ...props }: Props) {
       </div>
       <div className="ws-body">
         <Suspense fallback={<p role="status">Loading…</p>}>
-          <Search {...props} />
+          <Search {...props} autoSearch />
         </Suspense>
       </div>
     </dialog>,
