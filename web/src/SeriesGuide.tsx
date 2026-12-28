@@ -32,7 +32,7 @@ export function NextEpisode({
   show,
 }: {
   rows: DetailRow[]
-  watched?: ReadonlySet<string>
+  watched?: ReadonlyMap<string, string>
   show: (row: DetailRow) => void
 }) {
   const up = nextUp(rows, watched)

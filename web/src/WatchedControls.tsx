@@ -26,14 +26,19 @@ export function useWatchStates(section: Section, context?: Context) {
   )
 }
 
+/** When each episode of a show was watched, by episode. */
 export function useWatchedEpisodes(showId: string, context?: Context) {
   const { data } = useQuery({
     queryKey: ['watched', context?.user.id, 'show', showId],
     enabled: !!context,
     queryFn: ({ signal }) =>
-      context!.request<{ id: string }[]>('user/watched/' + showId, undefined, signal),
+      context!.request<{ id: string; watchedAt: string }[]>(
+        'user/watched/' + showId,
+        undefined,
+        signal
+      ),
   })
-  return useMemo(() => data && new Set(data.map((episode) => episode.id)), [data])
+  return useMemo(() => data && new Map(data.map((e) => [e.id, e.watchedAt])), [data])
 }
 
 export function WatchedMark({ state }: { state?: WatchState }) {

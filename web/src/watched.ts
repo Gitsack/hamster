@@ -47,29 +47,35 @@ export function unwatched(item: LibraryItem, state?: WatchState) {
   return item.hasFile && !state?.watched
 }
 
-/** Everything a season mark covers. Episodes that have not aired stay out. */
+/** Everything a season mark covers. Without a file, an episode must have aired. */
 export function markable(rows: DetailRow[]) {
-  return rows.filter((row) => row.episodeId && (row.available || !(distance(row.airDate) > 0)))
+  return rows.filter((row) => row.episodeId && (row.available || distance(row.airDate) <= 0))
 }
 
 /**
  * The episode to put forward on a show. Once a viewer has started, the first
- * unwatched episode on disk comes before the next air date.
+ * unwatched episode on disk after the one they saw last comes before the next
+ * air date. Gaps before it stay out: earlier seasons were often seen elsewhere.
  */
-export function nextUp(rows: DetailRow[], watched?: ReadonlySet<string>) {
+export function nextUp(rows: DetailRow[], watched?: ReadonlyMap<string, string>) {
   const upcoming = rows
     .filter((r) => r.seasonNumber && distance(r.airDate) >= 0 && !r.available)
     .sort((a, b) => distance(a.airDate) - distance(b.airDate))[0]
+  const ordered = rows
+    .filter((r) => r.seasonNumber && r.episodeId)
+    .sort(
+      (a, b) => a.seasonNumber! - b.seasonNumber! || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0)
+    )
+  let last = -1
+  let latest = -Infinity
+  ordered.forEach((row, index) => {
+    const at = Date.parse(watched?.get(row.episodeId!) ?? '')
+    // Episodes marked together share a date, so the furthest one counts.
+    if (at >= latest) [last, latest] = [index, at]
+  })
   const ready =
-    watched &&
-    rows
-      .filter((r) => r.seasonNumber && r.available && r.episodeId && !watched.has(r.episodeId))
-      .sort(
-        (a, b) =>
-          a.seasonNumber! - b.seasonNumber! || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0)
-      )[0]
-  const started = rows.some((r) => r.episodeId && watched?.has(r.episodeId))
-  return started && ready
+    watched && ordered.slice(last + 1).find((r) => r.available && !watched.has(r.episodeId!))
+  return last >= 0 && ready
     ? { row: ready, ready: true }
     : upcoming
       ? { row: upcoming, ready: false }

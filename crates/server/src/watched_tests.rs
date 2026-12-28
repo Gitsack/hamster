@@ -202,6 +202,58 @@ async fn seasons_change_together_and_clear_positions() {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn one_user_never_changes_another() {
+    let (pool, users) = setup().await;
+    let state = || State(pool.clone());
+    let show_id = id(&pool, "SELECT id FROM tv_shows").await;
+    let episode = id(
+        &pool,
+        "SELECT id FROM episodes WHERE season_number=1 AND episode_number=1",
+    )
+    .await;
+    let put = |user, watched| {
+        change(
+            state(),
+            as_user(user),
+            Json(Change {
+                user_id: user,
+                kind: Kind::Episode,
+                ids: vec![episode],
+                watched,
+            }),
+        )
+    };
+    let view = async |user| {
+        let list = show(state(), as_user(user), Path(show_id)).await;
+        let all = library(state(), as_user(user)).await;
+        (list.unwrap().0, all.unwrap().0)
+    };
+    put(users[0], true).await.unwrap();
+    // Dates differ, so a list that leaks across users cannot look the same.
+    sqlx::query("UPDATE user_watched SET watched_at='2020-01-01'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    put(users[1], true).await.unwrap();
+    let before = view(users[1]).await;
+    assert_eq!(before.0.as_array().unwrap().len(), 1);
+    assert_eq!(before.0[0]["id"], episode.to_string());
+    assert_eq!(
+        before.1["shows"],
+        json!([{"id": show_id, "watched": 1, "available": 3}])
+    );
+    assert_ne!(view(users[0]).await.0, before.0);
+
+    put(users[0], false).await.unwrap();
+    assert_eq!(
+        view(users[0]).await,
+        (json!([]), json!({"movies": [], "shows": []}))
+    );
+    assert_eq!(view(users[1]).await, before);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
 async fn rows_leave_with_their_title() {
     let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
         .await

@@ -41,6 +41,8 @@ function historyFor(
   const key = 'hamster.playback.v1.' + userId
   let recent: Bookmark[] = []
   let saved: Queue | undefined
+  // Changed by hand and not played since. An open player must not undo that.
+  const held = new Set<string>()
   const fresh = (updated: number) => Number.isFinite(updated) && Date.now() - updated < retention
   try {
     const raw = JSON.parse(localStorage.getItem(key) || 'null')
@@ -114,11 +116,16 @@ function historyFor(
       remember()
     },
     remove(src: string) {
+      held.add(src)
       recent = recent.filter((b) => b.src !== src)
       save()
     },
+    played(src: string) {
+      held.delete(src)
+    },
     mark(src: string, start: number, transcode: boolean, total = 0, ended = false) {
       if (!validPath(src) || !Number.isFinite(start) || (!ended && start < 1)) return
+      if (held.has(src)) return
       // The server applies the same rule to mark a movie or episode as watched.
       const watched = /\/(movie|episode)\//.test(src) && total > 0 && start >= total * 0.9
       const finished = ended || watched
@@ -746,6 +753,8 @@ function Transport({
           const node = event.currentTarget
           const elapsed = offset + node.currentTime
           setPosition(elapsed)
+          // Seeking a paused player also lands here.
+          if (!node.paused) journal.played(track.src)
           if (!node.ended && node.currentTime > 0 && Date.now() - lastSaved.current > 5000) {
             lastSaved.current = Date.now()
             journal.mark(track.src, elapsed, source.transcode, total)
