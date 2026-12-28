@@ -60,8 +60,10 @@ pub const STORED: &str = "private, max-age=31536000, immutable";
 /// Cache-Control of the placeholder, so a later visit retries soon.
 pub const FALLBACK: &str = "private, max-age=300";
 /// Neutral tile in place of an image that could not be loaded. It stretches
-/// to the box of a poster, a cover or a backdrop alike.
-const PLACEHOLDER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="342" height="513" viewBox="0 0 2 3" preserveAspectRatio="none"><rect width="2" height="3" fill="#7f7f7f" fill-opacity=".2"/></svg>"##;
+/// to the box of a poster, a cover or a backdrop alike. Its intrinsic size of
+/// one pixel lets the grids show their media icon instead, as they already do
+/// for tiny images.
+const PLACEHOLDER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" viewBox="0 0 1 1" preserveAspectRatio="none"><rect width="1" height="1" fill="#7f7f7f" fill-opacity=".2"/></svg>"##;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

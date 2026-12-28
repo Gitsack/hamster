@@ -911,8 +911,9 @@ def png(width, height):
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
             + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
-ARTWORK_PLACEHOLDER = ('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="450" '
-                       'viewBox="0 0 300 450"><rect width="300" height="450" fill="#8884"/></svg>')
+# Same shape as the server's placeholder: one intrinsic pixel, so tiles show their icon.
+ARTWORK_PLACEHOLDER = ('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" '
+                       'viewBox="0 0 1 1" preserveAspectRatio="none"><rect width="1" height="1" fill="#8884"/></svg>')
 
 def check_artwork(page):
     """Library artwork loads only from Hamster, lazily, with reserved space, and never breaks."""
@@ -968,6 +969,12 @@ def check_artwork(page):
                         return img ? img.complete : !!t.querySelector('svg')})}""",
                     arg=len(remote[section]))
                 assert not third_party, third_party
+                if placeholder:
+                    # Upstream had nothing: every tile falls back to its media icon, none is blank.
+                    assert page.locator('.movie .poster').evaluate_all("""tiles => tiles.every(t =>
+                        !t.querySelector('img') && !!t.querySelector('svg'))"""), section
+                    assert sorted(asked) == sorted((u, 'thumb') for u in remote[section]), asked
+                    continue
                 imgs = page.locator('.movie .poster img').evaluate_all("""imgs => imgs.map(i => ({
                     src: i.currentSrc || i.src, loading: i.getAttribute('loading'),
                     width: i.getAttribute('width'), height: i.getAttribute('height'),
