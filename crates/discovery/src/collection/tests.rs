@@ -63,6 +63,7 @@ async fn aliases_and_guarded_removals() -> Result<(), sqlx::Error> {
         create(
             Extension(kind),
             State(pool.clone()),
+            None,
             Json(serde_json::from_value(data).unwrap()),
         )
     };

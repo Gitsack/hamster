@@ -11,7 +11,7 @@ mod store;
 pub use refresh::run;
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::{delete, get, post},
@@ -37,6 +37,23 @@ fn duplicate() -> Error {
 fn missing() -> Error {
     problem(StatusCode::NOT_FOUND, "Series not found.")
 }
+type Requester = Option<Extension<hamster_auth::User>>;
+
+/// API clients and older pages may omit the profile. Never store null when one fits.
+async fn profile(
+    conn: &mut sqlx::PgConnection,
+    media: &str,
+    chosen: Option<Uuid>,
+    user: Requester,
+) -> Result<Option<Uuid>, Error> {
+    match chosen {
+        Some(id) => Ok(Some(id)),
+        None => hamster_formats::default_profile(conn, media, user.map(|u| u.id))
+            .await
+            .map_err(db),
+    }
+}
+
 fn db(e: sqlx::Error) -> Error {
     if e.as_database_error()
         .is_some_and(|e| e.is_unique_violation())
@@ -153,6 +170,7 @@ fn issue_list(kind: Series, raw: &str) -> Result<Vec<Issue>, Error> {
 
 async fn add_series(
     State(pool): State<PgPool>,
+    user: Requester,
     Json(input): Json<NewSeries>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
     let kind = Series::parse(&input.kind).ok_or_else(|| bad("Unknown series type."))?;
@@ -177,6 +195,7 @@ async fn add_series(
         }
     }
     let mut tx = pool.begin().await.map_err(db)?;
+    let chosen = profile(&mut tx, "books", input.quality_profile_id, user).await?;
     let id = store::series(
         &mut tx,
         &store::NewSeries {
@@ -186,7 +205,7 @@ async fn add_series(
             image: image.as_deref(),
             overview: input.overview.as_deref(),
             root: input.root_folder_id,
-            profile: input.quality_profile_id,
+            profile: chosen,
         },
     )
     .await?;
@@ -273,6 +292,7 @@ struct Audiobook {
 }
 async fn add_audiobook(
     State(pool): State<PgPool>,
+    user: Requester,
     Json(mut input): Json<Audiobook>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
     input.title = input.title.trim().to_owned();
@@ -291,6 +311,7 @@ async fn add_audiobook(
         return Err(bad("Check the narrator, length and year."));
     }
     let mut tx = pool.begin().await.map_err(db)?;
+    input.quality_profile_id = profile(&mut tx, "books", input.quality_profile_id, user).await?;
     let id = store::audiobook(&mut tx, &input).await?;
     tx.commit().await.map_err(db)?;
     Ok((StatusCode::CREATED, Json(json!({"id":id}))))
@@ -310,6 +331,7 @@ struct MusicVideo {
 }
 async fn add_video(
     State(pool): State<PgPool>,
+    user: Requester,
     Json(mut input): Json<MusicVideo>,
 ) -> Result<(StatusCode, Json<Value>), Error> {
     input.title = input.title.trim().to_owned();
@@ -324,6 +346,7 @@ async fn add_video(
         return Err(bad("Enter an artist, a title and an optional year."));
     }
     let mut tx = pool.begin().await.map_err(db)?;
+    input.quality_profile_id = profile(&mut tx, "movies", input.quality_profile_id, user).await?;
     let id = store::video(&mut tx, &input).await?;
     tx.commit().await.map_err(db)?;
     Ok((StatusCode::CREATED, Json(json!({"id":id}))))

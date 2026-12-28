@@ -634,6 +634,8 @@ name = "hamster-discovery"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hamster-auth",
+ "hamster-formats",
  "reqwest",
  "serde",
  "serde_json",
@@ -648,6 +650,8 @@ name = "hamster-editions"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hamster-auth",
+ "hamster-formats",
  "hamster-titles",
  "reqwest",
  "serde",
@@ -663,6 +667,7 @@ name = "hamster-formats"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hamster-auth",
  "regex",
  "serde",
  "serde_json",

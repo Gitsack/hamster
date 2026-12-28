@@ -21,6 +21,7 @@ pub fn router() -> Router<PgPool> {
         .route("/customformats/{id}/profile", post(assign))
         .route("/customformats/{id}/profile/{profile}", delete(unassign))
         .route("/qualityprofiles/{id}/test", post(preview))
+        .route("/qualityprofiles/defaults", get(defaults))
 }
 
 type Error = (StatusCode, Json<Value>);
@@ -212,6 +213,50 @@ async fn test(State(pool): State<PgPool>, Json(sample): Json<Sample>) -> Reply {
         .collect();
     Ok(Json(Value::Array(results)))
 }
+/// Media types that carry a quality profile.
+pub const PROFILE_MEDIA: [&str; 4] = ["movies", "tv", "music", "books"];
+
+/// The profile a new title gets when none is chosen: the user's saved default
+/// when it fits the media type, else the first compatible profile.
+/// Profiles for one media type come before profiles for all of them.
+pub async fn default_profile<'c, E: sqlx::PgExecutor<'c>>(
+    conn: E,
+    media: &str,
+    user: Option<Uuid>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    macro_rules! pick {
+        ($saved:literal) => {
+            concat!(
+                "SELECT id FROM quality_profiles WHERE media_type=$1 OR media_type IS NULL ORDER BY ",
+                $saved,
+                "media_type NULLS LAST,created_at,id LIMIT 1"
+            )
+        };
+    }
+    let query = match user {
+        Some(user) => sqlx::query_scalar(pick!(
+            "coalesce(id=(SELECT default_quality_profile_id FROM user_settings WHERE user_id=$2),false) DESC,"
+        ))
+        .bind(media)
+        .bind(user),
+        None => sqlx::query_scalar(pick!("")).bind(media),
+    };
+    query.fetch_optional(conn).await
+}
+
+/// `{"movies": id, "tv": id, ...}` so clients preselect what the server would apply.
+async fn defaults(
+    State(pool): State<PgPool>,
+    user: Option<axum::Extension<hamster_auth::User>>,
+) -> Reply {
+    let user = user.map(|u| u.id);
+    let mut out = serde_json::Map::new();
+    for media in PROFILE_MEDIA {
+        let id = default_profile(&pool, media, user).await.map_err(db)?;
+        out.insert(media.into(), json!(id));
+    }
+    Ok(Json(Value::Object(out)))
+}
 /// Load once per profile, then score as many release titles as needed.
 pub async fn profile_context(
     pool: &PgPool,
@@ -338,6 +383,89 @@ mod tests {
                 false
             );
         }
+    }
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL with the Hamster schema"]
+    async fn new_titles_get_the_saved_or_first_compatible_profile() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TEMP TABLE quality_profiles (LIKE public.quality_profiles INCLUDING ALL);
+             CREATE TEMP TABLE user_settings (LIKE public.user_settings INCLUDING DEFAULTS);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(default_profile(&pool, "movies", None).await.unwrap(), None);
+        let add = |name: &'static str, media: Option<&'static str>, age: i32| {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO quality_profiles(name,media_type,cutoff,created_at)
+                VALUES($1,$2,1,now()-make_interval(mins=>$3)) RETURNING id",
+            )
+            .bind(name)
+            .bind(media)
+            .bind(age)
+        };
+        let any = add("Any", None, 30).fetch_one(&pool).await.unwrap();
+        let hd = add("HD-1080p", Some("movies"), 20)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let uhd = add("Ultra-HD", Some("movies"), 10)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let tv = add("HD-1080p", Some("tv"), 0)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        // A profile for one media type beats an older one for all, then the oldest wins.
+        assert_eq!(
+            default_profile(&pool, "movies", None).await.unwrap(),
+            Some(hd)
+        );
+        assert_eq!(
+            default_profile(&pool, "music", None).await.unwrap(),
+            Some(any)
+        );
+        let user = Uuid::new_v4();
+        // Without settings, or with a saved default for another media type, fall back.
+        assert_eq!(
+            default_profile(&pool, "movies", Some(user)).await.unwrap(),
+            Some(hd)
+        );
+        sqlx::raw_sql(&format!("INSERT INTO user_settings(user_id,default_quality_profile_id,created_at) VALUES('{user}','{tv}',now())"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            default_profile(&pool, "movies", Some(user)).await.unwrap(),
+            Some(hd)
+        );
+        assert_eq!(
+            default_profile(&pool, "tv", Some(user)).await.unwrap(),
+            Some(tv)
+        );
+        sqlx::query("UPDATE user_settings SET default_quality_profile_id=$1")
+            .bind(uhd)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let me = hamster_auth::User {
+            id: user,
+            full_name: None,
+            email: "admin@example.test".into(),
+            is_admin: true,
+        };
+        let Json(out) = defaults(State(pool.clone()), Some(axum::Extension(me)))
+            .await
+            .unwrap();
+        assert_eq!(out, json!({"movies":uhd,"tv":tv,"music":any,"books":any}));
+        let Json(out) = defaults(State(pool.clone()), None).await.unwrap();
+        assert_eq!(out["movies"], json!(hd));
     }
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL with the Hamster schema"]

@@ -27,7 +27,9 @@ pub async fn init(pool: &PgPool, email: &str) -> Result<(), Box<dyn std::error::
     sqlx::raw_sql(concat!(
         include_str!("schema.sql"),
         "\n",
-        include_str!("sessions.sql")
+        include_str!("sessions.sql"),
+        "\n",
+        include_str!("defaults.sql")
     ))
     .execute(&mut *tx)
     .await?;

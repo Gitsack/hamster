@@ -3,7 +3,7 @@ use sqlx::PgConnection;
 
 pub async fn insert(
     conn: &mut PgConnection,
-    item: &Addition,
+    item: &mut Addition,
     groups: &[Group],
 ) -> Result<Uuid, Error> {
     // Serialize discovery writes, including manual entries without provider IDs.
@@ -11,6 +11,14 @@ pub async fn insert(
         .execute(&mut *conn)
         .await
         .map_err(db)?;
+    // API clients and older pages may omit the profile. Never store null when one fits.
+    if item.quality_profile_id.is_none() {
+        item.quality_profile_id =
+            hamster_formats::default_profile(&mut *conn, item.kind.media(), item.requester)
+                .await
+                .map_err(db)?;
+    }
+    let item = &*item;
     let valid=sqlx::query_scalar::<_,bool>(
         "SELECT EXISTS(SELECT FROM root_folders WHERE id=$1 AND (media_type IS NULL OR media_type=$3))
             AND ($2::uuid IS NULL OR EXISTS(SELECT FROM quality_profiles WHERE id=$2 AND (media_type IS NULL OR media_type=$3)))"
