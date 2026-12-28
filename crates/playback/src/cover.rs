@@ -100,7 +100,7 @@ pub(super) async fn extract(file: File, mime: &str) -> Option<Bytes> {
     image.starts_with(&[0xff, 0xd8]).then(|| image.into())
 }
 
-fn program(name: &str) -> Command {
+pub(super) fn program(name: &str) -> Command {
     let mut cmd = Command::new(name);
     cmd.kill_on_drop(true)
         .env("LC_ALL", "C.UTF-8")
@@ -111,13 +111,13 @@ fn program(name: &str) -> Command {
 }
 
 // Child processes share the offset of the already validated descriptor.
-async fn rewound(file: &File) -> Option<Stdio> {
+pub(super) async fn rewound(file: &File) -> Option<Stdio> {
     let mut file = file.try_clone().await.ok()?;
     file.rewind().await.ok()?;
     Some(file.into_std().await.into())
 }
 
-async fn run(mut cmd: Command, input: Option<Vec<u8>>) -> Option<Vec<u8>> {
+pub(super) async fn run(mut cmd: Command, input: Option<Vec<u8>>) -> Option<Vec<u8>> {
     if input.is_some() {
         cmd.stdin(Stdio::piped());
     }
@@ -168,28 +168,36 @@ async fn thumbnail(image: Vec<u8>) -> Option<Vec<u8>> {
     run(cmd, Some(image)).await
 }
 
-/// libarchive reads the zip, rar and 7z archives used for comics and EPUB.
 async fn first_page(file: &File, epub: bool) -> Option<Vec<u8>> {
+    let names = listing(file).await?;
+    entry(file, choose(&names, epub)?).await
+}
+
+/// libarchive reads the zip, rar and 7z archives used for comics and EPUB.
+pub(super) async fn listing(file: &File) -> Option<String> {
     let mut list = program("bsdtar");
     list.args(["-tf", "-"]).stdin(rewound(file).await?);
-    let names = String::from_utf8(run(list, None).await?).ok()?;
-    let name = choose(&names, epub)?;
-    // The name is a pattern here, so its special characters are escaped.
-    let mut pattern = String::new();
-    for c in name.chars() {
-        if "\\*?[]^$".contains(c) {
-            pattern.push('\\');
-        }
-        pattern.push(c);
-    }
+    String::from_utf8(run(list, None).await?).ok()
+}
+
+pub(super) async fn entry(file: &File, listed: &str) -> Option<Vec<u8>> {
     let mut read = program("bsdtar");
-    read.args(["-xOf", "-", "--", &pattern])
+    // Stop at the first match instead of reading the rest of the archive.
+    read.args(["-xqOf", "-", "--"])
+        .arg(pages::pattern(listed))
         .stdin(rewound(file).await?);
     run(read, None).await
 }
 
 pub(super) fn choose(names: &str, epub: bool) -> Option<&str> {
-    names
+    let pages = sorted(names);
+    let cover = |name: &&&str| epub && name.to_lowercase().contains("cover");
+    pages.iter().find(cover).or(pages.first()).copied()
+}
+
+/// The images of an archive in reading order: page 2 comes before page 10.
+pub(super) fn sorted(names: &str) -> Vec<&str> {
+    let mut pages: Vec<_> = names
         .lines()
         .filter(|name| {
             let lower = name.to_lowercase();
@@ -200,8 +208,25 @@ pub(super) fn choose(names: &str, epub: bool) -> Option<&str> {
                 && !base.starts_with('.')
                 && !lower.starts_with("__macosx/")
         })
-        .min_by_key(|name| {
-            let lower = name.to_lowercase();
-            (epub && !lower.contains("cover"), lower)
-        })
+        .collect();
+    pages.sort_by_cached_key(|name| natural(name));
+    pages
+}
+
+/// Lowercase with every number padded, so plain comparison orders numbers by value.
+fn natural(name: &str) -> String {
+    let mut key = String::new();
+    let mut digits = String::new();
+    for c in name.to_lowercase().chars().chain(['\0']) {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        if !digits.is_empty() {
+            key.push_str(&format!("{:0>20}", digits.trim_start_matches('0')));
+            digits.clear();
+        }
+        key.push(c);
+    }
+    key
 }

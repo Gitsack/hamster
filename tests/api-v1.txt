@@ -141,6 +141,8 @@ GET /playback/movie/:id
 GET /playback/movie/:id/info
 GET /playback/episode/:id
 GET /playback/episode/:id/info
+GET /playback/book/:id/pages
+GET /playback/book/:id/pages/:number
 GET /playback/hls/:sessionId/master.m3u8
 GET /playback/hls/:sessionId/:index.ts
 DELETE /playback/hls/:sessionId

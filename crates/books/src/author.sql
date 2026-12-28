@@ -12,7 +12,9 @@ SELECT jsonb_build_object(
                 CASE WHEN EXISTS(SELECT FROM book_files f WHERE f.book_id = b.id AND f.relative_path ~* '\.(cbz|cbr|cb7|epub|pdf|m4b|m4a|mp3|flac|ogg|opus)$')
                 THEN '/api/v1/playback/artwork/books/' || b.id END),
             'requested', b.requested, 'hasFile', b.has_file, 'seriesName', b.series_name,
-            'seriesPosition', b.series_position
+            'seriesPosition', b.series_position,
+            'file', (SELECT jsonb_build_object('id', f.id, 'path', f.relative_path) FROM book_files f WHERE f.book_id = b.id
+                ORDER BY coalesce(f.date_added, f.created_at) DESC, f.id LIMIT 1)
         ) ORDER BY CASE WHEN a.kind <> 'author' THEN b.series_position END, b.title, b.id)
         FROM books b WHERE b.author_id = a.id
     ), '[]'::jsonb)

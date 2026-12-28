@@ -8,7 +8,16 @@ import { DownloadIndicator } from './DownloadSummary'
 import { CoverAction } from './CoverAction'
 import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
-import { Fragment, Suspense, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  Suspense,
+  lazy,
+  useLayoutEffect,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   ArrowDownToLine,
   LibraryBig,
@@ -52,7 +61,7 @@ import { pageHref, pages, type Page } from './navigation'
 import { useSetup } from './SetupChecklist'
 import './sidebar.css'
 import './tabs.css'
-import { Playback, MediaActions, PlayCollection } from './Player'
+import { Playback, MediaActions, PlayCollection, ReadButton } from './Player'
 import { asDetail, type RecordData } from './catalog'
 import './tab-bar.css'
 
@@ -77,6 +86,11 @@ import { activeKind, detailTitle, isSeries, kindChoices, kindLabels } from './ki
 import { artworkBox, artworkUrl } from './artwork'
 import { useWatchStates, WatchedMark, WatchedToggle } from './WatchedControls'
 import { unwatched, type WatchState } from './watched'
+
+const Reader = lazy(() => import('./Reader'))
+// Back is safe only after moving inside the app. A shared link has nothing before it.
+let moved = false
+addEventListener('hashchange', () => (moved = true))
 
 type Navigation = Pick<Props, 'section' | 'navigate'>
 
@@ -500,7 +514,10 @@ function Related({
             </>
           )
           return (
-            <li key={target?.id ?? row.group + '-' + row.title + '-' + index}>
+            <li
+              key={target?.id ?? row.group + '-' + row.title + '-' + index}
+              className={row.readerFile && 'readable'}
+            >
               {!group && row.group && matches[index - 1]?.group !== row.group && (
                 <h4>{row.group}</h4>
               )}
@@ -510,6 +527,9 @@ function Related({
                 </button>
               ) : (
                 <div className="entry">{content}</div>
+              )}
+              {target && row.readerFile && (
+                <ReadButton row book={target.id} file={row.readerFile} title={row.title} />
               )}
             </li>
           )
@@ -533,9 +553,11 @@ function Details({
   context,
   section,
   navigate,
+  reading,
 }: Navigation & {
   context?: Props['context']
   id: string
+  reading: boolean
   movie?: LibraryItem
   request?: Props['api']
   detail: Props['detail']
@@ -694,6 +716,20 @@ function Details({
           )}
         />
       </RefreshShow.Provider>
+      {reading && item?.readerFile && request && (
+        <Suspense fallback={null}>
+          <Reader
+            key={item.readerFile}
+            file={item.readerFile}
+            item={item}
+            request={request}
+            close={() => {
+              if (moved) history.back()
+              else location.replace('#/' + section + '/' + encodeURIComponent(id))
+            }}
+          />
+        </Suspense>
+      )}
       <dl className="library-facts">
         {facts.map(({ label, value }) => (
           <div key={label}>
@@ -1662,6 +1698,7 @@ export default function App({
             actions={actions}
             section={section}
             navigate={navigate}
+            reading={section === 'books' && location.hash.endsWith('?read')}
           />
         </Sheet>
       )}

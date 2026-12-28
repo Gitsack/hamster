@@ -17,4 +17,5 @@ These formats live in the existing libraries. A `kind` on the author, book or mo
 - Anime is detected for Japanese animation when a show is added or refreshed from TMDB. Change it under **⋯ → Anime matching**. Absolute numbers are counted from the episodes in the library. A show whose release numbering differs from TMDB can be off.
 - An audiobook can be one file or many parts. Each part remembers its own playback position.
 - Without online artwork, the cover comes from the file: the first page of a CBZ, CBR, CB7, EPUB or PDF, embedded audiobook artwork, or a video frame. MangaDex covers pass through the server because MangaDex forbids hotlinking.
+- **Read** opens CBZ, CBR, CB7 and PDF files in the browser, one page at a time or as a vertical strip. Manga starts right to left. Layout, direction and fit are remembered per series on the device, the page per user. Arrow keys and taps on the outer thirds turn pages, a tap in the middle hides the controls. EPUB files can only be downloaded.
 - The Audible catalog API is unofficial and may change. Every format can also be added by hand.

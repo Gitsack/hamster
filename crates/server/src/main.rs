@@ -145,7 +145,7 @@ fn app(
         .layer(middleware::from_fn_with_state(writable, policy))
         .layer(middleware::map_response(
             |mut response: Response| async move {
-                // Relayed covers and cached artwork set their own lifetime.
+                // Relayed covers, cached artwork and book pages set their own lifetime.
                 let cover = response
                     .headers()
                     .get(header::CACHE_CONTROL)
@@ -153,6 +153,7 @@ fn app(
                         v == "private, max-age=2592000"
                             || v == hamster_artwork::STORED
                             || v == hamster_artwork::FALLBACK
+                            || v == hamster_playback::pages::CACHED
                     });
                 if !cover {
                     response.headers_mut().insert(

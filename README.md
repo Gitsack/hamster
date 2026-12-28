@@ -28,7 +28,7 @@ For account recovery, run `bash scripts/reset-password.sh EMAIL` with the writab
 1. Open [Hamster](http://127.0.0.1:3333) and sign in. Use **Settings → Media** to add a movie folder at `/media/movies`.
 2. Use **Search** to add a title manually. A new installation starts with two quality profiles per media type, such as HD-1080p and Ultra-HD for movies. New titles get the first one unless you pick another. API requests without `qualityProfileId` get the same default. Leave Search empty to browse movie and TV suggestions, or use Music → Tracks for online song lookup. Library → Music → Tracks searches local files. Movie and TV lookups use `TMDB_API_KEY` or the key stored in Settings → Media → Libraries.
 3. Place a finished file in `downloads/`. In **Imports**, select the title and preview the copy. Confirm the destination, then open the movie to play it. For existing library files choose **Link in place**.
-4. Use **Dashboard** to resume playback or filter on-disk movies by mood and length. **Customize** arranges the rows on this device. Use **Watchlist** for private saves and shared requests, and **Activity** to follow transfers or review a folder import. Press ⌘K or Ctrl+K to jump to a title, download or setting. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
+4. Use **Dashboard** to resume playback or reading, or filter on-disk movies by mood and length. **Customize** arranges the rows on this device. Use **Watchlist** for private saves and shared requests, and **Activity** to follow transfers or review a folder import. Press ⌘K or Ctrl+K to jump to a title, download or setting. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
 
 ## Local development with existing services
 
@@ -42,7 +42,7 @@ Run `make dev` from the repository root with Node 24, npm and Make on Linux. Use
 
 ## Native setup and migration checks
 
-Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg 7+ with ffprobe. Covers from comic, EPUB and PDF files also need `bsdtar` (libarchive-tools) and `pdftoppm` (poppler-utils). Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
+Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg 7+ with ffprobe. The comic and PDF reader and covers from comic, EPUB and PDF files also need `bsdtar` (libarchive-tools) and `pdftoppm` (poppler-utils). Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
 
 ```bash
 npm --prefix web ci
