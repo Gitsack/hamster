@@ -87,7 +87,6 @@ a.library-status:is(:hover, :focus-visible) {
   height: 28px;
   padding: 0;
   font-size: 0;
-  box-shadow: 0 1px 4px #0003;
 }
 .poster-tile .library-status svg {
   width: 14px;
@@ -98,7 +97,6 @@ a.library-status:is(:hover, :focus-visible) {
   width: 36px;
   padding: 0;
   border-radius: 50%;
-  box-shadow: 0 1px 4px #0003;
 }
 .poster-tile:not(:has(.poster-save, .poster-status)) .status-action.compact {
   right: 6px;
