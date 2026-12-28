@@ -15,7 +15,7 @@ fn old() -> Album {
     Album {
         artist: "Old".into(),
         title: "Die schöne Müllerin".into(),
-        mbids: vec![],
+        ids: Ids::default(),
     }
 }
 
@@ -97,11 +97,11 @@ fn groups_by_album_artist_and_album_not_by_title_prefix() {
     let mut t = tags("Fritz Wunderlich", "Die schöne Müllerin", 1);
     t.album_artist = Some("Old".into());
     assert_eq!(same(t), Verdict::Belongs);
-    // MusicBrainz decides when both sides have it.
+    // The release group decides when both sides have it.
     let mut album = old();
-    album.mbids = vec!["8f4c1d3a-0000-4000-8000-000000000001".into()];
+    album.ids.group = Some(GROUP.into());
     let mut t = tags("Someone", "Other", 1);
-    t.release_group = Some("8F4C1D3A-0000-4000-8000-000000000001".into());
+    t.release_group = Some(GROUP.to_uppercase());
     assert_eq!(verdict(&Identity::of(&t, path), &album), Verdict::Belongs);
     t.release_group = Some("00000000-0000-4000-8000-000000000002".into());
     t.artist = Some("Old".into());
@@ -111,7 +111,7 @@ fn groups_by_album_artist_and_album_not_by_title_prefix() {
     let va = Album {
         artist: "Various Artists".into(),
         title: "Tanzbar".into(),
-        mbids: vec![],
+        ids: Ids::default(),
     };
     assert_eq!(
         verdict(&Identity::of(&tags("Orchester", "Tanzbar", 1), path), &va),
@@ -121,6 +121,110 @@ fn groups_by_album_artist_and_album_not_by_title_prefix() {
         verdict(&Identity::of(&Tags::default(), path), &old()),
         Verdict::Unknown
     );
+}
+
+const GROUP: &str = "8f4c1d3a-0000-4000-8000-000000000001";
+const RELEASE: &str = "8f4c1d3a-0000-4000-8000-000000000002";
+
+// Discovery stores release groups while many files only carry a release id.
+#[test]
+fn releases_and_release_groups_are_never_compared() {
+    let judge = |t: &Tags, album: &Album| verdict(&Identity::of(t, "x.mp3"), album);
+    let mut album = old();
+    album.ids.group = Some(GROUP.into());
+    let mut t = tags("Old", "Die schöne Müllerin", 1);
+    t.release = Some(RELEASE.into());
+    assert_eq!(judge(&t, &album), Verdict::Belongs);
+    // The same text in different fields is not a match either.
+    let mut other = tags("Someone", "Other", 1);
+    other.release = Some(GROUP.into());
+    assert_eq!(judge(&other, &album), Verdict::Foreign);
+    // Another pressing of the album: artist and title decide.
+    album.ids.release = Some("00000000-0000-4000-8000-000000000003".into());
+    assert_eq!(judge(&t, &album), Verdict::Belongs);
+    other.release = album.ids.release.clone();
+    assert_eq!(judge(&other, &album), Verdict::Belongs);
+    // Ids alone, of kinds that do not line up, say nothing.
+    let bare = Tags {
+        release: Some(RELEASE.into()),
+        ..Tags::default()
+    };
+    album.ids.release = None;
+    assert_eq!(judge(&bare, &album), Verdict::Unknown);
+}
+
+#[test]
+fn small_spelling_differences_are_the_same_album() {
+    for (tag, library) in [
+        ("The Wall CD1", "The Wall"),
+        ("The Wall (Disc 2)", "The Wall"),
+        ("The Wall - Disc 2", "Wall"),
+        ("The Wall - Remastered", "The Wall"),
+        ("The Wall - 2011 Remaster", "The Wall"),
+        ("The Wall [Remastered 2011] CD 2", "The Wall"),
+        ("The Wall - Deluxe Edition", "The Wall"),
+        ("1984 (Remastered)", "1984"),
+        ("1984 Remastered", "1984"),
+        ("Summer 1999 Remastered", "Summer 1999"),
+        ("Rattle & Hum", "Rattle and Hum"),
+        ("Die Schöne & das Biest", "Die Schöne und das Biest"),
+        ("Die scho\u{308}ne Mu\u{308}llerin", "Die schöne Müllerin"),
+        ("÷", "÷"),
+    ] {
+        assert!(same_album(tag, library), "{tag} / {library}");
+        assert!(same_album(library, tag), "{library} / {tag}");
+    }
+    for (a, b) in [
+        ("Greatest Hits Vol 1", "Greatest Hits Vol 2"),
+        ("1984", "1989"),
+        ("÷", "×"),
+        ("The Wall", "The Wall Live"),
+        ("Remastered", "Deluxe Edition"),
+        ("", "The Wall"),
+    ] {
+        assert!(!same_album(a, b), "{a} / {b}");
+    }
+    for (credit, artist) in [
+        ("Beatles", "The Beatles"),
+        ("The Beatles", "Beatles"),
+        ("Beatles, The", "The Beatles"),
+        ("Simon & Garfunkel", "Simon and Garfunkel"),
+        ("Various", "Various Artists"),
+        ("VA", "Various Artists"),
+        ("V.A.", "Various"),
+        ("Bjo\u{308}rk", "Björk"),
+        ("The The", "The The"),
+    ] {
+        assert!(same_artist(credit, artist), "{credit} / {artist}");
+    }
+    assert!(!same_artist("Beatles", "Eagles"));
+    assert_eq!(disc_suffix("The Wall CD2"), Some(2));
+    assert_eq!(disc_suffix("Disc 1"), Some(1));
+    assert_eq!(disc_suffix("Apollo 13"), None);
+}
+
+// Real files as MusicBrainz Picard tags them: Vorbis comments, ID3v2 with TXXX
+// frames and MP4 atoms with iTunes freeform fields.
+#[tokio::test]
+async fn reads_tags_from_real_files() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src/regroup/fixtures");
+    for name in ["tagged.flac", "tagged.mp3", "tagged.m4a", "tagged.ogg"] {
+        assert_eq!(
+            read_tags(folder.into(), name.into()).await,
+            Some(Tags {
+                album_artist: Some("Franz Schubert".into()),
+                artist: Some("Fritz Wunderlich".into()),
+                album: Some("Die schöne Müllerin".into()),
+                title: Some("Das Wandern".into()),
+                release_group: Some(GROUP.into()),
+                release: Some(RELEASE.into()),
+                track: Some(3),
+                disc: Some(2),
+            }),
+            "{name}"
+        );
+    }
+    assert_eq!(read_tags(folder.into(), "missing.mp3".into()).await, None);
 }
 
 #[test]
@@ -272,7 +376,7 @@ async fn repair_relinks_or_unlinks_strays_and_is_idempotent() -> Result<(), sqlx
     let preview = regroup(&pool, old, &probe, false).await.unwrap();
     assert_eq!(
         (preview["moved"].as_i64(), preview["unlinked"].as_i64()),
-        (Some(1), Some(3))
+        (Some(1), Some(2))
     );
     let count = || async {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM track_files WHERE album_id=$1")
@@ -293,14 +397,15 @@ async fn repair_relinks_or_unlinks_strays_and_is_idempotent() -> Result<(), sqlx
             .unwrap()["action"]
             .clone()
     };
-    // Schubert track 1 already has a file, so the Schubert copy is unlinked;
-    // the Rumba file goes to Tanzbar track 3, the unreadable one stays.
-    assert_eq!(action("Das Wandern"), "unlink");
+    // Schubert track 1 already has a file and the path names the album title, so
+    // that copy stays; the Rumba file goes to Tanzbar track 3, the unreadable
+    // one stays.
+    assert_eq!(action("Das Wandern"), "keep");
     assert_eq!(action("Rumba"), "move");
     assert_eq!(action("Ouvertüre"), "unlink");
     assert_eq!(action("neue lieder"), "unlink");
     assert_eq!(action("Unreadable"), "keep");
-    assert_eq!(count().await, 1);
+    assert_eq!(count().await, 2);
     let rumba: (Uuid, bool, bool) = sqlx::query_as(
         "SELECT f.album_id,t.has_file,t.track_file_id=f.id FROM track_files f JOIN tracks t ON t.id=f.track_id
          WHERE f.relative_path LIKE '%Rumba%'",
@@ -317,7 +422,7 @@ async fn repair_relinks_or_unlinks_strays_and_is_idempotent() -> Result<(), sqlx
     assert_eq!(
         flags,
         [
-            (1, false, false),
+            (1, true, true),
             (2, false, false),
             (3, false, false),
             (4, false, false),
@@ -372,6 +477,270 @@ async fn repair_relinks_or_unlinks_strays_and_is_idempotent() -> Result<(), sqlx
     }
     assert_eq!(stamp().await, before);
     Ok(())
+}
+
+struct Library(PgPool);
+impl Library {
+    async fn root(&self, path: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO root_folders(name,path,created_at) VALUES ($1,$1,now()) RETURNING id",
+        )
+        .bind(path)
+        .fetch_one(&self.0)
+        .await
+        .unwrap()
+    }
+    /// An album with ten tracks named "Track 1" to "Track 10".
+    async fn album(&self, root: Uuid, artist: &str, title: &str) -> Uuid {
+        let id: Uuid = sqlx::query_scalar(
+            "WITH p AS (INSERT INTO artists(name,root_folder_id,created_at) VALUES ($1,$2,now()) RETURNING id)
+             INSERT INTO albums(artist_id,title,created_at) SELECT id,$3,now() FROM p RETURNING id",
+        )
+        .bind(artist)
+        .bind(root)
+        .bind(title)
+        .fetch_one(&self.0)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO tracks(album_id,title,track_number,created_at) SELECT $1,'Track '||n,n,now() FROM generate_series(1,10) n")
+            .bind(id)
+            .execute(&self.0)
+            .await
+            .unwrap();
+        id
+    }
+    async fn files(&self, album: Uuid, files: Vec<(&str, Tags)>) -> HashMap<Uuid, Option<Tags>> {
+        let mut probe = HashMap::new();
+        for (n, (path, tags)) in files.into_iter().enumerate() {
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO track_files(album_id,track_id,relative_path,size_bytes,created_at)
+                 SELECT $1,id,$2,1,now() FROM tracks WHERE album_id=$1 AND track_number=$3 RETURNING id",
+            )
+            .bind(album)
+            .bind(path)
+            .bind(n as i32 + 1)
+            .fetch_one(&self.0)
+            .await
+            .unwrap();
+            probe.insert(id, Some(tags));
+        }
+        probe
+    }
+    async fn links(&self) -> String {
+        sqlx::query_scalar("SELECT string_agg(concat_ws(' ',relative_path,album_id,track_id),E'\n' ORDER BY relative_path) FROM track_files")
+            .fetch_one(&self.0)
+            .await
+            .unwrap()
+    }
+    /// Applies the repair and returns (action, reason, target root) by path.
+    async fn repair(
+        &self,
+        album: Uuid,
+        probe: &HashMap<Uuid, Option<Tags>>,
+    ) -> Vec<(String, String, Value)> {
+        let preview = regroup(&self.0, album, probe, false).await.unwrap();
+        let applied = regroup(&self.0, album, probe, true).await.unwrap();
+        assert_eq!(preview["files"], applied["files"]);
+        applied["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let text = |key: &str| f[key].as_str().unwrap().to_owned();
+                (
+                    text("action"),
+                    text("reason"),
+                    f["target"]["rootPath"].clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated hamster_smoke database"]
+async fn files_never_move_to_an_album_in_another_library_folder() {
+    let library = Library(isolated().await);
+    let (one, two) = (library.root("/music1").await, library.root("/music2").await);
+    let here = library.album(one, "Old", "Mixed").await;
+    let elsewhere = library.album(two, "Pink Floyd", "The Wall").await;
+    let near = library.album(one, "Orchester", "Tanzbar").await;
+    let files = || {
+        vec![
+            ("stray/a/01.mp3", tags("Pink Floyd", "The Wall", 4)),
+            ("stray/b/02.mp3", tags("Orchester", "Tanzbar", 4)),
+        ]
+    };
+    let probe = library.files(here, files()).await;
+    let result = library.repair(here, &probe).await;
+    assert_eq!(result[0].0, "keep", "{result:?}");
+    assert!(result[0].1.contains("/music2"), "{result:?}");
+    assert_eq!(
+        (result[1].0.as_str(), &result[1].2),
+        ("move", &json!("/music1"))
+    );
+    let links = library.links().await;
+    assert!(links.contains(&format!("a/01.mp3 {here}")), "{links}");
+    assert!(links.contains(&format!("b/02.mp3 {near}")), "{links}");
+    assert!(!links.contains(&elsewhere.to_string()));
+
+    // The same album in both folders: only the one next to the file counts.
+    let twin = library.album(one, "Pink Floyd", "The Wall").await;
+    let result = library.repair(here, &probe).await;
+    assert_eq!(
+        (result[0].0.as_str(), &result[0].2),
+        ("move", &json!("/music1"))
+    );
+    assert!(library.links().await.contains(&format!("a/01.mp3 {twin}")));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated hamster_smoke database"]
+async fn correctly_filed_albums_survive_the_repair() {
+    let library = Library(isolated().await);
+    let root = library.root("/music").await;
+    let released = |artist: &str, album: &str| Tags {
+        release: Some(RELEASE.into()),
+        ..tags(artist, album, 1)
+    };
+    let decomposed = "Die scho\u{308}ne Mu\u{308}llerin";
+    for (artist, title, files) in [
+        // Release id in the file, release group in the library.
+        (
+            "Daybreak",
+            "Coastline",
+            vec![("a/1.mp3", released("Daybreak", "Coastline"))],
+        ),
+        (
+            "The Beatles",
+            "Help!",
+            vec![("b/1.mp3", tags("Beatles", "Help!", 1))],
+        ),
+        (
+            "Simon and Garfunkel",
+            "Bookends",
+            vec![("c/1.mp3", tags("Simon & Garfunkel", "Bookends", 1))],
+        ),
+        (
+            "Pink Floyd",
+            "The Wall",
+            vec![
+                ("d/1.mp3", tags("Pink Floyd", "The Wall CD1", 1)),
+                ("e/1.mp3", tags("Pink Floyd", "The Wall - Remastered", 1)),
+            ],
+        ),
+        (
+            "Various Artists",
+            "Tanzbar",
+            vec![(
+                "f/1.mp3",
+                Tags {
+                    album_artist: Some("Various".into()),
+                    ..tags("Orchester", "Tanzbar", 1)
+                },
+            )],
+        ),
+        (
+            "Franz Schubert",
+            "Die schöne Müllerin",
+            vec![("g/1.mp3", tags("Franz Schubert", decomposed, 1))],
+        ),
+        // Tags nothing like the library, in one folder of their own.
+        (
+            "Queen",
+            "Night at the Opera",
+            vec![
+                ("h/1.mp3", tags("Quen", "Opera Night", 1)),
+                ("h/CD 2/2.mp3", tags("Quen", "Opera Night", 2)),
+                ("h/3.mp3", Tags::default()),
+            ],
+        ),
+        // The path names the album although the tags do not.
+        (
+            "Air",
+            "Moon Safari",
+            vec![
+                (
+                    "i/Air - Moon Safari/1.mp3",
+                    tags("AIR (French Band)", "Moon", 1),
+                ),
+                ("j/2.mp3", tags("Air", "Moon Safari", 2)),
+            ],
+        ),
+        // Only a release id, which cannot be compared.
+        (
+            "Moby",
+            "Play",
+            vec![
+                (
+                    "k/1.mp3",
+                    Tags {
+                        release: Some(RELEASE.into()),
+                        ..Tags::default()
+                    },
+                ),
+                ("l/2.mp3", tags("Moby", "Play", 2)),
+            ],
+        ),
+    ] {
+        let album = library.album(root, artist, title).await;
+        sqlx::query("UPDATE albums SET musicbrainz_release_group_id=gen_random_uuid() WHERE id=$1")
+            .bind(album)
+            .execute(&library.0)
+            .await
+            .unwrap();
+        let probe = library.files(album, files).await;
+        let before = library.links().await;
+        for (action, reason, _) in library.repair(album, &probe).await {
+            assert_eq!(action, "keep", "{title}: {reason}");
+        }
+        assert_eq!(library.links().await, before);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated hamster_smoke database"]
+async fn moves_pick_the_right_disc_and_the_exact_title() {
+    let library = Library(isolated().await);
+    let root = library.root("/music").await;
+    let here = library.album(root, "Old", "Mixed").await;
+    let wall = library.album(root, "Pink Floyd", "The Wall").await;
+    let live = library.album(root, "Pink Floyd", "The Wall (Live)").await;
+    sqlx::query("INSERT INTO tracks(album_id,title,disc_number,track_number,created_at) VALUES ($1,'Hey You',2,1,now())")
+        .bind(wall)
+        .execute(&library.0)
+        .await
+        .unwrap();
+    let probe = library
+        .files(
+            here,
+            vec![
+                ("x/1.mp3", tags("Pink Floyd", "The Wall (Live)", 1)),
+                ("y/2.mp3", tags("Pink Floyd", "The Wall", 1)),
+                ("z/CD 2/3.mp3", tags("Pink Floyd", "The Wall", 1)),
+                ("w/4.mp3", tags("Nobody", "Nothing", 1)),
+            ],
+        )
+        .await;
+    let result = library.repair(here, &probe).await;
+    let actions: Vec<_> = result.iter().map(|r| r.0.as_str()).collect();
+    // Sorted by path: w, x, y, z.
+    assert_eq!(actions, ["unlink", "move", "move", "move"], "{result:?}");
+    assert!(result[0].1.contains("no album in the library matches"));
+    let placed: Vec<(String, Uuid, i32, i32)> = sqlx::query_as(
+        "SELECT f.relative_path,f.album_id,t.disc_number,t.track_number FROM track_files f JOIN tracks t ON t.id=f.track_id ORDER BY 1",
+    )
+    .fetch_all(&library.0)
+    .await
+    .unwrap();
+    assert_eq!(
+        placed,
+        [
+            ("x/1.mp3".to_owned(), live, 1, 1),
+            ("y/2.mp3".to_owned(), wall, 1, 1),
+            ("z/CD 2/3.mp3".to_owned(), wall, 2, 1),
+        ]
+    );
 }
 
 #[tokio::test]

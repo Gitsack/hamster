@@ -21,3 +21,4 @@ hamster-jobs = { path = "../jobs" }
 tokio-stream = "0.1"
 hamster-playback = { path = "../playback" }
 hamster-transcode = { path = "../transcode" }
+unicode-normalization = "0.1"
