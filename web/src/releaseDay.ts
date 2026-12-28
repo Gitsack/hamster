@@ -16,3 +16,12 @@ export function countdown(date?: string | null) {
     })
   if (days > 1) return 'In ' + days + ' days'
 }
+
+export function age(date: string) {
+  const minutes = Math.floor((Date.now() - Date.parse(date)) / 60000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return minutes + 'm ago'
+  if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago'
+  if (minutes < 10080) return Math.floor(minutes / 1440) + 'd ago'
+  return new Date(date).toLocaleDateString()
+}

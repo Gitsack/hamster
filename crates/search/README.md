@@ -48,3 +48,11 @@ Checking upgrades is optional for monitored videos. A single known file must ran
 If Hamster cannot verify the handoff, check the client and Activity before releasing the hold. A send interrupted by a restart can be reset after 15 minutes. A reset makes that title eligible again.
 
 Administrator endpoints use `GET` and `PUT /api/v1/automation` for revision-checked rules, and `POST` to `/api/v1/automation/preview`, `/api/v1/automation/confirm` and `/api/v1/automation/reset` for individual decisions.
+
+## Missing page
+
+These administrator endpoints use the same eligibility rules, lease and decision record as a scheduled check, in every library mode. A check started here also counts toward the scheduler's retry intervals.
+
+- POST `/api/v1/missing/search` with `itemId` checks one title and returns a match or a reason. Confirm a match through `/api/v1/automation/confirm`.
+- POST `/api/v1/missing/search-all` with 1–200 `itemIds` starts one background run. It takes at most 25 eligible titles, longest unchecked first, one at a time with a pause in between. Only libraries set to **Automatic** send matches. The others keep a suggestion for review. The run stops when no indexer answers. GET returns its progress, which does not survive a restart. Each title's result does.
+- GET `/api/v1/missing/cutoff` lists followed videos whose single known file ranks below the profile cutoff.

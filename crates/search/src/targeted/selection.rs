@@ -209,7 +209,7 @@ async fn run(
     Ok((
         StatusCode::OK,
         Json(
-            json!({"skipped":skipped,"found":false,"grabbed":false,"skippedIndexers":data["skippedIndexers"],"message":"No eligible match. Check profile rules, available clients and download history."}),
+            json!({"skipped":skipped,"found":false,"grabbed":false,"sources":data["sources"],"skippedIndexers":data["skippedIndexers"],"message":"No eligible match. Check profile rules, available clients and download history."}),
         ),
     ))
 }
@@ -320,6 +320,19 @@ impl Plan {
 // private watchlist entries. Exclude an active transfer before searching.
 const REQUESTED: &str = include_str!("requested.sql");
 static REQUEST_LOCK: Semaphore = Semaphore::const_new(1);
+/// The queue checks one requested title at a time. Wait for a turn, but not forever.
+async fn turn() -> Result<tokio::sync::SemaphorePermit<'static>, Error> {
+    tokio::time::timeout(Duration::from_secs(20), REQUEST_LOCK.acquire())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Another title is being checked. Try again shortly.",
+            )
+        })
+}
 #[derive(Default, Deserialize)]
 pub(crate) struct Page {
     page: Option<i64>,
@@ -357,12 +370,7 @@ pub(crate) async fn search_requested(
     if !user.is_admin {
         return Err(error(StatusCode::FORBIDDEN, "Administrator required"));
     }
-    let _slot = REQUEST_LOCK.try_acquire().map_err(|_| {
-        error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Another requested item is being checked",
-        )
-    })?;
+    let _slot = turn().await?;
     let (section, route) = if let Some(token) = req.confirm_token {
         if req.item_id.is_some() {
             return Err(stale());

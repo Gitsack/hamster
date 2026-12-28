@@ -369,3 +369,114 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
     pool.close().await;
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn missing_titles_stay_grouped_and_ordered() -> Result<(), sqlx::Error> {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    sqlx::query("SET search_path TO pg_temp, pg_catalog")
+        .execute(&pool)
+        .await?;
+    for name in [
+        "movies",
+        "tv_shows",
+        "episodes",
+        "books",
+        "authors",
+        "albums",
+        "artists",
+        "track_files",
+        "downloads",
+        "app_settings",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES)"
+        ))
+        .execute(&pool)
+        .await?;
+    }
+    // Two shows share a title. Episode 10 sorts before 2 as text, and one season
+    // is longer than a page.
+    sqlx::raw_sql("
+        INSERT INTO tv_shows(title,created_at) VALUES('Skyline',now()),('Skyline',now());
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,requested,air_date,created_at)
+            SELECT id,id,2,n,'Part',true,'2020-01-01',now() FROM tv_shows,generate_series(1,12) n;
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,requested,air_date,created_at)
+            SELECT id,id,1,n,'Part',true,'2020-01-01',now() FROM tv_shows,generate_series(1,18) n;
+        INSERT INTO artists(name,created_at) VALUES('The Atlas',now());
+        INSERT INTO albums(artist_id,title,requested,created_at) SELECT id,t,true,now() FROM artists,unnest(ARRAY['Zenith','Aurora']) t;
+        INSERT INTO artists(name,created_at) VALUES('Aardvark',now());
+        INSERT INTO albums(artist_id,title,requested,created_at) SELECT id,'Nocturne',true,now() FROM artists WHERE name='Aardvark';
+        INSERT INTO movies(title,year,requested,created_at) VALUES('Mist',2020,true,now());
+        INSERT INTO downloads(title,status,movie_id,created_at) SELECT 'Mist',  'downloading',id,now() FROM movies;
+        UPDATE episodes SET last_search_at='2024-05-01' WHERE season_number=1 AND episode_number=1;
+        INSERT INTO app_settings(key,value,created_at,updated_at) SELECT 'searchAttempt:'||id,
+            '{\"attempt\":\"private\",\"phase\":\"skipped\",\"skipped\":{}}',now(),now() FROM albums WHERE title='Aurora';
+        INSERT INTO app_settings(key,value,created_at,updated_at) SELECT 'searchAttempt:'||id,
+            '{\"phase\":\"checking\"}',now(),now()-interval '1 hour' FROM albums WHERE title='Zenith';
+    ")
+    .execute(&pool)
+    .await?;
+    let page = |user: Uuid, offset: u32| {
+        let pool = pool.clone();
+        async move {
+            let url = format!(
+                "/missing?sections=movies,tvshows,albums,books&q=&sort=Media%20Type&offset={offset}"
+            );
+            call(&pool, user, "GET", &url, 200).await
+        }
+    };
+    let first = page(Uuid::nil(), 0).await;
+    let second = page(Uuid::nil(), 50).await;
+    assert_eq!(first["total"], 64);
+    let rows: Vec<Value> = [&first, &second]
+        .iter()
+        .flat_map(|page| page["items"].as_array().unwrap().clone())
+        .collect();
+    let names: Vec<_> = rows[..4].iter().map(|row| row["title"].clone()).collect();
+    assert_eq!(names, ["Aurora", "Zenith", "Nocturne", "Mist"]);
+    assert_eq!(rows[0]["groupTitle"], "The Atlas");
+    assert_eq!(rows[0]["groupTotal"], 2);
+    // Each show is one uninterrupted run, in season and episode order.
+    for show in [&rows[4..34], &rows[34..]] {
+        let order: Vec<_> = show.iter().map(|row| row["subtitle"].clone()).collect();
+        let expected: Vec<_> = (1..=18)
+            .map(|n| format!("S1 E{n} · Part"))
+            .chain((1..=12).map(|n| format!("S2 E{n} · Part")))
+            .collect();
+        assert_eq!(order, expected);
+        assert!(show.iter().all(|row| row["groupId"] == show[0]["groupId"]));
+        // Totals count the whole group, even when a page ends inside it.
+        assert!(show.iter().all(|row| row["groupTotal"] == 30));
+        assert_eq!(show[0]["seasonTotal"], 18);
+        assert_eq!(show[29]["seasonTotal"], 12);
+    }
+    assert_ne!(rows[4]["groupId"], rows[34]["groupId"]);
+    assert_ne!(rows[4]["itemId"], rows[5]["itemId"]);
+    assert_eq!(rows[3]["downloading"], true);
+    assert_eq!(rows[4]["downloading"], false);
+    // Search records, the older episode timestamp, and an abandoned check.
+    assert_eq!(rows[0]["search"]["phase"], "skipped");
+    assert!(rows[0]["search"]["checkedAt"].is_string());
+    assert!(!first.to_string().contains("private"));
+    assert_eq!(rows[1]["search"], Value::Null);
+    assert!(
+        rows[4]["search"]["checkedAt"]
+            .as_str()
+            .unwrap()
+            .starts_with("2024-0")
+    );
+    let member = page(Uuid::new_v4(), 0).await;
+    assert_eq!(member["total"], 64);
+    assert!(
+        member["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["search"].is_null())
+    );
+    Ok(())
+}

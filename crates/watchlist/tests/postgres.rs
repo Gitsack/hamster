@@ -18,6 +18,8 @@ async fn missing_titles_ignore_leading_punctuation_and_articles() -> Result<(), 
     CREATE TEMP TABLE track_files (LIKE public.track_files INCLUDING DEFAULTS);
     CREATE TEMP TABLE books (LIKE public.books INCLUDING DEFAULTS);
     CREATE TEMP TABLE authors (LIKE public.authors INCLUDING DEFAULTS);
+    CREATE TEMP TABLE downloads (LIKE public.downloads INCLUDING DEFAULTS);
+    CREATE TEMP TABLE app_settings (LIKE public.app_settings INCLUDING DEFAULTS);
     INSERT INTO artists(name, monitored, created_at) VALUES ('Artist',false,now());
     INSERT INTO albums(artist_id,title,requested,created_at)
         SELECT id,t,true,now() FROM artists,

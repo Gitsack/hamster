@@ -2,18 +2,23 @@
 //! survive server restarts. Only opaque, short-lived tickets can be dispatched.
 use super::*;
 use serde::Serialize;
+mod wanted;
 
 const CONFIG: &str = "searchAutomation";
 const CANDIDATES: &str = concat!(
     include_str!("../requested.sql"),
-    include_str!("candidates.sql")
+    include_str!("candidates.sql"),
+    include_str!("next.sql")
 );
+const UNANSWERED: &str = "No indexer answered. Check them in Settings.";
 const LIBRARIES: [(&str, &str); 4] = [
     ("movies", "movies"),
     ("tvshows", "tv"),
     ("albums", "music"),
     ("books", "books"),
 ];
+/// Only video qualities have an order to compare against a cutoff.
+const UPGRADABLE: [&str; 2] = ["movies", "tvshows"];
 type Response = Result<Json<Value>, Error>;
 
 pub(crate) fn router() -> Router<PgPool> {
@@ -22,6 +27,7 @@ pub(crate) fn router() -> Router<PgPool> {
         .route("/automation/preview", post(preview))
         .route("/automation/confirm", post(confirm))
         .route("/automation/reset", post(reset))
+        .merge(wanted::router())
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default)]
@@ -50,6 +56,22 @@ struct Settings {
 impl Settings {
     fn rule(&self, section: &str) -> Rule {
         self.rules.get(section).copied().unwrap_or_default()
+    }
+    /// An administrator asked for this title, so look at every library. The saved
+    /// modes still decide whether a match may be sent without a confirmation.
+    fn on_request(self, user: Uuid) -> Self {
+        let rule = |section: &str| Rule {
+            mode: Mode::Assisted,
+            upgrades: UPGRADABLE.contains(&section),
+        };
+        Self {
+            revision: self.revision,
+            owner: user,
+            rules: LIBRARIES
+                .iter()
+                .map(|(section, _)| (section.to_string(), rule(section)))
+                .collect(),
+        }
     }
 }
 
@@ -85,8 +107,7 @@ async fn configure(
             .any(|(s, _)| !change.rules.contains_key(*s))
         || change.rules.iter().any(|(k, r)| {
             (r.mode == Mode::Automatic && !change.confirm_automatic)
-                || (r.upgrades
-                    && (r.mode == Mode::Manual || !matches!(k.as_str(), "movies" | "tvshows")))
+                || (r.upgrades && (r.mode == Mode::Manual || !UPGRADABLE.contains(&k.as_str())))
         })
     {
         return Err(error(
@@ -168,6 +189,8 @@ type Candidate = (
 pub(super) struct Check {
     revision: Uuid,
     attempt: Uuid,
+    /// The administrator who asked for this title, whatever the library mode.
+    on_request: Option<Uuid>,
     row: Candidate,
 }
 
@@ -268,7 +291,10 @@ impl Check {
         scope: Scope,
         title: &str,
     ) -> Result<(), Error> {
-        let config = settings(conn).await?;
+        let mut config = settings(conn).await?;
+        if let Some(user) = self.on_request {
+            config = config.on_request(user);
+        }
         if config.revision != self.revision
             || !sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS(SELECT FROM app_settings s JOIN users u ON u.id=$3 AND u.is_admin
@@ -372,6 +398,19 @@ const VIDEO: [&str; 9] = [
     "HDTV 720p",
     "DVD",
 ];
+fn quality_order(items: &Value) -> Vec<u64> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["id"].as_u64())
+        .collect()
+}
+/// The position of a file's quality, when the profile places it after the cutoff.
+fn below_cutoff(order: &[u64], quality: &Value, cutoff: i32) -> Option<usize> {
+    let stop = order.iter().position(|&id| id == cutoff as u64)?;
+    rank_of(order, quality).filter(|&rank| rank > stop)
+}
 fn rank_of(order: &[u64], quality: &Value) -> Option<usize> {
     let id = VIDEO.iter().position(|&s| quality == s)? as u64 + 1;
     order.iter().position(|&i| i == id)
@@ -383,12 +422,7 @@ impl Guard {
             return Err(stale());
         }
         let section = ctx.scope.item.section;
-        let order = ctx.profile["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v["id"].as_u64())
-            .collect::<Vec<_>>();
+        let order = quality_order(&ctx.profile["items"]);
         let upgrade = if let (Some(baseline), Some(cutoff)) = (&check.row.6, check.row.7) {
             let current = hamster_formats::evaluate_release(
                 baseline,
@@ -397,13 +431,9 @@ impl Guard {
                 &ctx.profile,
                 &ctx.formats,
             );
-            let rank = rank_of(&order, &current["quality"]["name"]);
-            let stop = order.iter().position(|&id| id == cutoff as u64);
-            match (rank, stop) {
-                (Some(r), Some(target)) if r > target => {
-                    Some((current["score"].as_i64().ok_or_else(stale)?, r))
-                }
-                _ => {
+            match below_cutoff(&order, &current["quality"]["name"], cutoff) {
+                Some(rank) => Some((current["score"].as_i64().ok_or_else(stale)?, rank)),
+                None => {
                     return Err(error(
                         StatusCode::CONFLICT,
                         "Already at cutoff or current quality is unknown.",
@@ -470,13 +500,33 @@ async fn preview(
     Extension(user): Extension<User>,
     Json(req): Json<Inspect>,
 ) -> Response {
-    inspect(&pool, Some(user), req.item_id).await
+    inspect(&pool, Trigger::Preview(user), req.item_id).await
 }
 
-async fn inspect(pool: &PgPool, actor: Option<User>, item: Option<Uuid>) -> Response {
-    let scheduled = actor.is_none();
+#[derive(Clone)]
+enum Trigger {
+    /// The background loop, limited to libraries with automation on.
+    Schedule,
+    /// Automation settings, also limited to those libraries.
+    Preview(User),
+    /// One title from the Missing page. Shows a match for confirmation.
+    Search(User),
+    /// Several titles from the Missing page. Follows the library mode.
+    Batch(User),
+}
+
+async fn inspect(pool: &PgPool, trigger: Trigger, item: Option<Uuid>) -> Response {
+    let scheduled = matches!(trigger, Trigger::Schedule);
     let mut tx = pool.begin().await.map_err(db)?;
-    if !sqlx::query_scalar::<_, bool>(
+    if matches!(trigger, Trigger::Search(_) | Trigger::Batch(_)) {
+        // Held only while a title is chosen. Wait instead of dropping the request.
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('hamster.searchAutomation', 2))",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    } else if !sqlx::query_scalar::<_, bool>(
         "SELECT pg_try_advisory_xact_lock(hashtextextended('hamster.searchAutomation', 2))",
     )
     .fetch_one(&mut *tx)
@@ -485,7 +535,17 @@ async fn inspect(pool: &PgPool, actor: Option<User>, item: Option<Uuid>) -> Resp
     {
         return Err(error(StatusCode::CONFLICT, "Another check is starting."));
     }
-    let config = settings(&mut tx).await?;
+    let mut config = settings(&mut tx).await?;
+    let rules = config.rules.clone();
+    let (actor, on_request) = match trigger.clone() {
+        Trigger::Schedule => (None, None),
+        Trigger::Preview(user) => (Some(user), None),
+        Trigger::Search(user) | Trigger::Batch(user) => {
+            config = config.on_request(user.id);
+            let id = user.id;
+            (Some(user), Some(id))
+        }
+    };
     let none = || {
         Ok(Json(
             json!({"found":false,"message":"No eligible title. Check requests, library modes and quality profiles, or wait for the next retry."}),
@@ -500,8 +560,12 @@ async fn inspect(pool: &PgPool, actor: Option<User>, item: Option<Uuid>) -> Resp
     let Some(row) = candidate(&mut tx, &config, item, None).await? else {
         return none();
     };
-    let mode = config.rule(&row.0).mode;
+    let rule = rules.get(&row.0).copied().unwrap_or_default();
+    let unattended = rule.mode == Mode::Automatic
+        && (row.5.is_none() || rule.upgrades)
+        && matches!(trigger, Trigger::Schedule | Trigger::Batch(_));
     let check = Check {
+        on_request,
         revision: config.revision,
         attempt: Uuid::new_v4(),
         row,
@@ -557,6 +621,13 @@ async fn inspect(pool: &PgPool, actor: Option<User>, item: Option<Uuid>) -> Resp
         Ok((_, Json(data))) => data,
         Err((_, Json(reason))) => json!({"found":false,"message":reason["error"]}),
     };
+    if data["found"] == false
+        && data["sources"].as_u64().is_some_and(|sources| {
+            sources == data["skippedIndexers"].as_array().map_or(0, Vec::len) as u64
+        })
+    {
+        data = json!({"found":false,"message":UNANSWERED});
+    }
     data["title"] = json!(check.row.3);
     data["upgrade"] = json!(check.upgrade());
     check
@@ -570,7 +641,7 @@ async fn inspect(pool: &PgPool, actor: Option<User>, item: Option<Uuid>) -> Resp
             &data,
         )
         .await?;
-    if scheduled && mode == Mode::Automatic && data["found"] == true {
+    if unattended && data["found"] == true {
         let token = serde_json::from_value(data["confirmToken"].clone()).map_err(|_| stale())?;
         if hamster_jobs::monitor_status()["paused"] != true {
             return dispatch_checked(pool, user, token).await;
@@ -608,12 +679,13 @@ async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
     let changed = sqlx::query_scalar::<_, Value>(
         "UPDATE app_settings SET value=value||'{\"phase\":\"sending\"}'::jsonb,updated_at=now()
   WHERE key=$1 AND value->>'attempt'=$2 AND value->>'phase'='suggested'
-  AND EXISTS(SELECT FROM app_settings WHERE key=$3 AND value->>'revision'=$4) RETURNING value",
+  AND coalesce((SELECT value->>'revision' FROM app_settings WHERE key=$3),$5)=$4 RETURNING value",
     )
     .bind(key(check.item_id()))
     .bind(check.attempt.to_string())
     .bind(CONFIG)
     .bind(check.revision.to_string())
+    .bind(Uuid::nil().to_string())
     .fetch_optional(pool)
     .await
     .map_err(db)?
@@ -663,7 +735,7 @@ pub async fn run_automation(pool: PgPool) {
         if hamster_jobs::monitor_status()["paused"] == true {
             continue;
         }
-        if let Err((code, _)) = inspect(&pool, None, None).await {
+        if let Err((code, _)) = inspect(&pool, Trigger::Schedule, None).await {
             eprintln!("Hamster automation check did not finish ({code})");
         }
     }
@@ -717,9 +789,12 @@ mod tests {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
-async fn scheduler_respects_consent_history_and_upgrade_cutoff() -> Result<(), sqlx::Error> {
+/// Empty copies of the tables a check touches, visible to one connection. Keep
+/// the guard: checks share a database lock, a queue and the current run.
+#[cfg(test)]
+async fn temporary_library() -> Result<(PgPool, impl Drop), sqlx::Error> {
+    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let serial = SERIAL.lock().await;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
@@ -760,6 +835,13 @@ async fn scheduler_respects_consent_history_and_upgrade_cutoff() -> Result<(), s
         .execute(&pool)
         .await?;
     }
+    Ok((pool, serial))
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn scheduler_respects_consent_history_and_upgrade_cutoff() -> Result<(), sqlx::Error> {
+    let (pool, _serial) = temporary_library().await?;
     let mock=Router::new().route("/api",get(||async{r#"<rss><channel>
  <item><title>River.2024.1080p.WEB</title><enclosure length="123" url="/file?apikey=private"/></item>
  <item><title>River.2024.720p.WEB</title><enclosure length="123" url="/file?apikey=private"/></item>
@@ -784,7 +866,7 @@ async fn scheduler_respects_consent_history_and_upgrade_cutoff() -> Result<(), s
     sqlx::query("INSERT INTO users(id,email,password,is_admin,created_at) VALUES($1,'admin@test','none',true,now())").bind(user.id).execute(&pool).await?;
     sqlx::raw_sql("INSERT INTO quality_profiles(name,media_type,cutoff,items,created_at) VALUES('HD','movies',5,'[{\"id\":5,\"allowed\":true},{\"id\":6,\"allowed\":true}]',now());
  INSERT INTO movies(title,year,quality_profile_id,requested,created_at) SELECT 'River',2024,id,true,now() FROM quality_profiles;").execute(&pool).await?;
-    let schedule = || inspect(&pool, None, None);
+    let schedule = || inspect(&pool, Trigger::Schedule, None);
     assert_eq!(schedule().await.unwrap().0["found"], false);
     let save = |revision, mode, confirm_automatic| {
         configure(

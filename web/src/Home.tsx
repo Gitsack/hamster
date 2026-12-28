@@ -8,6 +8,7 @@ import type { Context } from './Tools'
 import { DownloadSummary } from './DownloadSummary'
 import { DetailStrip } from './DetailStrip'
 import { SetupChecklist, useSetup } from './SetupChecklist'
+import { age } from './releaseDay'
 import './home.css'
 import { artworkBox, artworkUrl } from './artwork'
 
@@ -37,15 +38,6 @@ type Dashboard = {
 
 function count(n: number, noun: string) {
   return n.toLocaleString() + ' ' + noun + (n === 1 ? '' : 's')
-}
-
-function age(date: string) {
-  const minutes = Math.floor((Date.now() - Date.parse(date)) / 60000)
-  if (minutes < 1) return 'just now'
-  if (minutes < 60) return minutes + 'm ago'
-  if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago'
-  if (minutes < 10080) return Math.floor(minutes / 1440) + 'd ago'
-  return new Date(date).toLocaleDateString()
 }
 
 function Recent({ item, request }: { item: Addition; request: Context['request'] }) {

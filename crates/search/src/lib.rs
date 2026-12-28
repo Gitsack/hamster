@@ -99,9 +99,12 @@ async fn run_search(
     queries: Vec<String>,
     context: Option<Context>,
 ) -> Result<Json<Value>, Error> {
-    let slot = SEARCHES
-        .try_acquire()
-        .map_err(|_| error(StatusCode::TOO_MANY_REQUESTS, "Search busy"))?;
+    // Wait briefly, so a passing search never becomes a title's recorded outcome.
+    let slot = tokio::time::timeout(Duration::from_secs(10), SEARCHES.acquire())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| error(StatusCode::TOO_MANY_REQUESTS, "Search busy"))?;
     let sources = provider::sources(&pool).await?;
     let clients=sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('id',id,'name',name,'type',type,'protocol',
         CASE WHEN type IN ('sabnzbd','nzbget') THEN 'usenet' ELSE 'torrent' END)
