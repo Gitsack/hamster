@@ -108,14 +108,41 @@ SELECT json_build_object(
 -- The fence classifies each download once instead of once per FILTER.
 ) FROM (SELECT status,severity,archived,stuck FROM classified OFFSET 0) c"
 );
-async fn list(pool: &PgPool, statuses: &[&str], filter: Option<&Filter>) -> Reply {
+const SUMMARY: &str = "WITH recent AS (SELECT event_type,count(*) n FROM history
+ WHERE created_at>=now()-make_interval(days=>$1) GROUP BY event_type)
+ SELECT coalesce(json_object_agg(event_type,n),'{}'::json) FROM recent";
+
+/// Limits a query to the transfers of titles a member requested, without client
+/// names or other internals. Bind the user ID at `position` for members only.
+pub fn scoped(sql: &str, user: &User, position: u8) -> String {
+    if user.is_admin {
+        return sql.into();
+    }
+    let member = include_str!("member.sql").replace("$user", &format!("${position}"));
+    // Searching a hidden error would still confirm the client or path it mentions.
+    sql.replacen("WITH ", &member, 1)
+        .replace("d.error_message", "NULL::text")
+}
+/// The error decides a failure's severity in SQL, so it is only dropped on the way out.
+fn for_member(mut rows: Value) -> Value {
+    for row in rows.as_array_mut().into_iter().flatten() {
+        if let Some(row) = row.as_object_mut() {
+            for key in ["errorMessage", "downloadClient", "clientType"] {
+                row.remove(key);
+            }
+        }
+    }
+    rows
+}
+async fn list(pool: &PgPool, user: &User, statuses: &[&str], filter: Option<&Filter>) -> Reply {
     let severity = match filter.and_then(|f| f.severity.as_deref()) {
         Some("archived") => "archived",
         Some("attention") => "attention",
         Some("routine") => "routine",
         _ => "all",
     };
-    let (total, data): (i64, Value) = sqlx::query_as(ROWS)
+    let sql = scoped(ROWS, user, 7);
+    let mut query = sqlx::query_as::<_, (i64, Value)>(&sql)
         .bind(statuses)
         .bind(severity)
         .bind(statuses == ACTIVE)
@@ -126,42 +153,54 @@ async fn list(pool: &PgPool, statuses: &[&str], filter: Option<&Filter>) -> Repl
                 .and_then(|f| f.q.as_deref())
                 .map(str::trim)
                 .unwrap_or(""),
-        )
-        .fetch_one(pool)
-        .await
-        .map_err(database)?;
+        );
+    if !user.is_admin {
+        query = query.bind(user.id);
+    }
+    let (total, mut data) = query.fetch_one(pool).await.map_err(database)?;
+    if !user.is_admin {
+        data = for_member(data);
+    }
     Ok(match filter {
         Some(f) => f.response(total, data),
         None => Json(data),
     })
 }
-async fn queue(State(pool): State<PgPool>) -> Reply {
-    list(&pool, ACTIVE, None).await
+async fn queue(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
+    list(&pool, &user, ACTIVE, None).await
 }
-async fn completed(State(pool): State<PgPool>) -> Reply {
-    list(&pool, &["completed", "failed", "importing"], None).await
+async fn completed(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
+    list(&pool, &user, &["completed", "failed", "importing"], None).await
 }
-async fn failed(State(pool): State<PgPool>) -> Reply {
-    list(&pool, &["failed"], None).await
+async fn failed(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
+    list(&pool, &user, &["failed"], None).await
 }
-async fn queue_history(State(pool): State<PgPool>, Query(f): Query<Filter>) -> Reply {
+async fn queue_history(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Query(f): Query<Filter>,
+) -> Reply {
     let statuses: &[&str] = match f.status.as_deref() {
         Some("failed") => &["failed"],
         Some("completed") => &["completed"],
         Some("importing") => &["importing"],
         _ => &["completed", "failed"],
     };
-    list(&pool, statuses, Some(&f)).await
+    list(&pool, &user, statuses, Some(&f)).await
 }
-async fn counts(State(pool): State<PgPool>) -> Reply {
-    sqlx::query_scalar(COUNTS)
-        .bind(monitor::unreachable().await)
-        .fetch_one(&pool)
-        .await
-        .map(Json)
-        .map_err(database)
+async fn counts(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
+    let sql = scoped(COUNTS, &user, 2);
+    let mut query = sqlx::query_scalar(&sql).bind(monitor::unreachable().await);
+    if !user.is_admin {
+        query = query.bind(user.id);
+    }
+    query.fetch_one(&pool).await.map(Json).map_err(database)
 }
-async fn history(State(pool): State<PgPool>, Query(f): Query<Filter>) -> Reply {
+async fn history(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Query(f): Query<Filter>,
+) -> Reply {
     let events = f
         .event_type
         .as_deref()
@@ -181,7 +220,8 @@ async fn history(State(pool): State<PgPool>, Query(f): Query<Filter>) -> Reply {
             )
         })
         .collect::<Vec<_>>();
-    let (total, data) = sqlx::query_as(include_str!("history.sql"))
+    let sql = scoped(include_str!("history.sql"), &user, 10);
+    let mut query = sqlx::query_as::<_, (i64, Value)>(&sql)
         .bind(events)
         .bind(f.movie_id)
         .bind(f.tv_show_id)
@@ -190,22 +230,34 @@ async fn history(State(pool): State<PgPool>, Query(f): Query<Filter>) -> Reply {
         .bind(f.book_id)
         .bind(f.limit())
         .bind(f.offset())
-        .bind(f.q.as_deref().map(str::trim).unwrap_or(""))
-        .fetch_one(&pool)
-        .await
-        .map_err(database)?;
+        .bind(f.q.as_deref().map(str::trim).unwrap_or(""));
+    if !user.is_admin {
+        query = query.bind(user.id);
+    }
+    let (total, mut data) = query.fetch_one(&pool).await.map_err(database)?;
+    if !user.is_admin {
+        data = for_member(data);
+    }
     Ok(f.response(total, data))
 }
-async fn summary(State(pool): State<PgPool>, Query(f): Query<Filter>) -> Reply {
+async fn summary(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Query(f): Query<Filter>,
+) -> Reply {
     let days = f.days.unwrap_or(7).clamp(1, 36500);
-    let summary:Value=sqlx::query_scalar("SELECT coalesce(json_object_agg(event_type,n),'{}'::json) FROM (SELECT event_type,count(*) n FROM history WHERE created_at>=now()-make_interval(days=>$1) GROUP BY event_type) h")
-        .bind(days).fetch_one(&pool).await.map_err(database)?;
+    let sql = scoped(SUMMARY, &user, 2);
+    let mut query = sqlx::query_scalar::<_, Value>(&sql).bind(days);
+    if !user.is_admin {
+        query = query.bind(user.id);
+    }
+    let summary = query.fetch_one(&pool).await.map_err(database)?;
     Ok(Json(json!({"days":days,"summary":summary})))
 }
 async fn refresh(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
-    admin(user)?;
+    admin(user.clone())?;
     monitor::refresh(&pool).await?;
-    list(&pool, ACTIVE, None).await
+    list(&pool, &user, ACTIVE, None).await
 }
 async fn pause(
     State(pool): State<PgPool>,

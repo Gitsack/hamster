@@ -155,6 +155,57 @@ async fn private_requests_and_shared_missing_titles() -> Result<(), sqlx::Error>
         get(a, "/me/requests").await["items"][0]["requesters"],
         Value::Null
     );
+    // Declining answers everyone who asked for that season and nothing else.
+    let decline = async |admin: bool, season: i32| {
+        let body = json!({"mediaType":"tv","externalId":"123","season":season});
+        router()
+            .with_state(pool.clone())
+            .layer(Extension(User {
+                id: a,
+                email: "a@example.invalid".into(),
+                full_name: None,
+                is_admin: admin,
+            }))
+            .oneshot(
+                Request::post("/requests/decline")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(decline(false, 2).await, 403);
+    assert_eq!(decline(true, 1).await, 409);
+    assert_eq!(
+        get(a, "/me/requests").await["items"][0]["status"],
+        "pending"
+    );
+    assert_eq!(decline(true, 2).await, 204);
+    assert_eq!(decline(true, 2).await, 409);
+    for user in [a, b] {
+        let mine = get(user, "/me/requests").await;
+        assert_eq!(mine["items"][0]["status"], "declined");
+        assert_eq!(mine["items"][0]["season"], 2);
+    }
+    let review = get(admin, "/requests/pending").await["items"].to_string();
+    assert!(!review.contains("Skyline"), "{review}");
+    // Asking again is a new request.
+    for user in [a, b] {
+        call(&pool, user, "DELETE", "/me/requests/tv/123", 204).await;
+        let options = Some(Options {
+            season: Some(2),
+            share: false,
+        });
+        move_item(pool.clone(), user, "tv".into(), "123".into(), options)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        get(a, "/me/requests").await["items"][0]["status"],
+        "pending"
+    );
     let approve = |admin: bool| {
         router().with_state(pool.clone()).layer(Extension(User{
         id:a,email:"a@example.invalid".into(),full_name:None,is_admin:admin,

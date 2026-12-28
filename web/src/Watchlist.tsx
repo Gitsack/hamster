@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bookmark, BookmarkCheck, ArrowUpRight, Send, X, Undo2 } from 'lucide-react'
 import type { Api } from './api'
@@ -18,6 +18,7 @@ type Props = {
   writable: boolean
   user: User
   open: (section: Section, id: string) => void
+  mine?: boolean
 }
 type Target = { mediaType: 'movie' | 'tv' | 'album' | 'book'; externalId: string }
 type Saved = Target & { saved: boolean; requested: boolean }
@@ -51,9 +52,9 @@ type Page = keyof typeof pages
 const descriptions = {
   'me/watchlist': 'Saved titles are private. Request one to share it with administrators.',
   'me/requests':
-    'Admins can see these requests. Moving a title to Saved keeps any shared downloads.',
+    'Titles you asked an administrator to add, with their progress. Moving one to Saved keeps any shared download.',
   'requests/pending':
-    'Approve a request for the shared library. New titles use the default compatible folder and quality profile.',
+    'Approve a request for the shared library, or decline it to let the requester know. New titles use the default compatible folder and quality profile.',
 }
 // Approval checks these provider IDs before adding a title. Legacy suggestion
 // IDs and unmatched local IDs still need a manual review in Search.
@@ -101,7 +102,7 @@ export function SaveItem({
   user,
   item,
   section,
-}: Omit<Props, 'user' | 'open'> & { item: ItemDetail; section: Section; user?: User }) {
+}: Omit<Props, 'user' | 'open' | 'mine'> & { item: ItemDetail; section: Section; user?: User }) {
   const path = 'me/library/' + section + '/' + item.id
   const supported = section !== 'artists' && section !== 'authors'
   const { data, error, isFetching } = useQuery({
@@ -156,13 +157,14 @@ export function SaveItem({
 
 const labels: Record<string, string> = {
   pending: 'Awaiting approval',
-  requested: 'Requested',
+  requested: 'Approved',
   queued: 'Queued',
   importing: 'Importing',
   failed: 'Needs attention',
   paused: 'Paused',
   downloading: 'Downloading',
   available: 'Available',
+  declined: 'Declined',
 }
 function seasonLabel(season: number) {
   return season === -1 ? 'All regular seasons' : season === 0 ? 'Specials' : 'Season ' + season
@@ -262,13 +264,18 @@ function RequestCard({
   )
 }
 
-export default function Watchlist({ request, writable, user, open }: Props) {
+export default function Watchlist({ request, writable, user, open, mine }: Props) {
   const view = location.hash.split('?')[0].split('/')[3]
+  // Bookmarks from before requests had their own page.
+  const moved = !mine && view === 'requests'
+  useEffect(() => {
+    if (moved) location.replace('#/requests')
+  }, [moved])
   const page: Page =
-    user.isAdmin && view === 'pending'
-      ? 'requests/pending'
-      : view === 'requests'
-        ? 'me/requests'
+    mine || moved
+      ? 'me/requests'
+      : user.isAdmin && view === 'pending'
+        ? 'requests/pending'
         : 'me/watchlist'
   const [dialog, setDialog] = useState<{ item: Item; options: boolean; video: boolean }>()
   const [, refresh] = useState(0)
@@ -312,22 +319,19 @@ export default function Watchlist({ request, writable, user, open }: Props) {
   return (
     <section className="watchlist">
       <div className="watch-head">
-        <div className="section-tabs" role="group" aria-label="Watchlist">
-          {(Object.keys(pages) as Page[])
-            .filter((key) => user.isAdmin || key !== 'requests/pending')
-            .map((key) => (
+        {/* Members reach both pages from the navigation. */}
+        {user.isAdmin ? (
+          <div className="section-tabs" role="group" aria-label="Watchlist">
+            {(Object.keys(pages) as Page[]).map((key) => (
               <button
                 key={key}
                 disabled={busy}
                 aria-pressed={key === page}
                 onClick={() => {
                   location.hash =
-                    '#/tools/watchlist' +
-                    (key === 'requests/pending'
-                      ? '/pending'
-                      : key === 'me/requests'
-                        ? '/requests'
-                        : '')
+                    key === 'me/requests'
+                      ? '#/requests'
+                      : '#/tools/watchlist' + (key === 'requests/pending' ? '/pending' : '')
                   message('')
                   clear()
                   setSort('recent')
@@ -337,7 +341,10 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                 {pages[key]}
               </button>
             ))}
-        </div>
+          </div>
+        ) : (
+          <h1>{page === 'me/requests' ? 'My requests' : 'Saved titles'}</h1>
+        )}
 
         {!!data?.items?.length && (
           <span role="status">
@@ -578,7 +585,11 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                     </small>
                   )}
                   {label && (
-                    <small className="watch-status" data-available={item.available}>
+                    <small
+                      className="watch-status"
+                      data-available={item.available}
+                      data-status={review ? undefined : item.status}
+                    >
                       {label}
                       {item.status === 'downloading' && item.progress != null
                         ? ' · ' + Math.round(item.progress) + '%'
@@ -631,6 +642,25 @@ export default function Watchlist({ request, writable, user, open }: Props) {
                   >
                     <Check />
                     Approve
+                  </button>
+                )}
+                {review && writable && (
+                  <button
+                    disabled={busy}
+                    onClick={async () => {
+                      message('')
+                      if (
+                        await change('requests/decline', 'POST', {
+                          mediaType: item.mediaType,
+                          externalId: item.externalId,
+                          season: item.season,
+                        })
+                      )
+                        message(name + ' declined.')
+                    }}
+                  >
+                    <X />
+                    Decline
                   </button>
                 )}
                 {review && !item.id && (

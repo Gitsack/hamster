@@ -17,8 +17,10 @@
         CASE WHEN $3 THEN array_agg(full_name ORDER BY created_at)
             FILTER (WHERE note->>'share'='true' AND length(trim(full_name))>0) END AS requesters,
         CASE WHEN media_type='tv' AND $2='requested' THEN coalesce((note->>'season')::integer,1) END AS season,
+        bool_and(coalesce(note->>'declined','')='true') AS declined,
         max(created_at) AS created_at
-    FROM personal GROUP BY media_type, external_id, season
+    -- A declined request leaves the review. Asking again starts a new one.
+    FROM personal WHERE NOT $3 OR note->>'declined' IS DISTINCT FROM 'true' GROUP BY media_type, external_id, season
 ), titles AS (
     SELECT p.*,c.section,c.id,c.available AS owned,c.requested,
         CASE p.media_type
@@ -63,6 +65,7 @@ SELECT json_build_object(
     'available',p.available,'inQueue',p.wanted,'requesters',p.requesters,'releaseDate',p.release,
     'status',CASE WHEN p.available THEN 'available'
         WHEN d.status IS NOT NULL THEN d.status WHEN p.wanted THEN 'requested'
+        WHEN $2='requested' AND p.declined THEN 'declined'
         WHEN $2='requested' THEN 'pending' ELSE 'saved' END,
     'episodes',p.total,'onDisk',p.present,'progress',d.progress
 )

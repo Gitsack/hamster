@@ -132,6 +132,8 @@ pub(super) async fn approve(
         WHERE f.media_type=$1 AND f.external_id=$2 AND action='requested' AND ($3::integer IS NULL OR
         $3=coalesce(CASE WHEN u.preferences->'requestNotes'->(f.id::text)->>'stamp'=extract(epoch from f.created_at)::text
           THEN (u.preferences->'requestNotes'->(f.id::text)->>'season')::integer END,1))
+        AND NOT coalesce(u.preferences->'requestNotes'->(f.id::text)->>'stamp'=extract(epoch from f.created_at)::text
+          AND u.preferences->'requestNotes'->(f.id::text)->>'declined'='true',false)
         ORDER BY f.id LIMIT 1 FOR UPDATE OF f")
         .bind(kind).bind(ext).bind(input.season).fetch_optional(&mut *tx).await.map_err(failed)?;
     if live.is_none() {

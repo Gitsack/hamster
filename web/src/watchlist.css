@@ -267,7 +267,20 @@
   inset: auto 0 0;
   height: 6px;
   width: 100%;
-  accent-color: var(--accent);
   overflow: hidden;
   border-radius: 0 0 10px 10px;
+}
+
+/* The status ramp: waiting is amber, moving is cyan, refused is red. */
+.watch-status:is([data-status='downloading'], [data-status='importing'])::before {
+  background: light-dark(#116a87, #79cfe4);
+}
+.watch-status:is([data-status='failed'], [data-status='declined'])::before {
+  background: var(--red);
+}
+.watch-head h1 {
+  font-size: 18px;
+}
+.watchlist li > button + button {
+  margin-top: 0;
 }

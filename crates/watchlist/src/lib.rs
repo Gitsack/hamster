@@ -32,6 +32,7 @@ pub fn router() -> Router<PgPool> {
         )
         .route("/requests/pending", get(pending))
         .route("/requests/approve", axum::routing::post(approval::approve))
+        .route("/requests/decline", axum::routing::post(decline))
 }
 
 async fn state(
@@ -156,6 +157,48 @@ async fn cancel(
     Path((kind, id)): Path<(String, String)>,
 ) -> Result<StatusCode, StatusCode> {
     move_item(pool, user.id, kind, id, None).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Decline {
+    media_type: String,
+    external_id: String,
+    season: Option<i32>,
+}
+/// The answer lives in the requester's own note. Its stamp ties it to this request,
+/// so asking again is pending again. The shared library never changes.
+async fn decline(
+    Extension(user): Extension<User>,
+    State(pool): State<PgPool>,
+    Json(input): Json<Decline>,
+) -> Result<StatusCode, (StatusCode, Json<Value>)> {
+    if !user.is_admin {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"Administrator access required."})),
+        ));
+    }
+    let changed = sqlx::query(include_str!("decline.sql"))
+        .bind(input.media_type)
+        .bind(input.external_id)
+        .bind(input.season)
+        .execute(&pool)
+        .await
+        .map_err(|e| {
+            (
+                db(e),
+                Json(json!({"error":"Could not decline this request."})),
+            )
+        })?
+        .rows_affected();
+    if changed == 0 {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"This request changed. Refresh and try again."})),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

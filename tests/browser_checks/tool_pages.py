@@ -1,6 +1,6 @@
 def check_tool_pages(page):
     page.route('**/api/v1/settings/watch-providers?*',lambda route:route.fulfill(json={'providers':[]}))
-    for slug in ('overview','watchlist','for-you','calendar','discover','releases','activity',
+    for slug in ('overview','watchlist','requests','for-you','calendar','discover','releases','activity',
                  'activity/history','imports','review','tags','lists','settings','media',
                  'download-clients','users','quality','indexers','discovery','formats','naming',
                  'playback','versions','connections','prowlarr','integrations','system','account',

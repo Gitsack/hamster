@@ -55,7 +55,7 @@ def check_setup(page):
 
     # Empty screens explain themselves and offer one next step.
     page.route('**/api/v1/me/requests', lambda r: r.fulfill(json={'items': []}))
-    page.goto(base + '#/tools/watchlist/requests')
+    page.goto(base + '#/requests')
     page.get_by_role('heading', name='No requests yet').wait_for()
     action = page.locator('.watch-blank a.empty-action')
     assert action.inner_text() == 'Find something to request'

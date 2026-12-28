@@ -17,6 +17,7 @@ import {
   Tags as TagIcon,
   Cable,
   ListFilter,
+  Send,
   Heart,
   LayoutGrid,
   CalendarDays,
@@ -42,6 +43,7 @@ export const pages = {
   'Missing': CircleDashed,
   'Tracks': Music2,
   'Watchlist': BookMarked,
+  'Requests': Send,
   'For you': Heart,
   'Calendar': CalendarDays,
   'Activity': Pulse,
@@ -71,6 +73,7 @@ const publicPages: Page[] = [
   'Tracks',
   'For you',
   'Watchlist',
+  'Requests',
   'Calendar',
   'Activity',
   'Discover',
@@ -78,6 +81,7 @@ const publicPages: Page[] = [
 ]
 
 export function toolRoute(part: string, slug: string, admin: boolean) {
+  if (part === 'requests') return 'Requests'
   if (part !== 'tools') return
   const available = admin ? (Object.keys(pages) as Page[]) : publicPages
   return available.find((key) => toolSlug(key) === slug)
@@ -85,4 +89,8 @@ export function toolRoute(part: string, slug: string, admin: boolean) {
 
 export function toolSlug(page: Page) {
   return page.toLowerCase().replaceAll(' ', '-')
+}
+
+export function pageHref(page: Page) {
+  return page === 'Requests' ? '#/requests' : '#/tools/' + toolSlug(page)
 }
