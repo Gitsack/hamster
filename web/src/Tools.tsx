@@ -414,6 +414,8 @@ export function Tools({ context, item, section }: ItemProps) {
           request={request}
           writable={writable}
           initialQuery={releaseQuery(item)}
+          image={item.posterUrl}
+          hasFile={item.hasFile}
           target={{ section, id: item.id }}
           close={() => {
             setOpen(false)

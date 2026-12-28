@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import type { Api } from './api'
 import type { Target } from './types'
+import { CatalogCover } from './CatalogCover'
 import './tools.css'
 
 const Search = lazy(() => import('./Search'))
@@ -12,10 +13,12 @@ type Props = {
   writable: boolean
   initialQuery: string
   target?: Target
+  hasFile?: boolean
+  image?: string | null
   close: () => void
 }
 
-export function ReleaseDialog({ close, ...props }: Props) {
+export function ReleaseDialog({ close, image, ...props }: Props) {
   const ref = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
     const dialog = ref.current!
@@ -33,7 +36,11 @@ export function ReleaseDialog({ close, ...props }: Props) {
       }}
     >
       <div className="ws-head">
-        <strong>Find releases</strong>
+        {props.target && image && <CatalogCover section={props.target.section} src={image} />}
+        <div>
+          <strong>Find releases</strong>
+          {props.target && <p>{props.initialQuery}</p>}
+        </div>
         <button className="icon" aria-label="Close releases" onClick={close}>
           <X />
         </button>

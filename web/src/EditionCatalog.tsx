@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { ArrowUpRight, Check, ChevronRight, Plus, Search, X } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { ArrowUpRight, Check, ChevronRight, Plus, Search } from 'lucide-react'
 import type { Api } from './api'
+import { LibraryDialog } from './LibraryDialog'
 import type { Section } from './types'
 import { CatalogCover } from './CatalogCover'
 
@@ -17,7 +17,6 @@ export type Edition = {
   durationMinutes?: number | null
   issues?: number | null
 }
-type Choice = { id: string; name: string; mediaType: string | null }
 type Config = {
   provider: string
   search: string
@@ -269,23 +268,6 @@ function AddEdition({
   const config = configs[kind]
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const ref = useRef<HTMLDialogElement>(null)
-  useLayoutEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    return () => dialog.close()
-  }, [])
-  const options = useQuery({
-    queryKey: ['discovery-options'],
-    queryFn: ({ signal }) =>
-      Promise.all(
-        ['rootfolders', 'qualityprofiles'].map((path) => request<Choice[]>(path, undefined, signal))
-      ),
-    staleTime: 0,
-  })
-  const [roots = [], profiles = []] = (options.data ?? []).map((rows) =>
-    rows.filter((r) => !r.mediaType || r.mediaType === config.media)
-  )
   const online = !!draft.providerId
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -336,120 +318,71 @@ function AddEdition({
     }
   }
   return (
-    <dialog
-      ref={ref}
-      className="discover-add"
-      aria-labelledby="edition-add-title"
-      onCancel={(e) => {
-        e.preventDefault()
-        if (!busy) close()
-      }}
-    >
-      <form onSubmit={save} className="discover-form">
-        <div className="discover-form-head">
-          <h2 id="edition-add-title">{online ? 'Add to library' : 'Add manually'}</h2>
-          <button
-            type="button"
-            className="icon"
-            aria-label="Close library options"
-            onClick={close}
-            disabled={busy}
-          >
-            <X />
-          </button>
-        </div>
-        <label>
-          {config.issues ? 'Series title' : 'Title'}
-          <input name="title" defaultValue={draft.title} required maxLength={255} />
-          {config.issues && (
-            <small>Use the name found in release titles. Hamster matches downloads by it.</small>
-          )}
-        </label>
-        {config.creator && (
+    <LibraryDialog
+      request={request}
+      media={config.media}
+      section={config.media}
+      draft={draft}
+      busy={busy}
+      error={error}
+      close={close}
+      save={save}
+      needsCreator={!!config.creator && !draft.creator}
+      fields={
+        <>
           <label>
-            {config.creator}
-            <input name="creator" required maxLength={255} defaultValue={draft.creator ?? ''} />
-          </label>
-        )}
-        {kind === 'audiobook' && (
-          <label>
-            Narrator (optional)
-            <input name="narrator" maxLength={255} defaultValue={draft.narrator ?? ''} />
-          </label>
-        )}
-        {config.creator && (
-          <label>
-            Year (optional)
-            <input
-              name="year"
-              type="number"
-              min={kind === 'musicvideo' ? 1870 : 1000}
-              max={9999}
-              defaultValue={draft.year ?? ''}
-            />
-          </label>
-        )}
-        {config.issues && (
-          <>
-            {online ? (
-              <p>
-                Known {kind === 'manga' ? 'volumes' : 'issues'} are added from {config.provider}.
-                Following the series adds and requests new ones.
-              </p>
-            ) : (
-              <label>
-                {kind === 'manga' ? 'Volumes' : 'Issues'} (optional)
-                <input name="issues" placeholder={config.issues} autoComplete="off" />
-              </label>
+            {config.issues ? 'Series title' : 'Title'}
+            <input name="title" defaultValue={draft.title} required maxLength={255} />
+            {config.issues && (
+              <small>Use the name found in release titles. Hamster matches downloads by it.</small>
             )}
-            <label className="discover-fetch">
-              <input type="checkbox" name="requested" />
-              Request all of them for download
+          </label>
+          {config.creator && (
+            <label>
+              {config.creator}
+              <input name="creator" required maxLength={255} defaultValue={draft.creator ?? ''} />
             </label>
-          </>
-        )}
-        <label>
-          Library folder
-          <select required name="root">
-            {roots.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Quality profile
-          <select name="profile">
-            <option value="">None</option>
-            {profiles.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        {options.error ? (
-          <p role="alert">{options.error.message}</p>
-        ) : (
-          !options.isLoading &&
-          !roots.length && (
+          )}
+          {kind === 'audiobook' && (
+            <label>
+              Narrator (optional)
+              <input name="narrator" maxLength={255} defaultValue={draft.narrator ?? ''} />
+            </label>
+          )}
+          {config.creator && (
+            <label>
+              Year (optional)
+              <input
+                name="year"
+                type="number"
+                min={kind === 'musicvideo' ? 1870 : 1000}
+                max={9999}
+                defaultValue={draft.year ?? ''}
+              />
+            </label>
+          )}
+        </>
+      }
+    >
+      {config.issues && (
+        <>
+          {online ? (
             <p>
-              Add a compatible folder in <a href="#/tools/media">Settings</a> first.
+              Known {kind === 'manga' ? 'volumes' : 'issues'} are added from {config.provider}.
+              Following the series adds and requests new ones.
             </p>
-          )
-        )}
-        {error && <p role="alert">{error}</p>}
-        <div className="discover-form-actions">
-          <button type="button" disabled={busy} onClick={close}>
-            Cancel
-          </button>
-          <button className="primary" disabled={busy || !roots.length || !!options.error}>
-            <Plus />
-            {busy ? 'Adding…' : 'Add to library'}
-          </button>
-        </div>
-      </form>
-    </dialog>
+          ) : (
+            <label>
+              {kind === 'manga' ? 'Volumes' : 'Issues'} (optional)
+              <input name="issues" placeholder={config.issues} autoComplete="off" />
+            </label>
+          )}
+          <label className="discover-fetch">
+            <input type="checkbox" name="requested" />
+            Request all {kind === 'manga' ? 'volumes' : 'issues'} for download
+          </label>
+        </>
+      )}
+    </LibraryDialog>
   )
 }

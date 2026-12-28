@@ -227,8 +227,41 @@ dialog.workspace[open] {
     font-size: 12px;
   }
 }
-dialog.release-dialog {
-  width: min(940px, 96vw);
+dialog.workspace.release-dialog {
+  width: min(780px, 96vw);
+  height: fit-content;
+  max-height: 90dvh;
+}
+.release-dialog .ws-head .catalog-cover {
+  width: 36px;
+  flex: none;
+  margin-right: 4px;
+  border-radius: 5px;
+}
+.release-dialog .ws-head > div {
+  min-width: 0;
+}
+.release-dialog .ws-head p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.release-dialog .ws-head .icon {
+  flex: none;
+}
+.release-dialog .ws-body {
+  flex: 0 1 auto;
+  padding-block: 16px;
+}
+@media (max-width: 600px) {
+  dialog.workspace.release-dialog {
+    width: 100%;
+    margin-bottom: 0;
+    max-height: 94dvh;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }
 dialog.workspace .ws-head {
   border-bottom: 1px solid var(--line);
