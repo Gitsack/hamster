@@ -2,6 +2,7 @@
 //! remain under admin control. A personal request never triggers a download.
 mod approval;
 mod missing;
+mod status;
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
@@ -21,6 +22,7 @@ fn db(err: sqlx::Error) -> StatusCode {
 
 pub fn router() -> Router<PgPool> {
     missing::router()
+        .route("/me/library/status", axum::routing::post(status::lookup))
         .route("/me/library/{section}/{id}", get(state))
         .route("/me/requests", get(requests))
         .route("/me/watchlist", get(saved))
