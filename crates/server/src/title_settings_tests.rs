@@ -1080,13 +1080,13 @@ async fn a_library_folder_path_changed_during_the_copy_cancels_the_move() {
 
 #[tokio::test]
 #[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
-async fn the_preview_counts_copies_an_interrupted_move_left() {
+async fn a_users_copy_in_the_new_folder_blocks_the_move() {
     let f = fixture().await;
-    let id = movie(&f, "Interrupted").await;
-    // A complete copy of the film from an earlier attempt.
+    let id = movie(&f, "Mine").await;
+    // The user's own copy of the film, identical down to the modification time.
     let (from, to) = (
-        f.media.join("movies/Interrupted/Film.mkv"),
-        f.media.join("archive/Interrupted/Film.mkv"),
+        f.media.join("movies/Mine/Film.mkv"),
+        f.media.join("archive/Mine/Film.mkv"),
     );
     fs::create_dir_all(to.parent().unwrap()).unwrap();
     fs::copy(&from, &to).unwrap();
@@ -1099,7 +1099,30 @@ async fn the_preview_counts_copies_an_interrupted_move_left() {
         .unwrap();
     let (_, preview) =
         status(read(&f.pool, Kind::Movie, id, Some(f.new), Some(f.media.clone())).await);
-    assert_eq!(preview["move"]["resumed"], 1, "{preview}");
-    assert_eq!(preview["move"]["files"], 1, "{preview}");
+    assert_eq!(
+        preview["move"]["conflicts"],
+        json!(["Mine/Film.mkv"]),
+        "{preview}"
+    );
+    assert!(preview["move"].get("resumed").is_none(), "{preview}");
+    let (code, body) = status(
+        apply(
+            &f.pool,
+            Kind::Movie,
+            id,
+            change(json!({"rootFolderId": f.new, "moveFiles": true})),
+            Some(f.media.clone()),
+        )
+        .await,
+    );
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("Mine/Film.mkv"),
+        "{body}"
+    );
+    assert_eq!(root_of(&f, id).await, Some(f.old));
+    assert_eq!(fs::read(&to).unwrap(), b"film");
+    assert_eq!(fs::read(&from).unwrap(), b"film");
+    assert!(!f.media.join("archive/Mine/Film - 720p.mp4").exists());
     f.cleanup(&[]).await;
 }

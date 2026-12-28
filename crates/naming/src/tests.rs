@@ -350,8 +350,12 @@ mod relocate_tests {
         let list = paths(&[FILES[0], "Film (2020)/Moved.mkv", "Film (2020)/Gone.mkv"]);
         let plan = relocate::plan(&dir.0, &old, &new, &list).unwrap();
         let status: Vec<_> = plan.items.iter().map(|i| i.status).collect();
-        assert_eq!(status, [Status::Present, Status::Present, Status::Missing]);
-        assert_eq!(relocate::place(&plan).unwrap().len(), 0);
+        // Anything already in the new folder blocks, even a hard link to the original.
+        assert_eq!(
+            status,
+            [Status::Conflict, Status::Conflict, Status::Missing]
+        );
+        assert!(relocate::place(&plan).is_err());
 
         symlink(old.join(FILES[0]), old.join("Film (2020)/Link.mkv")).unwrap();
         symlink(old.join("Film (2020)"), old.join("Linked")).unwrap();
@@ -564,10 +568,10 @@ mod relocate_tests {
         let (dir, old, new) = setup();
         let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
         let abandoned = relocate::place(&plan).unwrap();
-        // Something else finished the move meanwhile and removed the old names.
-        let retry = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
-        assert!(relocate::cleanup(relocate::place(&retry).unwrap()).is_empty());
-        assert!(!old.join(FILES[0]).exists());
+        // Something else removed the old names meanwhile.
+        for path in FILES {
+            fs::remove_file(old.join(path)).unwrap();
+        }
         // Undoing the abandoned move must keep the new names, the only ones left.
         let mut kept = relocate::rollback(abandoned);
         kept.sort();
@@ -807,49 +811,161 @@ mod relocate_tests {
     }
 
     #[test]
-    fn a_restart_mid_move_never_blocks_the_retry() {
+    fn copies_left_by_an_interrupted_move_block_the_retry_and_stay() {
         let (dir, old, new) = setup();
         let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
-        // Copied, then the server restarts before committing, leaving complete
-        // copies and a half-written staged file.
+        // Copied, then the server restarts before committing.
         drop(without_hard_links(|| relocate::place(&plan)).unwrap());
-        let stale = new.join("Film (2020)/.hamster-move-0b6c4f8e-3c5a-4d3e-9a43-6c5b8d6a1f20.part");
-        fs::write(&stale, b"fi").unwrap();
         let retry = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
-        assert!(retry.conflicts().is_empty());
-        assert_eq!(retry.count(Status::Leftover), 2);
-        // Across disks, linking inside the new folder works, which proves each
-        // leftover is a file of its own. (Without any hard links it is refused.)
-        let placed = relocate::place(&retry).unwrap();
-        assert_eq!(placed.swept(), [stale.display().to_string()]);
-        assert!(relocate::cleanup(placed).is_empty());
-        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
-        assert!(!old.join("Film (2020)").exists());
-        assert!(!stale.exists());
+        let mut conflicts = retry.conflicts();
+        conflicts.sort();
+        let mut all = paths(&FILES);
+        all.sort();
+        assert_eq!(conflicts, all);
+        let err = relocate::place(&retry).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(
+            err.to_string().contains("already exists in the new folder"),
+            "{err}"
+        );
+        // Nothing is reused or removed: both copies stay for the user to check.
+        for path in FILES {
+            assert!(old.join(path).exists() && new.join(path).exists(), "{path}");
+        }
     }
 
     #[test]
-    fn a_leftover_with_other_content_is_a_conflict() {
+    fn a_users_copy_in_the_new_folder_blocks_the_move_and_is_never_touched() {
         let (dir, old, new) = setup();
-        fs::create_dir(new.join("Film (2020)")).unwrap();
-        fs::write(new.join(FILES[0]), b"FILM").unwrap();
-        let modified = fs::metadata(old.join(FILES[0]))
-            .unwrap()
-            .modified()
-            .unwrap();
-        fs::File::options()
-            .write(true)
-            .open(new.join(FILES[0]))
-            .unwrap()
-            .set_modified(modified)
-            .unwrap();
+        // The user's own copy, identical down to size and modification time.
+        view_of(&old.join(FILES[0]), &new.join(FILES[0]));
         let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
-        assert_eq!(plan.count(Status::Leftover), 1);
-        let err = relocate::place(&plan).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"FILM");
-        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+        // Whatever happens next, a rollback must leave it alone.
+        let result = relocate::place(&plan).map(relocate::rollback);
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        let err = result.unwrap_err();
+        assert!(err.to_string().contains(FILES[0]), "{err}");
         assert!(!new.join(FILES[1]).exists());
+
+        // The same when it appears while the move runs: the move refuses and
+        // its rollback removes only what it created itself.
+        fs::remove_file(new.join(FILES[0])).unwrap();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        fs::create_dir_all(new.join("Film (2020)/Extras")).unwrap();
+        fs::write(new.join(FILES[1]), b"mine").unwrap();
+        let err = relocate::place(&plan).unwrap_err();
+        assert!(err.to_string().contains(FILES[1]), "{err}");
+        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"mine");
+        assert!(!new.join(FILES[0]).exists());
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+    }
+
+    #[test]
+    fn a_move_never_deletes_files_it_did_not_write() {
+        let (dir, old, new) = setup();
+        // Another move's live probe and staged copy, and a stale one.
+        let folder = new.join("Film (2020)");
+        fs::create_dir(&folder).unwrap();
+        let others = [
+            ".hamster-probe-0b6c4f8e-3c5a-4d3e-9a43-6c5b8d6a1f20.part",
+            ".hamster-move-1b6c4f8e-3c5a-4d3e-9a43-6c5b8d6a1f20.part",
+        ];
+        for name in others {
+            fs::write(folder.join(name), b"busy").unwrap();
+        }
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = without_hard_links(|| relocate::place(&plan)).unwrap();
+        assert!(relocate::cleanup(placed).is_empty());
+        for name in others {
+            assert_eq!(fs::read(folder.join(name)).unwrap(), b"busy", "{name}");
+        }
+    }
+
+    #[test]
+    fn every_new_folder_is_synced_in_its_parent() {
+        let (dir, old, new) = setup();
+        relocate::SYNCED.with_borrow_mut(Vec::clear);
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        relocate::place(&plan).unwrap();
+        let synced = relocate::SYNCED.with_borrow(Clone::clone);
+        for folder in [
+            new.clone(),
+            new.join("Film (2020)"),
+            new.join("Film (2020)/Extras"),
+        ] {
+            assert!(synced.contains(&folder), "{folder:?} in {synced:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_sync_keeps_the_copy_when_the_original_is_gone() {
+        let (dir, old, new) = setup();
+        fs::create_dir_all(new.join("Film (2020)/Extras")).unwrap();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES[..1])).unwrap();
+        // The original disappears while it is copied; then the folder sync fails.
+        let original = old.join(FILES[0]);
+        relocate::AFTER_COPY.set(Some(Box::new(move || fs::remove_file(&original).unwrap())));
+        relocate::FAIL_DIR_SYNC.set(true);
+        let result = without_hard_links(|| relocate::place(&plan));
+        relocate::FAIL_DIR_SYNC.set(false);
+        relocate::AFTER_COPY.set(None);
+        let err = result.unwrap_err();
+        assert_eq!(relocate::kept(&err), Some(FILES[0]), "{err}");
+        // The copy is the only one left: it stays.
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+    }
+
+    #[test]
+    fn an_uncertain_visibility_check_refuses_the_move() {
+        let (dir, old, new) = setup();
+        // A share that answers "permission denied" proves nothing either way.
+        relocate::STAT_ERROR.set(Some(rustix::io::Errno::ACCESS));
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES));
+        relocate::STAT_ERROR.set(None);
+        let plan = plan.unwrap();
+        assert!(plan.same_folder);
+        assert!(relocate::is_same_folder(
+            &relocate::place(&plan).unwrap_err()
+        ));
+        assert!(!new.join("Film (2020)").exists());
+    }
+
+    #[test]
+    fn where_no_replace_renames_are_rejected_originals_are_still_removed_safely() {
+        // mergerfs and NFS reject renames that may not replace.
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = relocate::place(&plan).unwrap();
+        relocate::NO_NOREPLACE.set(true);
+        let kept = relocate::cleanup(placed);
+        relocate::NO_NOREPLACE.set(false);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(!old.join("Film (2020)").exists());
+        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
+        // Undoing works there too.
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = relocate::place(&plan).unwrap();
+        relocate::NO_NOREPLACE.set(true);
+        let kept = relocate::rollback(placed);
+        relocate::NO_NOREPLACE.set(false);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(!new.join("Film (2020)").exists());
+        assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
+    }
+
+    #[test]
+    fn without_a_safe_way_to_remove_them_the_originals_stay_and_are_reported() {
+        let (dir, old, new) = setup();
+        let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
+        let placed = relocate::place(&plan).unwrap();
+        relocate::NO_NOREPLACE.set(true);
+        let kept = without_hard_links(|| relocate::cleanup(placed));
+        relocate::NO_NOREPLACE.set(false);
+        assert_eq!(kept.len(), 2);
+        for path in FILES {
+            assert!(old.join(path).exists() && new.join(path).exists(), "{path}");
+        }
     }
 
     /// Another view's entry of the same file: a separate inode with the same
@@ -870,8 +986,12 @@ mod relocate_tests {
     fn refused(dir: &Path, old: &Path, new: &Path) {
         let result = relocate::plan(dir, old, new, &paths(&FILES))
             .and_then(|plan| relocate::place(&plan).map(relocate::cleanup));
+        // Refused as one storage, or because the files already show there.
         let err = result.unwrap_err();
-        assert!(relocate::is_same_folder(&err), "{err}");
+        assert!(
+            relocate::is_same_folder(&err) || err.kind() == std::io::ErrorKind::AlreadyExists,
+            "{err}"
+        );
         assert_eq!(fs::read(old.join(FILES[0])).unwrap(), b"film");
         assert_eq!(fs::read(old.join(FILES[1])).unwrap(), b"trailer");
     }
@@ -989,7 +1109,7 @@ mod relocate_tests {
     }
 
     #[test]
-    fn a_crash_before_the_commit_keeps_both_copies_and_a_retry_finishes() {
+    fn a_crash_before_the_commit_keeps_both_copies_and_the_retry_refuses() {
         let (dir, old, new) = setup();
         let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
         // Placed, then the process dies: no rollback, no cleanup, no commit.
@@ -998,14 +1118,12 @@ mod relocate_tests {
             assert!(old.join(path).exists(), "original kept: {path}");
             assert!(new.join(path).exists(), "copy kept: {path}");
         }
-        // The retry finds the earlier links and removes only the old names.
+        // The new names are not adopted: the retry refuses and changes nothing.
         let plan = relocate::plan(&dir.0, &old, &new, &paths(&FILES)).unwrap();
-        assert_eq!(plan.count(Status::Present), 2);
-        let placed = relocate::place(&plan).unwrap();
-        assert_eq!(placed.len(), 0);
-        assert!(relocate::cleanup(placed).is_empty());
-        assert_eq!(fs::read(new.join(FILES[0])).unwrap(), b"film");
-        assert_eq!(fs::read(new.join(FILES[1])).unwrap(), b"trailer");
-        assert!(!old.join("Film (2020)").exists());
+        assert_eq!(plan.count(Status::Conflict), 2);
+        assert!(relocate::place(&plan).is_err());
+        for path in FILES {
+            assert!(old.join(path).exists() && new.join(path).exists(), "{path}");
+        }
     }
 }

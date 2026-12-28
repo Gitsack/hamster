@@ -174,6 +174,15 @@ fn disk(e: std::io::Error) -> Error {
     if relocate::is_same_folder(&e) {
         return invalid(SAME_FOLDER);
     }
+    if let Some(path) = relocate::kept(&e) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!("{e} Nothing was changed in the library. Check both folders."),
+                "kept": [path],
+            })),
+        );
+    }
     if e.kind() == std::io::ErrorKind::StorageFull {
         return fail(
             StatusCode::INSUFFICIENT_STORAGE,
@@ -181,9 +190,13 @@ fn disk(e: std::io::Error) -> Error {
         );
     }
     if e.kind() == std::io::ErrorKind::AlreadyExists {
+        // Names the file when the move knows it.
         return fail(
             StatusCode::CONFLICT,
-            "A file already exists in the new folder. Nothing was moved.",
+            &format!(
+                "{}. Hamster never replaces or reuses a file there. Nothing was moved.",
+                e
+            ),
         );
     }
     tracing::warn!(%e, "moving files failed");
@@ -377,10 +390,7 @@ fn summary(plan: &relocate::Plan, shared: &[String]) -> Value {
     json!({
         "files": plan.count(Status::Move),
         "bytes": plan.bytes(),
-        "present": plan.count(Status::Present),
         "missing": plan.count(Status::Missing),
-        // Complete copies an interrupted move left in the new folder.
-        "resumed": plan.count(Status::Leftover),
         "conflicts": conflicts,
     })
 }
@@ -430,14 +440,7 @@ pub(crate) async fn read(
             Err(problem) => preview["unavailable"] = json!(problem),
             Ok(Ok(plan)) => {
                 let s = summary(&plan, &shared);
-                for key in [
-                    "files",
-                    "bytes",
-                    "present",
-                    "missing",
-                    "resumed",
-                    "conflicts",
-                ] {
+                for key in ["files", "bytes", "missing", "conflicts"] {
                     preview[key] = s[key].clone();
                 }
                 preview["copy"] = json!(plan.cross_device);
@@ -662,11 +665,21 @@ async fn prepare(
         return Err(invalid(SAME_FOLDER));
     }
     if !shared.is_empty() || !plan.conflicts().is_empty() {
+        let conflicts = summary(&plan, &shared)["conflicts"].clone();
+        let names: Vec<&str> = conflicts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         return Err((
             StatusCode::CONFLICT,
             Json(json!({
-                "error": "Some files already exist in the new folder or belong to another title. Nothing was moved.",
-                "conflicts": summary(&plan, &shared)["conflicts"],
+                "error": format!(
+                    "These files already exist in the new folder or belong to another title: {}. Hamster never replaces or reuses them. Nothing was moved.",
+                    names.join(", ")
+                ),
+                "conflicts": conflicts,
             })),
         ));
     }
@@ -711,11 +724,7 @@ async fn watched(
     loop {
         match tokio::time::timeout(stall, &mut receive).await {
             Ok(Ok(result)) => {
-                let placed = result.map_err(disk)?;
-                if !placed.swept().is_empty() {
-                    tracing::info!(swept = ?placed.swept(), "removed copies left by interrupted moves");
-                }
-                return Ok(placed);
+                return result.map_err(disk);
             }
             Ok(Err(_)) => {
                 return Err(fail(

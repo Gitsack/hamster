@@ -50,7 +50,7 @@ export default function EditItem(props: Props) {
       onCancel={(e) => {
         e.preventDefault()
         e.stopPropagation()
-        if (!busy) close()
+        close()
       }}
     >
       <header>
@@ -58,7 +58,7 @@ export default function EditItem(props: Props) {
           <h2 id={heading}>Edit</h2>
           <p>{item.title}</p>
         </div>
-        <button type="button" className="icon" aria-label="Close" disabled={busy} onClick={close}>
+        <button type="button" className="icon" aria-label="Close" onClick={close}>
           <X />
         </button>
       </header>
@@ -198,7 +198,7 @@ function OwnerForm({ request, item, section, close, refresh, busy, setBusy }: Fo
         setMove(preview.move)
         return
       }
-      await request(
+      const saved = await request<{ kept?: string[] }>(
         path,
         { ...body, ...(moveFiles !== undefined && { moveFiles }) },
         undefined,
@@ -208,6 +208,16 @@ function OwnerForm({ request, item, section, close, refresh, busy, setBusy }: Fo
       for (const key of ['metadata', 'imports', 'media-links', 'movie-versions', 'tags'])
         void cache.invalidateQueries({ queryKey: [key] })
       refresh()
+      // Originals that could not be removed safely stay: say so instead of closing.
+      if (saved?.kept?.length) {
+        setError(
+          'Moved. ' +
+            count(saved.kept.length, 'original') +
+            ' stayed in the old folder because they could not be removed safely: ' +
+            saved.kept.join(', ')
+        )
+        return
+      }
       close()
     } catch (err) {
       setError((err as Error).message)
@@ -232,16 +242,7 @@ function OwnerForm({ request, item, section, close, refresh, busy, setBusy }: Fo
           <ArrowRight aria-label="to" />
           <code>{move.to}</code>
         </div>
-        {!!move.present && (
-          <p>{count(move.present, 'file')} already in the new folder stay as they are.</p>
-        )}
         {!!move.missing && <p>{count(move.missing, 'file')} could not be found on disk.</p>}
-        {!!move.resumed && (
-          <p>
-            {count(move.resumed, 'copy')} from an interrupted move will be reused once they match
-            the originals.
-          </p>
-        )}
         {move.copy && !move.unavailable && !!move.files && (
           <p>
             The new folder is on another disk, so the files are copied first and the originals
@@ -253,7 +254,7 @@ function OwnerForm({ request, item, section, close, refresh, busy, setBusy }: Fo
             <TriangleAlert />
             <div>
               {move.unavailable ??
-                'These files already exist in the new folder or belong to another title. Nothing will be replaced.'}
+                'These files already exist in the new folder or belong to another title. Hamster never replaces or reuses them: move or remove them first, or keep the files where they are.'}
               {!!move.conflicts?.length && (
                 <ul aria-label="Conflicting files">
                   {move.conflicts.map((c) => (
@@ -276,6 +277,12 @@ function OwnerForm({ request, item, section, close, refresh, busy, setBusy }: Fo
             <FolderInput />
             {busy ? 'Moving…' : 'Move files'}
           </button>
+          {busy && (
+            <p className="edit-keep" role="status">
+              You can close this window. The move keeps running and the title updates when it
+              finishes.
+            </p>
+          )}
           <button type="button" disabled={busy} onClick={() => void submit(false)}>
             <FolderOpen />
             Keep files where they are

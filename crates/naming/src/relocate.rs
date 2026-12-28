@@ -16,6 +16,10 @@
 //! case-insensitive share under two spellings. A file then looks present in
 //! both folders, yet unlinking the old name would delete the only copy, so
 //! directories are compared by device and inode, never by path.
+//!
+//! Every file in the new folder is created by the move itself. A file that
+//! already has a target name there, whoever put it there, blocks the move:
+//! it is never reused, replaced or removed.
 use rustix::{
     fs::{
         AtFlags, Mode, OFlags, RenameFlags, fstatvfs, linkat, mkdirat, openat, renameat_with,
@@ -72,6 +76,24 @@ pub fn is_same_folder(e: &io::Error) -> bool {
 }
 fn same_folder() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, SameFolder)
+}
+
+/// A new copy kept because its original disappeared while it was placed.
+#[derive(Debug)]
+pub struct Kept(pub String);
+impl std::fmt::Display for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{} stays in the new folder because its original disappeared during the move.",
+            self.0
+        )
+    }
+}
+impl std::error::Error for Kept {}
+/// The path a failed move kept in the new folder, if any.
+pub fn kept(e: &io::Error) -> Option<&str> {
+    e.get_ref()?.downcast_ref::<Kept>().map(|k| k.0.as_str())
 }
 
 /// Device and inode of an open directory.
@@ -199,7 +221,8 @@ pub(crate) fn mirror(path: &Path, to: Option<&Path>) {
 /// then delete the copy as well, so such folders count as one.
 fn shows_through(from: &Path, old_dir: &File, to: &Path, parents: &[&str], name: &str) -> bool {
     let _ = to;
-    let visible = stat_at(old_dir, name).is_ok();
+    // Only "not found" means not visible. Any other answer is no proof.
+    let visible = !matches!(stat_at(old_dir, name), Err(Errno::NOENT));
     #[cfg(test)]
     let visible = visible
         || POOLS.lock().unwrap().iter().any(|(pool, member)| {
@@ -231,33 +254,6 @@ fn pooled(from: &Path, old: &File, to: &Path, new: &File) -> bool {
     let seen = shows_through(from, old, to, &[], &probe);
     let _ = unlinkat(new, &probe, AtFlags::empty());
     seen
-}
-
-/// Staged copies being written by this process. Any other `.hamster-move-*`
-/// file was left by a move that died and is removed when a move passes by.
-static ACTIVE: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
-
-fn sweep(dir: &Path, fd: &File) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return vec![];
-    };
-    let active = ACTIVE.lock().unwrap();
-    let mut swept = vec![];
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let stale = (name.starts_with(".hamster-move-") || name.starts_with(".hamster-probe-"))
-            && name.ends_with(".part")
-            && !active.as_ref().is_some_and(|a| a.contains(&name));
-        if stale
-            && matches!(regular(fd, &name), Ok(Some(_)))
-            && unlinkat(fd, &name, AtFlags::empty()).is_ok()
-        {
-            swept.push(dir.join(&name).display().to_string());
-        }
-    }
-    swept
 }
 
 fn sync_dir(dir: &File, path: &Path) -> io::Result<()> {
@@ -376,14 +372,10 @@ pub enum Status {
     Move,
     /// Not found under either folder. Nothing to move.
     Missing,
-    /// Only found under the new folder, or both names are the same file.
-    Present,
-    /// Different files exist under both folders. Never replaced.
+    /// Something already has this name under the new folder: a copy left by
+    /// an interrupted move, the user's own file or another view of the same
+    /// file. It is never reused, replaced or removed, so the move is refused.
     Conflict,
-    /// A copy under the new folder with the original's size and modification
-    /// time, as an interrupted move leaves it. Compared byte for byte and
-    /// kept if equal, a conflict otherwise.
-    Leftover,
 }
 
 #[derive(Debug)]
@@ -500,10 +492,7 @@ pub fn plan_with(
         let target_id = target.as_ref().map(Identity::of);
         let status = match (source_id, target_id) {
             (None, None) => Status::Missing,
-            (None, Some(_)) => Status::Present,
-            (Some(a), Some(b)) if a.same_file(&b) => Status::Present,
-            (Some(a), Some(b)) if (a.size, a.modified) == (b.size, b.modified) => Status::Leftover,
-            (Some(_), Some(_)) => Status::Conflict,
+            (_, Some(_)) => Status::Conflict,
             (Some(_), None) => Status::Move,
         };
         if optional && matches!(status, Status::Missing | Status::Conflict) {
@@ -540,19 +529,11 @@ struct Placed {
 pub struct Placement {
     from: PathBuf,
     to: PathBuf,
+    /// Files this move created in the new folder, and nothing else.
     placed: Vec<Placed>,
     created: Vec<PathBuf>,
-    /// Hard links left in the new folder by an earlier, interrupted move.
-    /// Cleanup removes their old names too. Rollback leaves them alone.
-    adopted: Vec<Placed>,
-    /// Staged copies of moves that died, removed on the way.
-    swept: Vec<String>,
 }
 impl Placement {
-    /// Leftovers of interrupted moves that this move removed.
-    pub fn swept(&self) -> &[String] {
-        &self.swept
-    }
     pub fn len(&self) -> usize {
         self.placed.len()
     }
@@ -562,13 +543,19 @@ impl Placement {
 }
 
 /// Create missing folders below `root`, never following symlinks.
+/// Each new folder's entry is synced in its parent, so a crash cannot lose a
+/// folder whose files were synced. The deepest one is synced with its file.
 fn make_dirs(root: &Path, parts: &[&str], created: &mut Vec<PathBuf>) -> io::Result<File> {
     let mut dir = open_dir(root)?;
     let mut path = root.to_owned();
     for name in parts {
+        let parent = path.clone();
         path.push(name);
         match mkdirat(&dir, *name, Mode::from_raw_mode(0o777)) {
-            Ok(()) => created.push(path.clone()),
+            Ok(()) => {
+                created.push(path.clone());
+                sync_dir(&dir, &parent)?;
+            }
             Err(Errno::EXIST) => (),
             Err(e) => return Err(e.into()),
         }
@@ -592,11 +579,6 @@ fn stage(
         return Err(full());
     }
     let temp = format!(".hamster-move-{}.part", Uuid::new_v4());
-    ACTIVE
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashSet::new)
-        .insert(temp.clone());
     let mut target: File = openat(
         dir,
         &temp,
@@ -656,9 +638,22 @@ fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
     }
 }
 
-/// Rename without replacing, mirrored in the test pools.
+/// Rename without replacing, mirrored in the test pools. mergerfs and NFS
+/// reject such a rename: there the name is hard-linked to its new name and
+/// then unlinked, which never replaces either. With neither, it fails and
+/// the caller keeps the file.
 fn rename_aside(dir: &File, root: &Path, path: &str, from: &str, to: &str) -> io::Result<()> {
-    rename_noreplace(dir, from, dir, to)?;
+    match rename_noreplace(dir, from, dir, to) {
+        Ok(()) => (),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            link_at(dir, from, dir, to)?;
+            if let Err(e) = unlinkat(dir, from, AtFlags::empty()) {
+                let _ = unlinkat(dir, to, AtFlags::empty());
+                return Err(e.into());
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
     #[cfg(test)]
     {
         let here = root.join(path);
@@ -670,12 +665,17 @@ fn rename_aside(dir: &File, root: &Path, path: &str, from: &str, to: &str) -> io
     Ok(())
 }
 
-/// Remove a staged copy and forget it.
+/// Remove a staged copy this move wrote.
 fn discard(dir: &File, temp: &str) {
     let _ = unlinkat(dir, temp, AtFlags::empty());
-    if let Some(active) = ACTIVE.lock().unwrap().as_mut() {
-        active.remove(temp);
-    }
+}
+
+/// The new folder already has this name. Never replaced, reused or removed.
+fn exists(path: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("{path} already exists in the new folder"),
+    )
 }
 
 #[cfg(test)]
@@ -710,7 +710,6 @@ fn place_one(
     plan: &Plan,
     item: &Item,
     created: &mut Vec<PathBuf>,
-    swept: &mut Vec<String>,
     control: Control,
 ) -> io::Result<Placed> {
     let expected = item.source.ok_or_else(changed)?;
@@ -722,13 +721,10 @@ fn place_one(
         return Err(changed());
     }
     let target_dir = make_dirs(&plan.to, &parents, created)?;
-    let mut here = plan.to.clone();
-    here.extend(&parents);
-    swept.extend(sweep(&here, &target_dir));
     // linkat never replaces an existing entry.
     let copied = match link(&source_dir, name, &target_dir) {
         Ok(()) => false,
-        Err(Errno::EXIST) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(Errno::EXIST) => return Err(exists(&item.path)),
         // Other devices, and file systems without hard links (FAT, many shares).
         Err(Errno::XDEV | Errno::PERM | Errno::NOTSUP | Errno::MLINK | Errno::NOSYS) => {
             let temp = stage(&mut source, &meta, &target_dir, control, plan.reserve)?;
@@ -745,13 +741,20 @@ fn place_one(
                 discard(&target_dir, &temp);
                 return Err(changed());
             }
-            publish(&target_dir, &temp, name)?;
+            publish(&target_dir, &temp, name).map_err(|e| {
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    exists(&item.path)
+                } else {
+                    e
+                }
+            })?;
             true
         }
         Err(e) => return Err(e.into()),
     };
-    // The new name exists now. Any failure from here on removes it again,
-    // so an error never leaves a file that blocks the next attempt.
+    // The new name exists now, and this move made it. Any failure from here
+    // on removes it again while the original is still there. Without the
+    // original the new name may be the only copy left: it stays.
     let finish = || {
         let target = regular(&target_dir, name)?.ok_or_else(changed)?.1;
         let placed = Placed {
@@ -768,84 +771,15 @@ fn place_one(
         sync_dir(&target_dir, &here)?;
         Ok(placed)
     };
-    finish().inspect_err(|_| {
-        let _ = unlinkat(&target_dir, name, AtFlags::empty());
-    })
-}
-
-/// An earlier, interrupted move's complete copy: kept when it matches the
-/// original byte for byte, so a restart never blocks the retry.
-fn resume(
-    plan: &Plan,
-    item: &Item,
-    swept: &mut Vec<String>,
-    control: Control,
-) -> io::Result<Placed> {
-    let expected = item.source.ok_or_else(changed)?;
-    let (parents, name) = split(&item.path)?;
-    let open = |root: &Path| -> io::Result<(File, std::fs::Metadata)> {
-        let dir = find_dir(&open_dir(root)?, &parents)?.ok_or_else(changed)?;
-        regular(&dir, name)?.ok_or_else(changed)
-    };
-    if let Some(dir) = find_dir(&open_dir(&plan.to)?, &parents)? {
-        let mut here = plan.to.clone();
-        here.extend(&parents);
-        swept.extend(sweep(&here, &dir));
-    }
-    let ((mut a, meta), (mut b, copy)) = (open(&plan.from)?, open(&plan.to)?);
-    if Identity::of(&meta) != expected || copy.len() != meta.len() {
-        return Err(changed());
-    }
-    distinct(plan, &parents, name)?;
-    let (mut x, mut y) = (vec![0; 1 << 20], vec![0; 1 << 20]);
-    loop {
-        control.check()?;
-        let n = a.read(&mut x)?;
-        if n == 0 {
-            break;
+    finish().map_err(|e| {
+        if holds(&plan.from, &item.path, &expected) {
+            let _ = unlinkat(&target_dir, name, AtFlags::empty());
+            e
+        } else {
+            tracing::warn!(path = item.path, %e, "kept a new copy whose original is gone");
+            io::Error::other(Kept(item.path.clone()))
         }
-        b.read_exact(&mut y[..n])?;
-        if x[..n] != y[..n] {
-            return Err(io::ErrorKind::AlreadyExists.into());
-        }
-        control.tick(n as u64);
-    }
-    Ok(Placed {
-        path: item.path.clone(),
-        source: expected,
-        target: Identity::of(&copy),
-        copied: true,
     })
-}
-
-/// Prove that the new folder's `name` is a separate file from the old one's,
-/// not the same storage seen through a pool or overlay, which can report its
-/// own device and inode. A hard link to it lands where the file really lives:
-/// if that name shows up beside the original, both are one file. Without a
-/// hard link there is no proof, and the file is not trusted.
-fn distinct(plan: &Plan, parents: &[&str], name: &str) -> io::Result<()> {
-    let old = find_dir(&open_dir(&plan.from)?, parents)?.ok_or_else(changed)?;
-    let new = find_dir(&open_dir(&plan.to)?, parents)?.ok_or_else(changed)?;
-    let probe = format!(".hamster-probe-{}.part", Uuid::new_v4());
-    if link_at(&new, name, &new, &probe).is_err() {
-        return Err(same_folder());
-    }
-    let seen = statat(&old, &probe, AtFlags::SYMLINK_NOFOLLOW).is_ok();
-    #[cfg(test)]
-    let seen = seen || {
-        let mut here = plan.to.clone();
-        here.extend(parents);
-        let mut there = plan.from.clone();
-        there.extend(parents);
-        twins(&here.join(name))
-            .iter()
-            .any(|twin| twin.parent() == Some(there.as_path()))
-    };
-    let _ = unlinkat(&new, &probe, AtFlags::empty());
-    if seen {
-        return Err(same_folder());
-    }
-    Ok(())
 }
 
 /// Put every movable file at its destination, or change nothing.
@@ -874,8 +808,11 @@ fn place_with(
     if plan.same_folder {
         return Err(same_folder());
     }
-    if plan.from == plan.to || plan.count(Status::Conflict) > 0 {
-        return Err(io::ErrorKind::AlreadyExists.into());
+    if plan.from == plan.to {
+        return Err(same_folder());
+    }
+    if let Some(first) = plan.conflicts().first() {
+        return Err(exists(first));
     }
     // Refuse before touching anything. A copy fallback between bind mounts
     // on one device checks the space again for each file.
@@ -887,8 +824,6 @@ fn place_with(
         to: plan.to.clone(),
         placed: vec![],
         created: vec![],
-        adopted: vec![],
-        swept: vec![],
     };
     for (i, item) in plan
         .items
@@ -896,15 +831,9 @@ fn place_with(
         .filter(|i| i.status == Status::Move)
         .enumerate()
     {
-        let next = before(i).and_then(|_| control.check()).and_then(|_| {
-            place_one(
-                plan,
-                item,
-                &mut placement.created,
-                &mut placement.swept,
-                control,
-            )
-        });
+        let next = before(i)
+            .and_then(|_| control.check())
+            .and_then(|_| place_one(plan, item, &mut placement.created, control));
         match next {
             Ok(placed) => {
                 control.tick(1);
@@ -916,41 +845,7 @@ fn place_with(
             }
         }
     }
-    for item in plan.items.iter().filter(|i| i.status == Status::Leftover) {
-        let next = control
-            .check()
-            .and_then(|_| resume(plan, item, &mut placement.swept, control));
-        match next {
-            Ok(placed) => placement.placed.push(placed),
-            Err(e) => {
-                rollback(placement);
-                return Err(e);
-            }
-        }
-    }
-    for item in plan.items.iter().filter(|i| i.status == Status::Present) {
-        if let Some(adopted) = adopt(plan, item) {
-            placement.adopted.push(adopted);
-        }
-    }
     Ok(placement)
-}
-
-/// A file present under both folders as the same inode, as an interrupted
-/// move leaves it. Only the old name goes after the commit.
-fn adopt(plan: &Plan, item: &Item) -> Option<Placed> {
-    let (parents, name) = split(&item.path).ok()?;
-    let entry = |root: &Path| -> Option<Identity> {
-        let dir = find_dir(&open_dir(root).ok()?, &parents).ok()??;
-        regular(&dir, name).ok()?.map(|(_, m)| Identity::of(&m))
-    };
-    let (source, target) = (entry(&plan.from)?, entry(&plan.to)?);
-    source.same_file(&target).then(|| Placed {
-        path: item.path.clone(),
-        source,
-        target,
-        copied: false,
-    })
 }
 
 /// Remove `path` below `root`, but only once it is proven not to take the
@@ -1083,7 +978,7 @@ fn separate(placement: &Placement, placed: &Placed) -> bool {
 pub fn cleanup(placement: Placement) -> Vec<String> {
     let mut kept = vec![];
     let mut folders = HashSet::new();
-    for placed in placement.placed.iter().chain(&placement.adopted) {
+    for placed in &placement.placed {
         // Never unlink unless the new name is a separate entry in another
         // directory that still holds the placed file.
         if !separate(&placement, placed) {
