@@ -1,21 +1,21 @@
 //! MangaDex allows about five requests per second and needs a real User-Agent.
 use super::*;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
+use tokio::sync::Semaphore;
 
-static PACE: Mutex<Option<Instant>> = Mutex::const_new(None);
 static COVERS: Semaphore = Semaphore::const_new(6);
 
 async fn call(path: &str, params: &[(&str, &str)]) -> Result<Value, Error> {
-    let c = client()?;
-    pace(&PACE, 250).await;
-    get(c
-        .get(format!("https://api.mangadex.org/{path}"))
-        .query(params))
+    let c = client();
+    get(
+        Provider::MangaDex,
+        c.get(format!("{}/{path}", Provider::MangaDex.base()))
+            .query(params),
+    )
     .await
 }
 
 pub async fn search(q: &str) -> Result<Vec<Match>, Error> {
-    let _slot = slot().await?;
     let data = call(
         "manga",
         &[
@@ -29,7 +29,7 @@ pub async fn search(q: &str) -> Result<Vec<Match>, Error> {
         ],
     )
     .await?;
-    matches(&data).ok_or_else(upstream)
+    matches(&data).ok_or_else(|| Provider::MangaDex.unexpected())
 }
 
 fn english(v: &Value) -> Option<String> {
@@ -76,7 +76,6 @@ fn image(manga: Uuid, file: &Value) -> Option<String> {
 
 /// Volumes come from the covers and from the chapter list. Neither is complete.
 pub async fn volumes(id: Uuid) -> Result<Vec<Entry>, Error> {
-    let _slot = slot().await?;
     let mut found = BTreeMap::new();
     let manga = id.to_string();
     for page in 0..5 {
@@ -91,7 +90,9 @@ pub async fn volumes(id: Uuid) -> Result<Vec<Entry>, Error> {
             ],
         )
         .await?;
-        let rows = data["data"].as_array().ok_or_else(upstream)?;
+        let rows = data["data"]
+            .as_array()
+            .ok_or_else(|| Provider::MangaDex.unexpected())?;
         covers(id, rows, &mut found);
         if rows.len() < 100 {
             break;
@@ -150,5 +151,21 @@ pub async fn cover(manga: Uuid, file: &str) -> Option<Vec<u8>> {
         .ok()?;
     // The thumbnails are always JPEG.
     let url = format!("https://uploads.mangadex.org/covers/{manga}/{file}.512.jpg");
-    bytes(client().ok()?.get(url)).await.ok()
+    // The cover CDN is not the rate-limited API, so skip the API pacing.
+    let mut res = client()
+        .get(url)
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        if body.len() + chunk.len() > LIMIT {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }

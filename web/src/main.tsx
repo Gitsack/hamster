@@ -3,6 +3,7 @@ import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
 import type { Api } from './api'
+import { apiError } from './apiError'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
@@ -52,12 +53,7 @@ function Library() {
             path === 'login' ? 'Invalid email or password.' : 'Your session expired. Sign in again.'
           )
         }
-        const problem = await response.json().catch(() => null)
-        throw new Error(
-          typeof problem?.error === 'string'
-            ? problem.error
-            : (problem?.error?.message ?? 'Request failed (' + response.status + ').')
-        )
+        throw apiError(response.status, await response.json().catch(() => null))
       }
       return response.status === 204 ? (undefined as T) : response.json()
     },

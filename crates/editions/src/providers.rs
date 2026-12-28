@@ -1,18 +1,13 @@
 use super::*;
+use hamster_providers::{Provider, client};
 use serde::Serialize;
-use std::time::Duration;
 use store::Entry;
-use tokio::{
-    sync::{Mutex, Semaphore},
-    time::{Instant, sleep_until},
-};
 
 pub(super) mod audible;
 pub(super) mod comicvine;
 pub(super) mod mangadex;
 pub(super) mod musicbrainz;
 
-static SLOTS: Semaphore = Semaphore::const_new(4);
 const LIMIT: usize = 8 * 1024 * 1024;
 
 #[derive(Serialize, Default, Debug, PartialEq)]
@@ -29,55 +24,8 @@ pub(super) struct Match {
     pub issues: Option<i64>,
 }
 
-fn upstream() -> Error {
-    problem(
-        StatusCode::BAD_GATEWAY,
-        "Metadata provider unavailable. Try again or add manually.",
-    )
-}
-fn client() -> Result<reqwest::Client, Error> {
-    reqwest::Client::builder()
-        .user_agent("Hamster/2.0 (https://github.com/Gitsack/hamster)")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|_| upstream())
-}
-async fn pace(lock: &Mutex<Option<Instant>>, ms: u64) {
-    let mut next = lock.lock().await;
-    if let Some(at) = *next {
-        sleep_until(at).await
-    }
-    *next = Some(Instant::now() + Duration::from_millis(ms));
-}
-async fn bytes(req: reqwest::RequestBuilder) -> Result<Vec<u8>, Error> {
-    let mut res = req.send().await.map_err(|_| upstream())?;
-    if !res.status().is_success() {
-        return Err(upstream());
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|_| upstream())? {
-        if bytes.len() + chunk.len() > LIMIT {
-            return Err(upstream());
-        }
-        bytes.extend(chunk);
-    }
-    Ok(bytes)
-}
-async fn get(req: reqwest::RequestBuilder) -> Result<Value, Error> {
-    serde_json::from_slice(&bytes(req).await?).map_err(|_| upstream())
-}
-async fn slot() -> Result<tokio::sync::SemaphorePermit<'static>, Error> {
-    tokio::time::timeout(Duration::from_secs(5), SLOTS.acquire())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| {
-            problem(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Another lookup is in progress. Try again shortly.",
-            )
-        })
+async fn get(provider: Provider, req: reqwest::RequestBuilder) -> Result<Value, Error> {
+    hamster_providers::json(provider, req, LIMIT).await
 }
 fn text(v: &Value) -> Option<String> {
     v.as_str()
@@ -143,10 +91,16 @@ pub(super) fn check(kind: Series, id: &str) -> Result<(), Error> {
 pub(super) async fn issues(pool: &PgPool, id: &str) -> Result<Vec<Entry>, Error> {
     match id.split_once(':') {
         Some(("mangadex", id)) => {
-            mangadex::volumes(Uuid::parse_str(id).map_err(|_| upstream())?).await
+            mangadex::volumes(Uuid::parse_str(id).map_err(|_| bad("Invalid provider identifier."))?)
+                .await
         }
         Some(("comicvine", id)) => {
-            comicvine::issues(pool, id.parse().map_err(|_| upstream())?).await
+            comicvine::issues(
+                pool,
+                id.parse()
+                    .map_err(|_| bad("Invalid provider identifier."))?,
+            )
+            .await
         }
         _ => Err(bad("Invalid provider identifier.")),
     }
