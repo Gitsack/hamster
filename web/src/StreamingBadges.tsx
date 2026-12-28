@@ -3,6 +3,7 @@ import { ArrowUpRight } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import type { Api } from './api'
 import './streaming.css'
+import { artworkBox, artworkUrl } from './artwork'
 
 type Provider = { id: number; name: string; logoUrl?: string; offer: string }
 type Link = Provider & { url: string; direct: boolean }
@@ -85,11 +86,16 @@ const offers: Record<string, string> = {
 
 function Logo({ provider }: { provider: Provider }) {
   const [failed, setFailed] = useState(false)
-  return provider.logoUrl && !failed ? (
+  const src = artworkUrl(provider.logoUrl, 'thumb')
+  return src && !failed ? (
     <img
       alt={provider.name}
       referrerPolicy="no-referrer"
-      src={provider.logoUrl}
+      src={src}
+      width={artworkBox.logo.width}
+      height={artworkBox.logo.height}
+      loading="lazy"
+      decoding="async"
       onError={() => setFailed(true)}
       draggable={false}
     />

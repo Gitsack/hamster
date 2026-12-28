@@ -57,6 +57,7 @@ import {
 import { filterFields, matchesFilters, type Filters } from './libraryFilters'
 import Tracks from './Tracks'
 import { activeKind, detailTitle, isSeries, kindChoices, kindLabels } from './kinds'
+import { artworkBox, artworkUrl } from './artwork'
 
 type Navigation = Pick<Props, 'section' | 'navigate'>
 
@@ -283,19 +284,25 @@ function Poster({ movie, section }: { movie: LibraryItem; section: Section }) {
   const art = isSeries(movie.kind) ? 'books' : section
   const Icon = sections[art].icon
   const [failed, setFailed] = useState('')
+  const src = artworkUrl(movie.posterUrl, 'thumb')
+  const box = ['albums', 'artists', 'authors'].includes(art)
+    ? artworkBox.square
+    : artworkBox.poster
   return (
     <span className="poster" data-art={art} aria-hidden="true">
-      {movie.posterUrl && movie.posterUrl !== failed ? (
+      {src && src !== failed ? (
         <img
           alt=""
-          src={movie.posterUrl}
+          src={src}
+          width={box.width}
+          height={box.height}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={(e) => {
-            if (e.currentTarget.naturalWidth <= 2) setFailed(movie.posterUrl!)
+            if (e.currentTarget.naturalWidth <= 2) setFailed(src)
           }}
-          onError={() => setFailed(movie.posterUrl!)}
+          onError={() => setFailed(src)}
         />
       ) : (
         <>

@@ -30,6 +30,7 @@ import { DetailHero } from './DetailHero'
 import { ReleaseDialog } from './ReleaseDialog'
 import EditionCatalog, { type EditionKind } from './EditionCatalog'
 import './discover.css'
+import { isTmdbArtwork, releaseGroupCover } from './artwork'
 
 type Props = {
   userId: string
@@ -324,9 +325,7 @@ function TrackSearch({
             title={selected.title}
             image={
               selected.albumMusicbrainzId
-                ? 'https://coverartarchive.org/release-group/' +
-                  encodeURIComponent(selected.albumMusicbrainzId) +
-                  '/front-500'
+                ? releaseGroupCover(selected.albumMusicbrainzId)
                 : undefined
             }
             subtitle={[
@@ -793,7 +792,7 @@ function AddDialog({
         // Simkl and JustWatch artwork is preview-only. Rust only accepts TMDB video covers.
         image:
           (kind === 'movies' || kind === 'tvshows') &&
-          !draft.image?.startsWith('https://image.tmdb.org/')
+          !isTmdbArtwork(draft.image)
             ? undefined
             : draft.image,
         overview: draft.overview,

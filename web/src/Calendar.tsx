@@ -19,6 +19,7 @@ import {
 import type { Api } from './api'
 import type { Section } from './types'
 import './calendar.css'
+import { artworkBox, artworkUrl } from './artwork'
 
 const kinds = {
   movie: { icon: Film, label: 'Movie' },
@@ -51,12 +52,17 @@ function fullDate(day: string) {
 function ReleaseArt({ item }: { item: Release }) {
   const [failed, setFailed] = useState(false)
   const Icon = kinds[item.mediaType].icon
+  const src = artworkUrl(item.art, 'thumb')
+  const box = item.mediaType === 'album' ? artworkBox.square : artworkBox.poster
   return (
     <span className="release-art" data-kind={item.mediaType}>
-      {item.art && !failed ? (
+      {src && !failed ? (
         <img
-          src={item.art}
+          src={src}
+          width={box.width}
+          height={box.height}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           alt=""
           onError={() => setFailed(true)}

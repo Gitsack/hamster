@@ -31,6 +31,7 @@ import {
 } from './SeriesGuide'
 import './episodes.css'
 import './episode-guide.css'
+import { artworkBox, artworkUrl } from './artwork'
 
 function Episode({
   item,
@@ -57,12 +58,15 @@ function Episode({
         : CircleDashed
   const description = (
     <>
-      {row.artwork && !failed && (
+      {artworkUrl(row.artwork, 'thumb') && !failed && (
         <img
           alt=""
-          src={row.artwork.replace('/original/', '/w300/')}
+          src={artworkUrl(row.artwork, 'thumb')}
+          width={artworkBox.backdrop.width}
+          height={artworkBox.backdrop.height}
           referrerPolicy="no-referrer"
           loading="lazy"
+          decoding="async"
           onError={() => setFailed(true)}
           onLoad={(e) => {
             if (e.currentTarget.naturalWidth <= 2) setFailed(true)
