@@ -258,13 +258,13 @@ The ramp bottoms out at Micro. 9px and 11px are off-system: 9px is below the leg
 
 ## Layout
 
-The frame is a persistent left rail plus a single scrolling work area. The sidebar is 16rem expanded, 3rem collapsed to icons, and 18rem when it becomes an overlay sheet below 768px; its state persists in a cookie and toggles with ⌘/Ctrl+B. The header is a sticky 56px minimum bar carrying the sidebar trigger, a vertical hairline, the page title, and a right-aligned action cluster that wraps rather than truncating. It rides inside the scrolling work area: below 768px it slides out of the way once the page has scrolled 96px down and returns the moment the operator scrolls up, so breadcrumbs, filters and page actions are always one short swipe away rather than one long scroll back to the top. From 768px up there is room to spare, so it simply stays pinned. Content is padded 16px and, when the audio player is mounted, gains 96px of bottom clearance so the last row is never trapped behind it.
+The frame is a persistent left rail plus a single scrolling work area. The sidebar is 16rem expanded, 3rem collapsed to icons, and 18rem when it becomes an overlay sheet below 768px; its state persists in a cookie and toggles with ⌘/Ctrl+B. The header is a sticky 56px minimum bar carrying the sidebar trigger, a vertical hairline, the page title, and a right-aligned action cluster that wraps rather than truncating. It rides inside the scrolling work area: below 768px it slides out of the way once the page has scrolled 96px down and returns the moment the operator scrolls up, so breadcrumbs, filters and page actions are always one short swipe away rather than one long scroll back to the top. From 768px up there is room to spare, so it simply stays pinned. Content is padded 16px and always ends above whatever is docked at the bottom: `--dock` is the height of the phone tab bar plus the measured height of the player, and anything pinned to the bottom of the window offsets by it, so the last row is never trapped behind it.
 
 The spacing rhythm is a 4px base expressed in five working steps: **hairline 4px** (icon-to-label), **tight 8px** (the default gap — inline clusters, badge rows), **step 12px** (related controls), **block 16px** (card padding, page padding, unrelated controls), **section 24px** (between page sections and inside cards). Denser than a marketing surface by design; the gap between two things should read as their relationship, not as breathing room.
 
 Media grids are the system's signature layout and follow one canonical ramp: **2 columns → 3 at 640px → 4 at 768px → 5 at 1024px → 6 at 1280px**. Posters hold a 2:3 aspect ratio, horizontal lanes fix cards at 150px wide, and the small variant at 128px. Any new media grid uses this ramp; introducing a second column progression fragments the library's rhythm across pages.
 
-**The One Ramp Rule.** 2/3/4/5/6 at the standard breakpoints. A grid that needs different counts is a different component, and needs a reason.
+**The One Ramp Rule.** 2/3/4/5/6 at the standard breakpoints. A grid that needs different counts is a different component, and needs a reason. The library's **Compact grid** is the one such exception: an operator's choice of three covers across on a phone (104px minimum elsewhere) that keeps only the cover, title and status, for scanning a large library.
 
 **The 768 Reflow Rule.** 768px is the real boundary: the rail becomes a sheet, side-by-side hero layouts stack, and action clusters wrap. Every screen is verified at 375px and 1440px before it is called done — the operator checks the queue from a phone, and a horizontally scrolling table is a bug.
 
@@ -340,6 +340,7 @@ Settings has its own shell: from 768px up a sticky 13rem rail (Overview, then Li
 - **Active:** filled, with weight increasing to 500. The active item is identified by fill and weight; a violet marker is permitted but only one active item exists at a time.
 - **Collapsed:** icons only at 3rem, labels move into tooltips.
 - **Mobile:** below 768px the rail becomes an 18rem overlay sheet opened from the header trigger.
+- **Phone:** below 640px a fixed 56px tab bar replaces the header trigger and search button: Home, Library (returns to the last library shown), Search (opens the finder), Activity and More (the full rail as a sheet from the right). Icon over a 12px label, the current tab in Signal Violet. Dialogs cover it; the player sits directly on top of it.
 
 ### Settings pages
 

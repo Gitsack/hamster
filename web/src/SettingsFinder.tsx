@@ -12,9 +12,18 @@ import { settingsArea } from './Settings'
 import { isSeries, kindNames } from './kinds'
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+const triggers = { header: 'icon finder-small', overview: 'finder-trigger', tab: 'finder-tab' }
 const shortcut = mac ? '⌘ K' : 'Ctrl K'
 
-export function SettingsFinder({ overview, context }: { overview: boolean; context: Context }) {
+export function SettingsFinder({
+  variant,
+  context,
+  active,
+}: {
+  variant: 'header' | 'overview' | 'tab'
+  context: Context
+  active?: boolean
+}) {
   const [open, setOpen] = useState(false)
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -50,7 +59,8 @@ export function SettingsFinder({ overview, context }: { overview: boolean; conte
   return (
     <>
       <button
-        className={overview ? 'finder-trigger' : 'icon finder-small'}
+        className={triggers[variant]}
+        data-active={active}
         aria-label="Search Hamster"
         aria-haspopup="dialog"
         aria-keyshortcuts="Control+K Meta+K"
@@ -58,8 +68,14 @@ export function SettingsFinder({ overview, context }: { overview: boolean; conte
         onClick={() => setOpen(true)}
       >
         <Search />
-        <span>Search Hamster</span>
-        <kbd>{shortcut}</kbd>
+        {variant === 'tab' ? (
+          'Search'
+        ) : (
+          <>
+            <span>Search Hamster</span>
+            <kbd>{shortcut}</kbd>
+          </>
+        )}
       </button>
       {open &&
         createPortal(

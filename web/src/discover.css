@@ -358,7 +358,7 @@ dialog.discover-add {
   gap: 12px;
   position: fixed;
   z-index: 20;
-  bottom: max(20px, env(safe-area-inset-bottom));
+  bottom: calc(20px + var(--dock));
   right: 20px;
   width: fit-content;
   max-width: min(440px, calc(100vw - 40px));

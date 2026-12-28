@@ -266,13 +266,45 @@ dialog:has(> .sheet-body > .show-intro) {
   padding: 4px;
   margin: -4px 0 10px;
 }
+.season-scroll {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  translate: 0 -50%;
+  width: 36px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--panel);
+}
+.season-scroll[aria-label^='Previous'] {
+  right: auto;
+  left: 0;
+}
 @container episodes (max-width:740px) {
   .season-layout:has(.season-nav) {
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
   }
   .season-nav {
-    position: static;
+    position: relative;
+    top: 0;
+    --back: 0px;
+    --next: 0px;
+  }
+  /* Fade the cut-off card so it reads as "more this way". */
+  .season-nav[data-back='true'] {
+    --back: 48px;
+  }
+  .season-nav[data-next='true'] {
+    --next: 48px;
+  }
+  .season-nav:is([data-back='true'], [data-next='true']) .season-tabs {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--back) calc(100% - var(--next)),
+      transparent
+    );
   }
   .season-tabs .season-info small span {
     display: none;

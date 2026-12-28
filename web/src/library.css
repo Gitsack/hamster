@@ -100,6 +100,7 @@
 @container (max-width:410px) {
   .library-collection .tabs:has(:nth-child(5)) > button {
     flex-basis: 31%;
+    min-width: max-content;
   }
   .library-collection .search {
     flex-basis: 145px;
@@ -353,6 +354,32 @@
     height: 1px;
     overflow: hidden;
   }
+}
+
+.library-collection .grid.compact {
+  grid-template-columns: repeat(auto-fill, minmax(min(104px, calc((100% - 16px) / 3)), 1fr));
+  gap: 10px 8px;
+}
+.library-collection .compact .library-caption {
+  padding: 6px 7px 8px;
+}
+.library-collection .compact .movie strong {
+  font-size: 12px;
+}
+.library-collection .compact .poster span {
+  font-size: 12px;
+}
+/* Three across leaves room for the cover, title and status. The rest is one tap away. */
+.library-collection
+  .compact
+  :is(.library-subtitle, .library-sort-value, .library-offers, .cover-actions),
+.library-collection .grid.compact .library-score:not(:empty) {
+  display: none;
+}
+.library-collection .grid.compact :is(.availability, .library-transfer) {
+  top: 5px;
+  right: 5px;
+  padding: 3px 4px;
 }
 
 dialog:has(> .sheet-body > .feature) {

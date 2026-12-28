@@ -108,7 +108,7 @@ export function SettingsOverview({ context }: { context: Context }) {
   return (
     <section className="settings-overview" aria-label="Settings overview">
       <div className="settings-tools">
-        <SettingsFinder overview context={context} />
+        <SettingsFinder variant="overview" context={context} />
         <button
           className="icon"
           aria-label="Refresh settings status"
