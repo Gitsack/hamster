@@ -104,7 +104,7 @@ export function ToolPage({ context, page }: { context: Context; page: Page }) {
           {page === 'Watchlist' && (
             <Watchlist request={request} writable={writable} user={user} open={open} />
           )}
-          {page === 'Calendar' && <Calendar request={request} open={open} />}
+          {page === 'Calendar' && <Calendar request={request} user={user} open={open} />}
           {page === 'For you' && (
             <Recommendations request={request} writable={writable} user={user} />
           )}

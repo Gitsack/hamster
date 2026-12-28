@@ -1,7 +1,15 @@
 import { CoverPreview } from './TrailerButton'
-import { key, monthGrid, calendarMatches, type Availability } from './calendarDates'
+import {
+  key,
+  monthGrid,
+  calendarMatches,
+  releaseStatus,
+  type Availability,
+  type Status,
+} from './calendarDates'
+import { preference } from './preferences'
 import { StreamingBadges } from './StreamingBadges'
-import { useState, useRef, useEffect, type KeyboardEvent } from 'react'
+import { useState, useRef, useEffect, useId, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   BookOpen,
@@ -10,6 +18,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
+  CircleDashed,
+  Clock,
   Disc3,
   Download,
   Film,
@@ -17,7 +28,7 @@ import {
   Tv,
 } from 'lucide-react'
 import type { Api } from './api'
-import type { Section } from './types'
+import type { Section, User } from './types'
 import './calendar.css'
 import { artworkBox, artworkUrl } from './artwork'
 
@@ -27,6 +38,14 @@ const kinds = {
   album: { icon: Disc3, label: 'Album' },
   book: { icon: BookOpen, label: 'Book' },
 }
+const statuses: Record<Status, { icon: typeof Film; label: string }> = {
+  owned: { icon: CheckCircle2, label: 'On disk' },
+  downloading: { icon: Download, label: 'Downloading' },
+  missing: { icon: CircleAlert, label: 'Missing' },
+  upcoming: { icon: Clock, label: 'Upcoming' },
+  unrequested: { icon: CircleDashed, label: 'Not requested' },
+}
+const statusOrder = Object.keys(statuses) as Status[]
 type Release = {
   uid: string
   id: string
@@ -38,8 +57,19 @@ type Release = {
   art?: string
   startDate: string
   hasFile: boolean
+  requested: boolean
+  downloading: boolean
 }
 type Props = { request: Api; open: (section: Section, id: string) => void }
+
+function StatusLabel({ status }: { status: Status }) {
+  const { icon: Icon, label } = statuses[status]
+  return (
+    <span className="release-status" data-status={status}>
+      <Icon /> {label}
+    </span>
+  )
+}
 
 function fullDate(day: string) {
   return new Date(day + 'T12:00:00').toLocaleDateString(undefined, {
@@ -77,7 +107,7 @@ function ReleaseArt({ item }: { item: Release }) {
   )
 }
 
-function ReleaseRow({ item, open, request }: { item: Release } & Props) {
+function ReleaseRow({ item, today, open, request }: { item: Release; today: string } & Props) {
   const { icon: Icon, label } = kinds[item.mediaType]
   const show = () => open(item.section, item.id)
   return (
@@ -88,11 +118,7 @@ function ReleaseRow({ item, open, request }: { item: Release } & Props) {
           <small>
             <Icon />
             {label}
-            {item.hasFile && (
-              <span>
-                <CheckCircle2 /> On disk
-              </span>
-            )}
+            <StatusLabel status={releaseStatus(item, today)} />
           </small>
           <strong>{item.title}</strong>
           {item.description && <span>{item.description}</span>}
@@ -120,27 +146,32 @@ function ReleaseRow({ item, open, request }: { item: Release } & Props) {
   )
 }
 
-export default function Calendar({ request, open }: Props) {
+export default function Calendar({ request, open, user }: Props & { user: User }) {
   // Browser Back from a library detail should restore this calendar entry.
   const saved = history.state?.calendar
   const [month, setMonth] = useState<Date>(() => saved?.month ?? new Date())
-  const [all, setAll] = useState<boolean>(saved?.all ?? false)
+  const setting = 'hamster.calendar.requested.' + user.id
+  const [requestedOnly, setRequestedOnly] = useState<boolean>(
+    () => saved?.requestedOnly ?? preference(setting) === '1'
+  )
   const [list, setList] = useState<boolean>(saved?.list ?? false)
   const [selected, select] = useState<string>(saved?.selected ?? '')
   const [kind, setKind] = useState<string>(saved?.kind ?? '')
   const [availability, setAvailability] = useState<Availability>(saved?.availability ?? 'all')
+  const [tipHidden, hideTip] = useState(false)
+  const tips = useId()
   const details = useRef<HTMLElement>(null)
   const today = key(new Date())
   const { days, start, end } = monthGrid(month)
   const showDetails: Props['open'] = (section, id) => {
     history.replaceState(
-      { ...history.state, calendar: { month, all, list, selected, kind, availability } },
+      { ...history.state, calendar: { month, requestedOnly, list, selected, kind, availability } },
       ''
     )
     open(section, id)
   }
   const range = (start: string, end: string) =>
-    new URLSearchParams({ start, end, unmonitored: String(all) }).toString()
+    new URLSearchParams({ start, end, unmonitored: String(!requestedOnly) }).toString()
   const query = range(key(days[0]), key(days[days.length - 1]))
   const result = useQuery({
     queryKey: ['calendar', query],
@@ -168,6 +199,7 @@ export default function Calendar({ request, open }: Props) {
     select('')
   }
   function focusDay(event: KeyboardEvent<HTMLButtonElement>, i: number) {
+    if (event.key === 'Escape') hideTip(true)
     const steps: Record<string, number> = {
       ArrowLeft: -1,
       ArrowRight: 1,
@@ -225,13 +257,14 @@ export default function Calendar({ request, open }: Props) {
           <label>
             <input
               type="checkbox"
-              checked={all}
+              checked={requestedOnly}
               onChange={(e) => {
-                setAll(e.target.checked)
+                setRequestedOnly(e.target.checked)
+                preference(setting, e.target.checked ? '1' : '0')
                 select('')
               }}
             />
-            Include unrequested
+            Only requested
           </label>
           <a
             href={'/api/v1/calendar.ics?' + range(start, end)}
@@ -305,6 +338,15 @@ export default function Calendar({ request, open }: Props) {
           </span>
         )}
       </div>
+      {!list && (
+        <ul className="calendar-legend" aria-label="Status legend">
+          {statusOrder.map((status) => (
+            <li key={status}>
+              <StatusLabel status={status} />
+            </li>
+          ))}
+        </ul>
+      )}
       <div className={list ? 'calendar-agenda' : 'calendar-month'}>
         {!list && (
           <div className="release-grid" aria-busy={result.isPending}>
@@ -313,7 +355,12 @@ export default function Calendar({ request, open }: Props) {
             ))}
             {days.map((date, i) => {
               const day = key(date)
-              const items = byDay.get(day) ?? []
+              const items = (byDay.get(day) ?? []).map((item) => ({
+                ...item,
+                status: releaseStatus(item, today),
+              }))
+              const present = statusOrder.filter((s) => items.some((item) => item.status === s))
+              const tip = items.length ? tips + day : undefined
               return (
                 <button
                   key={day}
@@ -325,31 +372,51 @@ export default function Calendar({ request, open }: Props) {
                     items.length +
                     (items.length === 1 ? ' release' : ' releases')
                   }
+                  aria-describedby={tip}
                   data-outside={day < start || day > end}
                   tabIndex={
                     day === (active || (today >= start && today <= end ? today : start)) ? 0 : -1
                   }
                   onKeyDown={(e) => focusDay(e, i)}
+                  onFocus={() => hideTip(false)}
                   onClick={() => select(day)}
                 >
                   <time dateTime={day}>{date.getDate()}</time>
                   {items.slice(0, 3).map((item, index) => {
-                    const Icon = item.hasFile ? CheckCircle2 : kinds[item.mediaType].icon
+                    const { icon: Icon, label } = statuses[item.status]
                     return (
-                      <span className="release-entry" key={item.uid} title={item.title}>
+                      <span
+                        className="release-entry"
+                        key={item.uid}
+                        data-status={item.status}
+                        title={item.title + ' · ' + label}
+                      >
                         {index === 0 && item.art && <ReleaseArt item={item} />}
-                        <Icon className={item.hasFile ? 'release-owned' : ''} />
+                        <Icon />
                         <span>{item.title}</span>
                       </span>
                     )
                   })}
                   {items.length > 3 && <small>+{items.length - 3} more</small>}
                   {!!items.length && (
-                    <span
-                      className="release-count"
-                      data-owned={items.every((item) => item.hasFile)}
-                    >
+                    <span className="release-count">
                       {items.length}
+                      <span>
+                        {present.map((status) => {
+                          const Icon = statuses[status].icon
+                          return <Icon key={status} data-status={status} />
+                        })}
+                      </span>
+                    </span>
+                  )}
+                  {tip && (
+                    // Keyboard users get what a pointer gets from the chip titles.
+                    <span className="release-tip" role="tooltip" id={tip} hidden={tipHidden}>
+                      {items.map((item) => (
+                        <span key={item.uid}>
+                          <span>{item.title}</span> <StatusLabel status={item.status} />
+                        </span>
+                      ))}
                     </span>
                   )}
                 </button>
@@ -373,11 +440,11 @@ export default function Calendar({ request, open }: Props) {
             ) : (
               <div className="calendar-empty">
                 <p>
-                  No {all ? '' : 'requested '}releases this month. Release dates for{' '}
-                  {all ? 'titles in your library' : 'titles you request'} appear here.
+                  No {requestedOnly ? 'requested ' : ''}releases this month. Release dates for{' '}
+                  {requestedOnly ? 'titles you request' : 'titles in your library'} appear here.
                 </p>
                 <a className="empty-action" href="#/tools/discover">
-                  Find something to {all ? 'add' : 'request'}
+                  Find something to {requestedOnly ? 'request' : 'add'}
                 </a>
               </div>
             ))}
@@ -416,7 +483,13 @@ export default function Calendar({ request, open }: Props) {
                 {byDay
                   .get(day)
                   ?.map((item) => (
-                    <ReleaseRow key={item.uid} request={request} item={item} open={showDetails} />
+                    <ReleaseRow
+                      key={item.uid}
+                      request={request}
+                      item={item}
+                      today={today}
+                      open={showDetails}
+                    />
                   )) ??
                   (dates.length > 0 && (
                     <p>

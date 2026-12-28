@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { key, monthGrid, calendarMatches } from './src/calendarDates.ts'
+import { key, monthGrid, calendarMatches, releaseStatus } from './src/calendarDates.ts'
 
 test('calendar grid contains complete local weeks across leap years and year boundaries', () => {
   const leap = monthGrid(new Date(2024, 1, 29))
@@ -29,4 +29,14 @@ test('calendar filters keep adjacent days browsable but count only current month
   assert.equal(missing.byDay.get('2024-02-29').length, 1)
   assert.deepEqual(missing.dates, ['2024-03-01', '2024-03-22'])
   assert.deepEqual(match('episode', 'owned').dates, [])
+})
+test('calendar status separates overdue requests from upcoming and unrequested releases', () => {
+  const status = (startDate, state = {}) =>
+    releaseStatus({ startDate, hasFile: false, ...state }, '2024-03-15')
+  assert.equal(status('2024-03-14', { requested: true }), 'missing')
+  assert.equal(status('2024-03-14'), 'unrequested')
+  assert.equal(status('2024-03-15', { requested: true }), 'upcoming')
+  assert.equal(status('2024-04-01'), 'upcoming')
+  assert.equal(status('2024-04-01', { hasFile: true }), 'owned')
+  assert.equal(status('2024-03-14', { hasFile: true, downloading: true }), 'downloading')
 })
