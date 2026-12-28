@@ -705,6 +705,7 @@ dependencies = [
  "hamster-playback",
  "hamster-storage",
  "hamster-titles",
+ "hamster-transcode",
  "rustix",
  "serde",
  "serde_json",

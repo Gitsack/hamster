@@ -179,7 +179,7 @@ async fn sync(State(pool): State<PgPool>, Extension(user): Extension<User>) -> R
     authorize(&user, true)?;
     reconcile(&pool).await
 }
-async fn reconcile(pool: &PgPool) -> Reply {
+pub(super) async fn reconcile(pool: &PgPool) -> Reply {
     let mut tx = pool.begin().await.map_err(db)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
@@ -205,6 +205,21 @@ async fn reconcile(pool: &PgPool) -> Reply {
             .rows_affected();
         results[s.table] = json!({"updated":count});
     }
+    // Older scans linked files through track_files.track_id only. Point each
+    // track at its file too, and drop pointers to files on another album.
+    let linked = sqlx::query(
+        "WITH best AS (SELECT t.id,(SELECT f.id FROM track_files f WHERE f.album_id=t.album_id
+             AND (f.track_id=t.id OR (f.track_id IS NULL AND f.id=t.track_file_id))
+             ORDER BY (f.id=t.track_file_id) DESC NULLS LAST,f.date_added DESC NULLS LAST,f.id LIMIT 1) AS file_id
+           FROM tracks t)
+         UPDATE tracks t SET track_file_id=b.file_id,updated_at=now() FROM best b
+         WHERE t.id=b.id AND t.track_file_id IS DISTINCT FROM b.file_id",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    results["tracks"]["linked"] = json!(linked);
     tx.commit().await.map_err(db)?;
     Ok(Json(
         json!({"success":true,"message":"Availability synced from file records.","results":results}),

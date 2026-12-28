@@ -189,7 +189,7 @@ impl Match {
         }
     }
 }
-async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Reply {
+pub(super) async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Reply {
     let mut known = HashSet::new();
     for kind in [Kind::Movie, Kind::Book, Kind::Episode, Kind::Track] {
         let spec = kind.spec();
@@ -219,7 +219,10 @@ async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Reply {
             "concat('s',lpad(i.season_number::text,greatest(2,length(i.season_number::text)),'0'),'e',lpad(i.episode_number::text,greatest(2,length(i.episode_number::text)),'0'))",
             "p.title",
         ),
-        Kind::Track | Kind::Book | Kind::Audiobook => ("i.title", "p.name"),
+        // The album, not the artist: a top-level folder such as "Old" would
+        // otherwise favour every track of an artist that happens to share its name.
+        Kind::Track => ("i.title", "a.title"),
+        Kind::Book | Kind::Audiobook => ("i.title", "p.name"),
     };
     let sql = format!(
         "SELECT i.id,{}, {title}, {hint} FROM {} WHERE r.id=$1 AND {} AND NOT COALESCE(i.has_file,false) AND NOT EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id) ORDER BY i.id LIMIT 2001",
