@@ -229,4 +229,90 @@ mod tests {
         }
         Ok(())
     }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn finder_reports_kind_and_library_status() -> Result<(), sqlx::Error> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await?;
+        for table in [
+            "movies",
+            "tv_shows",
+            "episodes",
+            "artists",
+            "albums",
+            "tracks",
+            "track_files",
+            "authors",
+            "books",
+            "downloads",
+        ] {
+            sqlx::raw_sql(&format!(
+                "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)"
+            ))
+            .execute(&pool)
+            .await?;
+        }
+        sqlx::raw_sql(
+            "INSERT INTO movies(title,has_file,requested,kind,artist_name,created_at) VALUES
+            ('Quill Owned',true,false,'movie',NULL,now()),('Quill Wanted',false,true,'movie',NULL,now()),
+            ('Night Drive',true,false,'music_video','Quill Band',now());
+        INSERT INTO tv_shows(title,episode_count,requested,created_at) VALUES
+            ('Quill Half',2,true,now()),('Quill Empty',2,false,now());
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,has_file,created_at)
+            SELECT id,id,1,n,n=1,now() FROM tv_shows,generate_series(1,2) n WHERE title='Quill Half';
+        INSERT INTO artists(name,created_at) VALUES ('Quill Artist',now()),('Quill Stranger',now());
+        INSERT INTO albums(artist_id,title,created_at) SELECT id,'Quill Album',now() FROM artists WHERE name='Quill Artist';
+        INSERT INTO tracks(album_id,title,track_number,has_file,created_at)
+            SELECT id,'Song',n,true,now() FROM albums,generate_series(1,2) n;
+        INSERT INTO track_files(album_id,relative_path,size_bytes,created_at) SELECT id,'song.flac',1,now() FROM albums;
+        INSERT INTO authors(name,kind,created_at) VALUES ('Quill Comics','comic',now());
+        INSERT INTO books(author_id,title,kind,requested,created_at) SELECT id,'Quill Tales','audiobook',true,now() FROM authors;
+        INSERT INTO downloads(title,status,created_at) VALUES ('Quill.Owned.1080p','downloading',now())",
+        )
+        .execute(&pool)
+        .await?;
+        let query = Query(Search {
+            q: "quill".to_owned(),
+        });
+        let rows = find(State(pool.clone()), query).await.unwrap().0;
+        let mut found: Vec<_> = rows
+            .iter()
+            .filter(|row| row["section"] != "transfer")
+            .map(|row| {
+                let state = if row["partial"] == true {
+                    "partial"
+                } else if row["hasFile"] == true {
+                    "owned"
+                } else if row["requested"] == true {
+                    "requested"
+                } else {
+                    "missing"
+                };
+                let kind = row["kind"].as_str().unwrap_or("-");
+                format!("{} {kind} {state}", row["title"].as_str().unwrap())
+            })
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "Night Drive music_video owned",
+                "Quill Album - owned",
+                "Quill Artist - owned",
+                "Quill Comics comic requested",
+                "Quill Empty - missing",
+                "Quill Half - partial",
+                "Quill Owned movie owned",
+                "Quill Stranger - missing",
+                "Quill Tales audiobook requested",
+                "Quill Wanted movie requested",
+            ]
+        );
+        assert_eq!(rows.len(), found.len() + 1);
+        assert_eq!(rows.last().unwrap()["section"], "transfer");
+        Ok(())
+    }
 }

@@ -1139,6 +1139,75 @@ def check_artwork(page):
         page.goto(start)
         page.locator('.movie').first.wait_for()
 
+def check_finder(page):
+    """Library search from anywhere: fields, title details, phones and member accounts."""
+    original, start = page.viewport_size, page.url
+    box=page.get_by_role('combobox',name='Search Hamster')
+    groups=page.locator('.finder-group')
+    def titles(route):
+        page.wait_for_timeout(400)
+        route.fulfill(json=[dict(section='movies',id='00000000-0000-0000-0000-000000000009',
+            title='Downloads of Summer',kind='music_video',hasFile=False,partial=False,requested=True)])
+    def member(route):
+        route.fulfill(json={**route.fetch().json(),'isAdmin':False})
+    try:
+        page.goto('http://127.0.0.1:43337/#/movies')
+        page.locator('.movie').first.wait_for()
+        for width in (320,390,1280):
+            page.set_viewport_size(dict(width=width,height=844))
+            trigger=page.get_by_role('button',name='Search Hamster')
+            assert trigger.is_visible(), width
+            assert page.evaluate('document.body.scrollWidth <= window.innerWidth'), width
+        page.set_viewport_size(dict(width=390,height=844))
+        # The shortcut works while typing in a field, and opens the title's details.
+        page.get_by_label('Search movies').press('Control+k')
+        box.fill('Silver')
+        page.get_by_role('option',name='Silver River Movie · 2022 Available').wait_for()
+        box.press('Enter')
+        page.locator('dialog h3').get_by_text('Silver River',exact=True).wait_for()
+        # Details are a page: jump straight from one title to another.
+        page.keyboard.press('Control+k')
+        box.fill('Skyline')
+        page.get_by_role('option',name='Skyline TV show Missing').wait_for()
+        box.press('Enter')
+        page.locator('dialog h3').get_by_text('Skyline',exact=True).wait_for()
+        assert page.locator('dialog[open]').count()==1
+        page.keyboard.press('Escape')
+        page.locator('dialog[open]').wait_for(state='detached')
+        # Other dialogs may hold unsaved work, so the shortcut leaves them alone.
+        page.goto('http://127.0.0.1:43337/#/movies')
+        page.get_by_role('button',name='Scan preview').click()
+        page.get_by_text('Run preview',exact=True).wait_for()
+        page.keyboard.press('Control+k')
+        assert not box.count()
+        page.keyboard.press('Escape')
+        page.route('**/api/v1/finder?q=downloads',titles)
+        page.keyboard.press('Control+k')
+        box.fill('downloads')
+        # Titles arrive above the pages without moving the highlighted result.
+        box.press('ArrowDown')
+        chosen=page.locator('.settings-finder [aria-selected=true] .finder-name').inner_text()
+        page.get_by_role('option',name='Downloads of Summer Music video Requested').wait_for()
+        assert page.locator('.settings-finder [aria-selected=true] .finder-name').inner_text()==chosen
+        assert groups.all_inner_texts()[:3]==['Library','Pages','Settings'], groups.all_inner_texts()
+        page.keyboard.press('Escape')
+        page.route('**/api/v1/me',member)
+        page.goto('http://127.0.0.1:43337/?qa=member#/movies')
+        page.locator('.movie').first.wait_for()
+        page.keyboard.press('Control+k')
+        page.get_by_role('option',name='Profile',exact=True).wait_for()
+        assert groups.all_inner_texts()==['Pages']
+        box.fill('downloads')
+        page.get_by_role('option',name='Downloads of Summer').wait_for()
+        assert groups.all_inner_texts()==['Library','Pages']
+        page.keyboard.press('Escape')
+    finally:
+        page.unroute('**/api/v1/finder?q=downloads',titles)
+        page.unroute('**/api/v1/me',member)
+        page.set_viewport_size(original)
+        page.goto(start)
+        page.locator('.movie').first.wait_for()
+
 with sync_playwright() as pw:
     browser=pw.chromium.launch(executable_path=os.getenv('CHROMIUM_PATH'))
     p=browser.new_page(viewport={'width':390,'height':844})
@@ -1161,8 +1230,8 @@ with sync_playwright() as pw:
     p.get_by_role('button', name='Done', exact=True).click()
     assert p.locator('.home-rows').evaluate("e => e.innerText.indexOf('Tonight') < e.innerText.indexOf('Recently imported')")
     p.keyboard.press('Control+k')
-    p.get_by_role('combobox', name='Find settings and pages').fill('Silver')
-    p.get_by_role('option', name='Silver River Movie').wait_for()
+    p.get_by_role('combobox', name='Search Hamster').fill('Silver')
+    p.get_by_role('option', name='Silver River Movie · 2022 Available').wait_for()
     p.keyboard.press('Escape')
     assert not p.evaluate(r'''performance.getEntriesByType("resource").some(r=>
         /\/api\/v1\/(movies|tvshows|albums|artists|books|authors)(\?|$)/.test(r.name))''')
@@ -1260,8 +1329,8 @@ with sync_playwright() as pw:
         'Dashboard','Library','Watchlist','Calendar','Search','Activity','Settings']
     sidebar.get_by_role('link', name='Settings', exact=True).click()
     p.locator('.settings-overview .settings-fact').first.wait_for()
-    p.get_by_role('button',name='Find settings and pages').click()
-    finder=p.get_by_role('combobox',name='Find settings and pages')
+    p.get_by_role('button',name='Search Hamster').click()
+    finder=p.get_by_role('combobox',name='Search Hamster')
     finder.fill('backups')
     finder.press('Enter')
     p.locator('a[href="#/tools/system/backups"][aria-current="page"]').wait_for()
@@ -1275,6 +1344,7 @@ with sync_playwright() as pw:
     p.locator('.movie').first.wait_for()
     check_setup(p)
     check_artwork(p)
+    check_finder(p)
     check_streaming(p)
     check_track_playback(p)
     check_auto_transcode(p)

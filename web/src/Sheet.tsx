@@ -13,11 +13,14 @@ export function Sheet({
   children,
   close,
   pager,
+  finder,
 }: {
   title: string
   children: ReactNode
   close: () => void
   pager?: Pager
+  /** The search shortcut may open over this sheet: it is a page of its own, not a form. */
+  finder?: boolean
 }) {
   const id = useId()
   const dialog = useRef<HTMLDialogElement>(null)
@@ -47,6 +50,7 @@ export function Sheet({
   return createPortal(
     <dialog
       ref={dialog}
+      data-finder={finder}
       aria-labelledby={id}
       onCancel={(e) => {
         if (e.target === e.currentTarget) close()
