@@ -91,20 +91,6 @@ fn below(rows: Vec<(Uuid, Value, i32, String, Value)>, offset: usize) -> Value {
     json!({"total":total,"items":page})
 }
 
-/// The queue checks one requested title at a time. Wait for a turn, but not forever.
-async fn turn() -> Result<tokio::sync::SemaphorePermit<'static>, Error> {
-    tokio::time::timeout(Duration::from_secs(20), REQUEST_LOCK.acquire())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| {
-            error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Another title is being checked. Try again shortly.",
-            )
-        })
-}
-
 async fn search(
     State(pool): State<PgPool>,
     Extension(user): Extension<User>,
