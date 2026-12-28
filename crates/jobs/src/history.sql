@@ -4,7 +4,9 @@ WITH filtered AS (
     WHERE (cardinality($1::text[]) = 0 OR event_type = ANY($1))
     AND ($2::uuid IS NULL OR movie_id=$2)
     -- Older rows can carry only the episode, so scope by the episode's show too.
-    AND ($3::uuid IS NULL OR coalesce(h.tv_show_id,he.tv_show_id)=$3)
+    -- Two branches, each with its own index, instead of one expression with none.
+    AND ($3::uuid IS NULL OR h.tv_show_id=$3
+        OR (h.tv_show_id IS NULL AND h.episode_id IN (SELECT id FROM episodes WHERE tv_show_id=$3)))
     AND ($12::int IS NULL OR he.season_number=$12)
     AND ($4::uuid IS NULL OR episode_id=$4)
     AND ($5::uuid IS NULL OR album_id=$5)

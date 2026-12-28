@@ -26,7 +26,11 @@ export default function TitleHistory({ request, user, item, section }: Props) {
   const [open, setOpen] = useState(false)
   const [pick, setPick] = useState<HistoryPick>({})
   const [event, setEvent] = useState('all')
-  const filter = filters.find((f) => f.id === event) ?? filters[0]
+  // Members only see their own requests' downloads, never deletions or renames.
+  const shown = user.isAdmin
+    ? filters
+    : filters.filter((f) => !['deleted', 'renamed'].includes(f.id))
+  const filter = shown.find((f) => f.id === event) ?? shown[0]
   const param = titleHistoryParam(section, item.id, pick)
   const rows = item.rows ?? []
   const seasons =
@@ -135,7 +139,7 @@ export default function TitleHistory({ request, user, item, section }: Props) {
               value={filter.id}
               onChange={(e) => setEvent(e.target.value)}
             >
-              {filters.map((f) => (
+              {shown.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.label}
                 </option>
@@ -155,7 +159,9 @@ export default function TitleHistory({ request, user, item, section }: Props) {
             <p className="title-history-note">
               {narrowed
                 ? 'No matching events.'
-                : 'No grabs, imports or failures recorded for this title yet.'}
+                : user.isAdmin
+                  ? 'No grabs, imports or failures recorded for this title yet.'
+                  : 'Nothing you requested from this title has been downloaded yet.'}
             </p>
           ) : (
             [...days].map(([day, list]) => (
