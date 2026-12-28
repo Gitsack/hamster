@@ -4,6 +4,7 @@ import type { Context } from './Tools'
 import { CatalogCover } from './CatalogCover'
 import { DetailStrip } from './DetailStrip'
 import Subtitles from './Subtitles'
+import { browserProbe, decodable } from './playable'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Download,
@@ -468,7 +469,8 @@ function Player(props: Session & { minimized: boolean; setMinimized: (value: boo
   )
 }
 
-type Source = { transcode: boolean; start: number; hls?: boolean }
+// auto: Hamster chose transcoding because this browser cannot decode the file.
+type Source = { transcode: boolean; start: number; hls?: boolean; auto?: boolean }
 function Transport({
   queue,
   journal,
@@ -492,6 +494,51 @@ function Transport({
   const Element = video ? 'video' : 'audio'
   const offset = source.transcode && !source.hls ? source.start : 0
   const next = queue.index + 1 < queue.tracks.length
+  // Direct video play waits for the codec check. Audio has no /info endpoint.
+  const [checked, setChecked] = useState(!video || source.transcode)
+  const known = useRef(false)
+  // Switch to transcoding by itself once, and never after the user picks a mode.
+  const chosen = useRef(false)
+  const switched = useRef(false)
+  /** true when direct play was abandoned, so the caller must not report an error. */
+  function fallBack(at: number) {
+    if (chosen.current || source.transcode) return false
+    // A late event from the direct source that was already replaced.
+    if (switched.current) return true
+    switched.current = true
+    const hls = video && !!media.current?.canPlayType('application/vnd.apple.mpegurl')
+    setSource({ transcode: true, start: at, hls, auto: true })
+    return true
+  }
+
+  useEffect(() => {
+    if (checked) return
+    let done = false
+    const controller = new AbortController()
+    // A slow probe must not hold up playback. Direct play still falls back.
+    const timer = setTimeout(() => controller.abort(), 4000)
+    fetch(track.src + '/info', { signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((info) => {
+        if (done || !info) return
+        if (Number.isFinite(info.duration) && info.duration > 0) {
+          known.current = true
+          setTotal(info.duration)
+        }
+        if (media.current && decodable(info, browserProbe(media.current)) === false)
+          fallBack(source.start)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!done) setChecked(true)
+      })
+    return () => {
+      done = true
+      clearTimeout(timer)
+      controller.abort()
+    }
+    // Runs once per mounted track.
+  }, [])
 
   useEffect(() => {
     if (media.current) media.current.volume = volume
@@ -500,7 +547,7 @@ function Transport({
   // An unsupported container may never send loadedmetadata. Ask the server for
   // its duration only when the user actually chooses transcoding.
   useEffect(() => {
-    if (!video || !source.transcode || source.hls) return
+    if (!video || !source.transcode || source.hls || known.current) return
     const controller = new AbortController()
     fetch(track.src + '/info', { signal: controller.signal })
       .then((response) => (response.ok ? response.json() : null))
@@ -528,6 +575,7 @@ function Transport({
     setError('')
     node.play().catch((err) => {
       if (node !== media.current || err.name === 'AbortError') return
+      if (err.name === 'NotSupportedError' && fallBack(node.currentTime || source.start)) return
       setWaiting(false)
       if (err.name === 'NotAllowedError') setError('Press play to start.')
       else setError('Playback failed. Check the file or try another playback mode.')
@@ -536,6 +584,7 @@ function Transport({
   useEffect(() => {
     // A new server-side seek must stop the previous FFmpeg stream, including
     // when the user closes the player during buffering.
+    if (!checked) return
     const node = media.current!
     const url = new URL(track.src, location.origin)
     if (source.transcode) {
@@ -581,13 +630,20 @@ function Transport({
           start(node)
         })
         .catch(() => {
-          if (!closed) setSource({ transcode: true, start: source.start })
+          if (!closed) setSource({ transcode: true, start: source.start, auto: source.auto })
         })
     } else {
       node.src = url.href
       start(node)
     }
+    // A file the browser silently cannot demux may never load its first frame.
+    const stalled = source.transcode
+      ? undefined
+      : setTimeout(() => {
+          if (node.readyState < 2 && !node.error && !node.paused) fallBack(source.start)
+        }, 12000)
     return () => {
+      clearTimeout(stalled)
       closed = true
       release()
       if (!node.ended && node.currentTime > 0)
@@ -596,7 +652,7 @@ function Transport({
       node.removeAttribute('src')
       node.load()
     }
-  }, [source, track.src, journal, offset])
+  }, [source, track.src, journal, offset, checked])
 
   function seek(value: number) {
     const target = Math.max(0, Math.min(value, total ? Math.max(0, total - 0.1) : value))
@@ -635,7 +691,11 @@ function Transport({
             journal.mark(track.src, elapsed, source.transcode)
           }
         }}
-        onPlaying={() => {
+        onPlaying={(event) => {
+          // Audio decoded but no picture: the video codec is not supported.
+          const node = event.currentTarget
+          if (video && node instanceof HTMLVideoElement && !node.videoWidth && fallBack(position))
+            return
           setPlaying(true)
           setWaiting(false)
           setError('')
@@ -654,10 +714,11 @@ function Transport({
         }}
         onError={(event) => {
           if (source.hls) {
-            setSource({ transcode: true, start: position })
+            setSource({ transcode: true, start: position, auto: source.auto })
             return
           }
           void checkSession?.().catch(() => {})
+          if (!source.transcode && fallBack(position)) return
           setPlaying(false)
           setWaiting(false)
           setError(
@@ -680,6 +741,11 @@ function Transport({
         <div className="now-playing">
           <strong title={track.title}>{track.title}</strong>
           <span>{waiting ? 'Buffering…' : track.subtitle}</span>
+          {source.auto && source.transcode && (
+            <small className="auto-mode" role="status">
+              Transcoding for this browser
+            </small>
+          )}
         </div>
         <div className="transport">
           {queue.tracks.length > 1 && (
@@ -749,7 +815,9 @@ function Transport({
           {video && <Subtitles src={track.src} offset={offset} video={media} />}
           <button
             title={source.transcode ? 'Switch to direct playback' : 'Transcode on the server'}
-            onClick={() =>
+            onClick={() => {
+              chosen.current = true
+              setChecked(true)
               setSource({
                 transcode: !source.transcode,
                 start: position,
@@ -758,7 +826,7 @@ function Transport({
                   video &&
                   !!media.current?.canPlayType('application/vnd.apple.mpegurl'),
               })
-            }
+            }}
           >
             {source.transcode ? 'Play direct' : 'Transcode'}
           </button>

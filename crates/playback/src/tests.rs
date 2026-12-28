@@ -92,6 +92,42 @@ async fn every_file_kind_uses_the_library_root() -> Result<(), sqlx::Error> {
         .unwrap();
     assert_eq!(video["duration"], 12.0);
     assert_eq!(video["needsTranscode"], true);
+    assert_eq!(video["container"], "video/x-matroska");
+    // Not real media: the browser gets no codec answer and tries direct play.
+    assert_eq!(video["codecs"], Value::Null);
+    sqlx::query(r#"UPDATE episode_files SET media_info='{"duration":12,"codec":"hevc","audioCodec":"ac3"}'"#)
+        .execute(&db)
+        .await?;
+    let Json(stored) = info(user(), State(db.clone()), Path(("episode".into(), id)))
+        .await
+        .unwrap();
+    assert_eq!(stored["codecs"], json!(["hvc1.1.6.L120.90", "ac-3"]));
+    // Unscanned files are probed, including their duration.
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=64x36:r=5",
+        ])
+        .args([
+            "-f", "lavfi", "-i", "sine", "-t", "1", "-c:v", "mpeg4", "-c:a", "aac",
+        ])
+        .arg(dir.path().join("episode.mkv"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    sqlx::query("UPDATE episode_files SET media_info=NULL")
+        .execute(&db)
+        .await?;
+    let Json(probed) = info(user(), State(db.clone()), Path(("episode".into(), id)))
+        .await
+        .unwrap();
+    assert_eq!(probed["codecs"], json!(["mp4v.20.9", "mp4a.40.2"]));
+    assert!((probed["duration"].as_f64().unwrap() - 1.0).abs() < 0.2);
     let Json(track) = music::track(user(), State(db.clone()), Path(id))
         .await
         .unwrap();
@@ -122,4 +158,16 @@ fn picks_the_first_page_of_an_archive() {
     let epub = "OEBPS/a.jpg\nOEBPS/images/Cover.jpg\n";
     assert_eq!(cover::choose(epub, true), Some("OEBPS/images/Cover.jpg"));
     assert_eq!(cover::choose("text.html\n", true), None);
+}
+
+#[test]
+fn names_codecs_the_way_browsers_expect() {
+    assert_eq!(browser_codec("h264"), "avc1.640028");
+    assert_eq!(browser_codec("HEVC"), "hvc1.1.6.L120.90");
+    assert_eq!(browser_codec("ac3"), "ac-3");
+    assert_eq!(browser_codec("eac3"), "ec-3");
+    assert_eq!(browser_codec("aac"), "mp4a.40.2");
+    // Unknown names stay unknown to the browser and cannot break the MIME string.
+    assert_eq!(browser_codec("msmpeg4v3"), "msmpeg4v3");
+    assert_eq!(browser_codec("x\", avc1"), "xavc1");
 }

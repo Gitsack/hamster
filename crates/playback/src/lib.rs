@@ -174,16 +174,40 @@ async fn info(
     Path((kind, id)): Path<(String, Uuid)>,
 ) -> Result<Json<Value>, StatusCode> {
     let (media, meta) = Kind::video(&kind)?.lookup(&pool, id).await?;
-    let duration = match meta["duration"].as_f64().filter(|d| *d > 0.0) {
-        Some(duration) => duration,
-        None => hamster_transcode::duration(media.file)
-            .await
-            .unwrap_or_default(),
+    let mut duration = meta["duration"].as_f64().filter(|d| *d > 0.0);
+    let text = |key: &str| {
+        meta[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     };
-    let codec = meta["audioCodec"]
-        .as_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let mut video = text("codec").or_else(|| text("videoCodec"));
+    let mut audio = text("audioCodec");
+    if duration.is_none() || video.is_none() {
+        // Older and unscanned files have no stored codecs. Ask the file itself.
+        if let Ok(probe) = hamster_transcode::streams(media.file).await
+            && let Ok(probe) = serde_json::from_slice::<Value>(&probe)
+        {
+            let duration_text = probe["format"]["duration"].as_str().unwrap_or_default();
+            duration = duration.or(duration_text.parse().ok().filter(|d: &f64| *d > 0.0));
+            let first = |kind: &str| {
+                probe["streams"].as_array()?.iter().find_map(|s| {
+                    (s["codec_type"] == kind)
+                        .then(|| s["codec_name"].as_str().map(str::to_owned))?
+                })
+            };
+            if video.is_none() {
+                video = first("video");
+                audio = first("audio");
+            }
+        }
+    }
+    let codecs = video.as_deref().map(|video| {
+        std::iter::once(browser_codec(video))
+            .chain(audio.as_deref().map(browser_codec))
+            .collect::<Vec<_>>()
+    });
+    let codec = audio.unwrap_or_default().to_ascii_lowercase();
     let reason = match codec.as_str() {
         "ac3" | "eac3" | "dts" | "dts-hd" | "truehd" | "mlp" | "dca" => {
             Some(format!("Audio codec '{codec}' may require transcoding"))
@@ -199,8 +223,41 @@ async fn info(
     }
     Ok(Json(
         json!({"needsTranscode":reason.is_some(),"transcodeReason":reason,
-        "duration":duration,"audioCodec":meta["audioCodec"],"playbackUrl":url}),
+        "duration":duration.unwrap_or_default(),"audioCodec":meta["audioCodec"],"playbackUrl":url,
+        "container":media.mime,"codecs":codecs}),
     ))
+}
+
+/// RFC 6381 names for `canPlayType`. A browser answers "" for names it does not
+/// know, so codecs without a browser name pass through and select transcoding.
+fn browser_codec(ffprobe: &str) -> String {
+    let name = ffprobe.to_ascii_lowercase();
+    match name.as_str() {
+        "h264" | "avc" | "avc1" => "avc1.640028",
+        "hevc" | "h265" => "hvc1.1.6.L120.90",
+        "av1" => "av01.0.08M.08",
+        "vp9" => "vp09.00.40.08",
+        "vp8" => "vp8",
+        "theora" => "theora",
+        "mpeg4" => "mp4v.20.9",
+        "aac" => "mp4a.40.2",
+        "mp3" => "mp4a.6B",
+        "opus" => "opus",
+        "vorbis" => "vorbis",
+        "flac" => "flac",
+        "alac" => "alac",
+        "ac3" => "ac-3",
+        "eac3" => "ec-3",
+        "dts" | "dca" => "dtsc",
+        "truehd" | "mlp" => "mlpa",
+        _ => {
+            return name
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+        }
+    }
+    .to_owned()
 }
 
 #[cfg(test)]

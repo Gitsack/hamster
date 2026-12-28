@@ -133,6 +133,14 @@ body:has(.player.expanded) {
 .now-playing strong {
   font-weight: 600;
 }
+.now-playing .auto-mode {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dim);
+  font-size: 11px;
+}
 .now-playing span {
   color: var(--dim);
   font-size: 12px;
