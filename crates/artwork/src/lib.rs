@@ -2,7 +2,7 @@
 //! Open Library themselves: the server fetches each image once, keeps it on
 //! disk and serves it from there afterwards, also while the upstream is down.
 //!
-//! Only three image hosts are reachable, over HTTPS on the default port.
+//! Only a short list of image hosts is reachable, over HTTPS on the default port.
 //! Redirects are followed by hand and every hop is checked again.
 use axum::{
     Extension, Router,
@@ -33,11 +33,20 @@ use tokio::{
 #[cfg(test)]
 mod tests;
 
-/// Image hosts the server may contact for artwork.
-pub const HOSTS: [&str; 3] = [
-    "image.tmdb.org",
-    "coverartarchive.org",
-    "covers.openlibrary.org",
+/// Image hosts the server may contact for artwork, each with the path prefix
+/// its images live under. Hosts that also serve web pages are limited to
+/// their image paths.
+pub const HOSTS: [(&str, &str); 8] = [
+    ("image.tmdb.org", "/"),
+    ("coverartarchive.org", "/"),
+    ("covers.openlibrary.org", "/"),
+    // Recommendation posters and streaming service logos.
+    ("simkl.in", "/posters/"),
+    ("images.justwatch.com", "/"),
+    // Comic and audiobook covers stored by the editions providers.
+    ("comicvine.gamespot.com", "/a/uploads/"),
+    ("m.media-amazon.com", "/images/"),
+    ("images-na.ssl-images-amazon.com", "/images/"),
 ];
 /// Largest image accepted from an upstream, whatever it announces.
 pub const MAX_BODY: usize = 10 * 1024 * 1024;
@@ -89,7 +98,12 @@ pub fn proxy(raw: &str, size: Size) -> Option<String> {
 /// without credentials or a port.
 pub fn allowed(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
-    (plain_https(&url) && url.domain().is_some_and(|host| HOSTS.contains(&host))).then_some(url)
+    let listed = url.domain().is_some_and(|host| {
+        HOSTS
+            .iter()
+            .any(|&(name, prefix)| host == name && url.path().starts_with(prefix))
+    });
+    (plain_https(&url) && listed).then_some(url)
 }
 
 fn plain_https(url: &Url) -> bool {

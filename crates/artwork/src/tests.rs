@@ -164,6 +164,11 @@ fn only_allowed_https_hosts_by_name() {
         "https://coverartarchive.org/release-group/1/front-500",
         "https://covers.openlibrary.org/b/id/1-L.jpg",
         "https://IMAGE.TMDB.ORG/t/p/w500/a.jpg",
+        "https://simkl.in/posters/4_21_m.jpg",
+        "https://images.justwatch.com/poster/4/s332/art.webp",
+        "https://comicvine.gamespot.com/a/uploads/scale_large/1/2.jpg",
+        "https://m.media-amazon.com/images/I/51abc.jpg",
+        "https://images-na.ssl-images-amazon.com/images/I/51abc.jpg",
     ] {
         assert!(allowed(good).is_some(), "{good}");
     }
@@ -177,6 +182,11 @@ fn only_allowed_https_hosts_by_name() {
         "https://evil.image.tmdb.org/a.jpg",
         "https://image.tmdb.org./a.jpg",
         "https://archive.org/download/x.jpg",
+        // Hosts that also serve pages are limited to their image paths.
+        "https://simkl.in/tv/123",
+        "https://comicvine.gamespot.com/api/issues/",
+        "https://comicvine.gamespot.com/a/uploads/../api/x",
+        "https://m.media-amazon.com/other/x.jpg",
         "https://127.0.0.1/a.jpg",
         "https://[::1]/a.jpg",
         "https://169.254.169.254/latest/meta-data",

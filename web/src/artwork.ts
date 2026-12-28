@@ -1,11 +1,20 @@
 // Every piece of artwork the browser shows is loaded from Hamster itself. Remote covers go
-// through the server's artwork cache so the browser never talks to TMDB, Cover Art Archive or
-// Open Library, and grid tiles get small variants instead of full-size images.
+// through the server's artwork cache so the browser never talks to TMDB, Cover Art Archive, Open Library
+// or the other artwork providers, and grid tiles get small variants instead of full-size images.
 
 export type ArtworkSize = 'thumb' | 'poster' | 'backdrop' | 'original'
 
-/** Upstream hosts the server's artwork cache accepts. Keep in sync with the server allowlist. */
-export const artworkHosts = ['image.tmdb.org', 'coverartarchive.org', 'covers.openlibrary.org']
+/** Upstream hosts the server's artwork cache accepts (crates/artwork HOSTS, which also checks paths). */
+export const artworkHosts = [
+  'image.tmdb.org',
+  'coverartarchive.org',
+  'covers.openlibrary.org',
+  'simkl.in',
+  'images.justwatch.com',
+  'comicvine.gamespot.com',
+  'm.media-amazon.com',
+  'images-na.ssl-images-amazon.com',
+]
 
 /** Intrinsic width/height for the rendered aspect, so the browser reserves space before load. */
 export const artworkBox = {

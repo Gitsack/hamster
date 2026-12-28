@@ -38,8 +38,6 @@ test('other hosts and unsafe addresses fall back to no artwork', () => {
     'https://user:pw@image.tmdb.org/t/p/w500/a.jpg',
     'https://image.tmdb.org.evil.example/a.jpg',
     'https://evil.example/image.tmdb.org/a.jpg',
-    'https://simkl.in/posters/1/abc_m.jpg',
-    'https://images.justwatch.com/poster/4/s332/art.webp',
     'https://archive.org/download/x/front.jpg',
     '//image.tmdb.org/t/p/w500/a.jpg',
     'javascript:alert(1)',
@@ -47,6 +45,19 @@ test('other hosts and unsafe addresses fall back to no artwork', () => {
     'relative.jpg',
   ])
     assert.equal(artworkUrl(raw, 'thumb'), undefined, String(raw))
+})
+
+test('recommendation and edition covers also go through the cache', () => {
+  for (const raw of [
+    'https://simkl.in/posters/1/abc_m.jpg',
+    'https://images.justwatch.com/poster/4/s332/art.webp',
+    'https://comicvine.gamespot.com/a/uploads/scale_large/1/2.jpg',
+    'https://m.media-amazon.com/images/I/51abc.jpg',
+  ])
+    assert.equal(
+      artworkUrl(raw, 'thumb'),
+      '/api/v1/artwork?url=' + encodeURIComponent(raw) + '&size=thumb'
+    )
 })
 
 test('artwork helpers recognise provider covers', () => {
