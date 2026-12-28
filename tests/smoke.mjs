@@ -239,6 +239,8 @@ async function check() {
   await request('/scan-roots', 403, member.token)
   await request('/scan-preview', 403, member.token, { rootFolderId: id })
   await request('/storage', 403, member.token)
+  await request('/files/music/regroup', 403, member.token)
+  await request('/albums/' + albumId + '/regroup', 403, member.token, {})
   await request('/finder?q=x', 400, member.token)
   const found = await request('/finder?q=Silver', 200, member.token)
   assert.ok(found.some((row) => row.id === id && row.section === 'movies'))
@@ -299,6 +301,9 @@ async function check() {
   await request('/settings/naming-patterns', 200, token)
   await request('/settings/playback', 200, token)
   await request('/imports/roots', 200, token)
+  // A read-only server never repairs albums, not even for administrators.
+  await request('/files/music/regroup', 200, token)
+  await request('/albums/' + albumId + '/regroup', 403, token, { apply: true })
   const roots = await request('/scan-roots', 200, token)
   assert.ok(roots.some((root) => root.id === id))
   await request('/scan-preview', 404, token, { rootFolderId: randomUUID() })

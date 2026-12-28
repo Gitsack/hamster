@@ -109,8 +109,11 @@ export function defaultGroup(section: Section, items: LibraryItem[]) {
     : 'All'
 }
 
+type SavedView = { group?: string; filters: Filters }
+
 // Read a tab and filters saved by an earlier visit, ignoring anything malformed.
-export function savedView(raw: string | null, groups: readonly string[]) {
+// "Downloading" only makes sense while something downloads, so it never comes back.
+export function savedView(raw: string | null, groups: readonly string[]): SavedView {
   let data: unknown
   try {
     data = JSON.parse(raw ?? '')
@@ -126,6 +129,21 @@ export function savedView(raw: string | null, groups: readonly string[]) {
   for (const key of filterKeys)
     if (typeof source[key] === 'string' && source[key]) filters[key] = source[key]
   const group =
-    typeof view.group === 'string' && groups.includes(view.group) ? view.group : undefined
+    typeof view.group === 'string' && view.group !== 'Downloading' && groups.includes(view.group)
+      ? view.group
+      : undefined
   return { group, filters }
+}
+
+// What to save after the user picked a tab or filters: only what they chose.
+// A default tab is never written, and "Downloading" keeps the earlier choice.
+export function chosenView(
+  raw: string | null,
+  groups: readonly string[],
+  choice: Partial<SavedView>
+) {
+  const view = savedView(raw, groups)
+  if (choice.group && choice.group !== 'Downloading') view.group = choice.group
+  if (choice.filters) view.filters = choice.filters
+  return JSON.stringify(view)
 }

@@ -45,6 +45,8 @@ def check_music_library(page):
         page.reload()
         tabs = page.get_by_role('group', name='Filter library')
         tabs.locator('[aria-pressed=true]').filter(has_text='Available').wait_for()
+        # Opening the page is not a choice, so nothing is saved yet.
+        assert page.evaluate("localStorage.getItem('library.view.albums')") is None
         titles = page.locator('.library-collection .movie strong')
         assert titles.all_text_contents() == ['Abbey Road', '...Baby One More Time', 'The Wall'], \
             titles.all_text_contents()
@@ -55,7 +57,10 @@ def check_music_library(page):
         # The chosen tab survives a reload.
         page.reload()
         tabs.locator('[aria-pressed=true]').filter(has_text='All').wait_for()
-        tabs.get_by_role('button', name='Available').click()
+        # A saved Downloading tab from an earlier version falls back to the default.
+        page.evaluate("""localStorage.setItem('library.view.albums', '{"group":"Downloading","filters":{}}')""")
+        page.reload()
+        tabs.locator('[aria-pressed=true]').filter(has_text='Available').wait_for()
         titles.get_by_text('The Wall', exact=True).click()
         dialog = page.locator('dialog[open]')
         dialog.get_by_role('button', name='Play all The Wall').click()

@@ -75,3 +75,15 @@ test('music opens on available albums unless a choice was saved', async () => {
   assert.deepEqual(savedView(null, groups), { filters: {} })
   assert.deepEqual(savedView('null', groups), { group: undefined, filters: {} })
 })
+
+test('only a tab the user picked is saved, and Downloading never comes back', async () => {
+  const { chosenView, savedView } = await import('./src/libraryFilters.ts')
+  const groups = ['All', 'Available', 'Downloading']
+  // Filters alone do not turn the default tab into a choice.
+  const filtered = chosenView(null, groups, { filters: { decade: '1990' } })
+  assert.deepEqual(savedView(filtered, groups), { group: undefined, filters: { decade: '1990' } })
+  const picked = chosenView(filtered, groups, { group: 'Available' })
+  assert.deepEqual(savedView(picked, groups), { group: 'Available', filters: { decade: '1990' } })
+  assert.equal(chosenView(picked, groups, { group: 'Downloading' }), picked)
+  assert.equal(savedView('{"group":"Downloading"}', groups).group, undefined)
+})

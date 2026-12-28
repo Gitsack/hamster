@@ -715,6 +715,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tracing",
+ "unicode-normalization",
  "uuid",
 ]
 

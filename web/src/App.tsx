@@ -56,6 +56,7 @@ import {
   PickForMe,
 } from './LibraryControls'
 import {
+  chosenView,
   defaultGroup,
   filterFields,
   matchesFilters,
@@ -1078,11 +1079,14 @@ function Collection({
   const fields = useMemo(() => filterFields(section, movies, filters), [section, movies, filters])
   const active = Object.values(filters).filter(Boolean).length
   const [group, setGroup] = useState(
-    () => (saved?.group ?? stored.group ?? defaultGroup(section, all)) as Group
+    () =>
+      ((saved?.group === 'Downloading' ? undefined : saved?.group) ??
+        stored.group ??
+        defaultGroup(section, all)) as Group
   )
-  useEffect(() => {
-    preference(storageKey, JSON.stringify({ group, filters }))
-  }, [storageKey, group, filters])
+  function remember(choice: { group?: string; filters?: Filters }) {
+    preference(storageKey, chosenView(preference(storageKey), Object.keys(groups), choice))
+  }
   const [files, setFiles] = useState(
     () => section === 'books' && preference('library.books') === 'files'
   )
@@ -1157,6 +1161,7 @@ function Collection({
   function clearFilters() {
     setFilters({})
     setGroup('All')
+    remember({ group: 'All', filters: {} })
     setGenre('')
     setQuery('')
     setLimit(60)
@@ -1275,6 +1280,7 @@ function Collection({
         expanded={expanded}
         change={(next) => {
           setFilters(next)
+          remember({ filters: next })
           setLimit(60)
         }}
         clear={visible.length ? clearFilters : undefined}
@@ -1288,6 +1294,7 @@ function Collection({
             onClick={() => {
               setLimit(60)
               setGroup(name)
+              remember({ group: name })
             }}
           >
             {name}
