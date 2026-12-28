@@ -116,12 +116,54 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Test stand-in for a union file system such as mergerfs: the first folder
-/// is a pool that also shows every entry of the second, a member disk, and
-/// removing a name from the pool removes it from the member too.
+/// Test stand-in for a union file system such as mergerfs or overlayfs: the
+/// first folder is a view that also shows every entry of the second, a
+/// member disk. The test keeps separate inodes in each, as FUSE reports its
+/// own, and a name change in one is mirrored to every view of that storage.
 #[cfg(test)]
 pub(crate) static POOLS: std::sync::Mutex<Vec<(PathBuf, PathBuf)>> =
     std::sync::Mutex::new(Vec::new());
+
+/// Every other path that names the same storage as `path` in the test pools.
+#[cfg(test)]
+pub(crate) fn twins(path: &Path) -> Vec<PathBuf> {
+    let pools = POOLS.lock().unwrap().clone();
+    let mut seen = vec![path.to_owned()];
+    let mut next = 0;
+    while next < seen.len() {
+        let here = seen[next].clone();
+        next += 1;
+        for (view, member) in &pools {
+            for (a, b) in [(view, member), (member, view)] {
+                if let Ok(rest) = here.strip_prefix(a) {
+                    let there = b.join(rest);
+                    if !seen.contains(&there) {
+                        seen.push(there);
+                    }
+                }
+            }
+        }
+    }
+    seen.split_off(1)
+}
+
+/// Mirror an unlink or rename of `path` (to `to`) to its twins.
+#[cfg(test)]
+pub(crate) fn mirror(path: &Path, to: Option<&Path>) {
+    for twin in twins(path) {
+        match to {
+            None => {
+                let _ = std::fs::remove_file(&twin);
+            }
+            Some(to) => {
+                let (Some(dir), Some(name)) = (twin.parent(), to.file_name()) else {
+                    continue;
+                };
+                let _ = std::fs::rename(&twin, dir.join(name));
+            }
+        }
+    }
+}
 
 /// Whether `name`, an entry of the new folder's `parents`, also shows up in
 /// the old folder's `parents`. A union file system (a mergerfs pool over the
@@ -564,7 +606,7 @@ fn stage(
 /// Give a staged copy its real name. linkat never replaces an existing entry.
 /// The caller syncs the folder, and removes the name again if that fails.
 fn publish(dir: &File, temp: &str, name: &str) -> io::Result<()> {
-    let linked = linkat(dir, temp, dir, name, AtFlags::empty());
+    let linked = link_at(dir, temp, dir, name);
     discard(dir, temp);
     match linked {
         Ok(()) => Ok(()),
@@ -597,11 +639,16 @@ fn copy(
 }
 
 fn link(source_dir: &File, name: &str, target_dir: &File) -> Result<(), Errno> {
+    link_at(source_dir, name, target_dir, name)
+}
+
+/// linkat, which never replaces an entry. Tests can switch hard links off.
+fn link_at(from: &File, old: &str, to: &File, new: &str) -> Result<(), Errno> {
     #[cfg(test)]
     if NO_HARD_LINKS.get() {
         return Err(Errno::PERM);
     }
-    linkat(source_dir, name, target_dir, name, AtFlags::empty())
+    linkat(from, old, to, new, AtFlags::empty())
 }
 
 fn place_one(
@@ -833,11 +880,7 @@ fn remove_entry(root: &Path, path: &str, expected: &Identity, exact: bool) -> io
     }
     unlinkat(&dir, name, AtFlags::empty())?;
     #[cfg(test)]
-    for (pool, member) in POOLS.lock().unwrap().iter() {
-        if let Ok(rest) = root.strip_prefix(pool) {
-            let _ = std::fs::remove_file(member.join(rest).join(path));
-        }
-    }
+    mirror(&root.join(path), None);
     dir.sync_all()
 }
 
