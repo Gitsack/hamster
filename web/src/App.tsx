@@ -22,6 +22,7 @@ import {
   CircleDot,
   FolderSearch,
   LayoutGrid,
+  Grid3x3,
   SlidersHorizontal,
   SquareCheck,
   List,
@@ -43,6 +44,8 @@ import { RefreshShow } from './TvRemoval'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
 import { SettingsFinder } from './SettingsFinder'
+import { TabBar } from './TabBar'
+import { Availability } from './Availability'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
 import { ToolPage, ItemFiles, ItemTags, EditionActions } from './Tools'
 import { pageHref, pages, type Page } from './navigation'
@@ -51,6 +54,7 @@ import './sidebar.css'
 import './tabs.css'
 import { Playback, MediaActions, PlayCollection } from './Player'
 import { asDetail, type RecordData } from './catalog'
+import './tab-bar.css'
 
 import {
   sections,
@@ -80,14 +84,24 @@ function isCreator(section: Section) {
   return section === 'authors' || section === 'artists'
 }
 
+/** The library to return to: the last one shown, while it is still enabled. */
+function useLastLibrary({ section, enabled, page }: Pick<Props, 'section' | 'enabled' | 'page'>) {
+  const [last, setLast] = useState<Section | 'tracks'>()
+  const here = !page ? section : page === 'Tracks' ? 'tracks' : undefined
+  if (here && here !== last) setLast(here)
+  if (last && enabled?.includes(last === 'tracks' ? 'albums' : last))
+    return last === 'tracks' ? '#/tools/tracks' : '#/' + last
+  return '#/' + (enabled?.find((s) => s !== 'authors' && s !== 'artists') ?? 'movies')
+}
+
 function LibraryNav({
-  section,
-  enabled,
+  library,
   user,
   page,
   close,
   logout,
-}: Pick<Props, 'section' | 'enabled' | 'page'> & {
+}: Pick<Props, 'page'> & {
+  library: string
   user: NonNullable<Props['user']>
   close: () => void
   logout: () => void
@@ -98,12 +112,6 @@ function LibraryNav({
   useLayoutEffect(() => {
     if (!settings) returnTo.current = location.hash || '#/tools/overview'
   })
-  const first = enabled?.find((s) => s !== 'authors' && s !== 'artists') ?? 'movies'
-  const library = useRef('#/' + first)
-  useLayoutEffect(() => {
-    if (!page) library.current = '#/' + section
-    if (page === 'Tracks') library.current = '#/tools/tracks'
-  }, [page, section])
   const profile = useQuery<Pick<typeof user, 'fullName'>>({
     queryKey: ['profile', user.id],
     queryFn: skipToken,
@@ -156,11 +164,7 @@ function LibraryNav({
         <nav key="main" aria-label="Main">
           {link('Overview', page === 'Overview' || page === 'For you')}
           <a
-            href={
-              enabled?.includes(library.current.slice(2) as Section)
-                ? library.current
-                : '#/' + first
-            }
+            href={library}
             onClick={close}
             aria-current={!page || page === 'Tracks' || page === 'Missing' ? 'page' : undefined}
           >
@@ -341,28 +345,6 @@ function duration(minutes: number | null) {
   return [minutes >= 60 && Math.floor(minutes / 60) + 'h', minutes % 60 && (minutes % 60) + 'm']
     .filter(Boolean)
     .join(' ')
-}
-
-function Availability({ movie }: { movie: LibraryItem }) {
-  const label = movie.partial
-    ? 'Partial'
-    : movie.hasFile
-      ? 'Available'
-      : movie.requested
-        ? 'Requested'
-        : 'Missing'
-  const Icon = movie.partial ? CircleDot : movie.hasFile ? CheckCircle2 : CircleDashed
-  return (
-    <span
-      className={
-        'availability ' + (movie.partial ? 'partial' : movie.hasFile ? 'complete' : 'missing')
-      }
-      title={label}
-    >
-      <Icon />
-      <span>{label}</span>
-    </span>
-  )
 }
 
 // The queue only holds transfers this user may see, so a member's request shows
@@ -1047,6 +1029,12 @@ const groups: Record<
   Requested: (movie) => movie.requested,
 }
 
+const layouts = [
+  { id: 'grid', label: 'Poster grid', icon: LayoutGrid },
+  { id: 'compact', label: 'Compact grid', icon: Grid3x3 },
+  { id: 'list', label: 'List view', icon: List },
+] as const
+
 type View = {
   query: string
   genre: string
@@ -1138,7 +1126,9 @@ function Collection({
     change,
     error: sortError,
   } = useSort(files ? 'books-files' : viewNames[section], context)
-  const [list, setList] = useState(() => preference('view') === 'list')
+  const [view, setView] = useState(
+    () => layouts.find(({ id }) => id === preference('view'))?.id ?? 'grid'
+  )
   const [limit, setLimit] = useState(saved?.limit ?? 60)
   const { label, icon: Icon } = sections[section]
   const noun =
@@ -1239,10 +1229,6 @@ function Collection({
       preference('library.books', 'titles')
     }
   }
-  function chooseView(value: boolean) {
-    setList(value)
-    preference('view', value ? 'list' : 'grid')
-  }
   return (
     <div className="library-collection">
       <div className="toolbar">
@@ -1317,22 +1303,20 @@ function Collection({
           )}
           <LibrarySort noun={noun} sort={sort} sortNames={sortNames} change={change} />
           <div className="toggle">
-            <button
-              aria-label="Poster grid"
-              title="Poster grid"
-              aria-pressed={!list}
-              onClick={() => chooseView(false)}
-            >
-              <LayoutGrid />
-            </button>
-            <button
-              aria-label="List view"
-              title="List view"
-              aria-pressed={list}
-              onClick={() => chooseView(true)}
-            >
-              <List />
-            </button>
+            {layouts.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                aria-label={label}
+                title={label}
+                aria-pressed={view === id}
+                onClick={() => {
+                  setView(id)
+                  preference('view', id)
+                }}
+              >
+                <Icon />
+              </button>
+            ))}
           </div>
         </div>
       </div>
@@ -1392,7 +1376,7 @@ function Collection({
           <div
             data-section={section}
             data-selecting={selecting || undefined}
-            className={list ? 'list' : 'grid'}
+            className={view === 'compact' ? 'grid compact' : view}
           >
             {visible.slice(0, limit).map((movie) => (
               <LibraryCard
@@ -1486,6 +1470,7 @@ export default function App({
   useLayoutEffect(() => {
     window.scrollTo(0, 0)
   }, [page, section])
+  const library = useLastLibrary({ section, enabled, page })
   const [scanning, setScanning] = useState(false)
   const views = useRef<Views>({})
   const [items, setItems] = useState<LibraryItem[]>([])
@@ -1497,10 +1482,16 @@ export default function App({
     setFailure('')
   }, [user?.id, section, selectedId])
   if (!user) return <Login login={login} error={error} />
+  function openNavigation() {
+    const panel = drawer.current!
+    panel.showModal()
+    const nav = panel.querySelector('nav')!
+    nav.scrollTop = 0
+    nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
+  }
   const navigation = (
     <LibraryNav
-      enabled={enabled}
-      section={section}
+      library={library}
       user={user}
       page={page}
       close={() => drawer.current?.close()}
@@ -1521,9 +1512,10 @@ export default function App({
           ref={drawer}
           aria-label="Navigation"
           onClick={(event) => {
+            const { left, right } = event.currentTarget.getBoundingClientRect()
             if (
               event.target === event.currentTarget &&
-              event.clientX >= event.currentTarget.getBoundingClientRect().right
+              (event.clientX < left || event.clientX >= right)
             )
               drawer.current?.close()
           }}
@@ -1537,13 +1529,7 @@ export default function App({
                 className="icon drawer-toggle"
                 aria-label="Open navigation"
                 aria-haspopup="dialog"
-                onClick={() => {
-                  const panel = drawer.current!
-                  panel.showModal()
-                  const nav = panel.querySelector('nav')!
-                  nav.scrollTop = 0
-                  nav.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
-                }}
+                onClick={openNavigation}
               >
                 <Menu />
               </button>
@@ -1570,7 +1556,7 @@ export default function App({
                       : 'Manual mode'}
                 </small>
                 {context && page !== 'Settings' && (
-                  <SettingsFinder context={context} overview={false} />
+                  <SettingsFinder context={context} variant="header" />
                 )}
                 {context && page !== 'Activity' && (
                   <DownloadIndicator key={page ?? section} context={context} />
@@ -1643,6 +1629,7 @@ export default function App({
           </main>
         </div>
       </div>
+      <TabBar page={page} library={library} context={context} more={openNavigation} />
       {!page && scanning && section === 'movies' && user.isAdmin && (
         <Sheet title="Scan preview" close={() => setScanning(false)}>
           <Scan roots={roots} scan={scan} />
@@ -1662,6 +1649,7 @@ export default function App({
                 }
           }
           title={detailTitle(section, selected, sections[section].singular)}
+          finder
           close={() => navigate(section)}
         >
           <Details

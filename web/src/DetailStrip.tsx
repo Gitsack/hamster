@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useOverflow } from './useOverflow'
 
 export function DetailStrip({
   title,
@@ -15,30 +16,7 @@ export function DetailStrip({
   actions?: ReactNode
 }) {
   const list = useRef<HTMLUListElement>(null)
-  const [back, setBack] = useState(false)
-  const [next, setNext] = useState(false)
-  useEffect(() => {
-    const row = list.current!
-    const update = () => {
-      setBack(row.scrollLeft > 1)
-      setNext(row.scrollLeft + row.clientWidth < row.scrollWidth - 1)
-    }
-    const observer = new ResizeObserver(update)
-    observer.observe(row)
-    row.addEventListener('scroll', update)
-    update()
-    return () => {
-      observer.disconnect()
-      row.removeEventListener('scroll', update)
-    }
-  }, [children])
-  function move(direction: number) {
-    const row = list.current!
-    row.scrollBy({
-      left: direction * row.clientWidth,
-      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-    })
-  }
+  const { back, next, move } = useOverflow(list, children)
   return (
     <section className={'detail-strip detail-' + variant} aria-label={title}>
       <div>

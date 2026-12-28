@@ -230,7 +230,7 @@
 }
 .setting-edit .setting-actions {
   position: sticky;
-  bottom: 0;
+  bottom: var(--dock);
   padding: 12px 0;
   margin-bottom: -12px;
   background: var(--bg);

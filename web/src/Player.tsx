@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import type { DetailRow, ItemDetail, Media } from './types'
 import './player.css'
+import { usePlayerHeight } from './usePlayerHeight'
 
 type Track = Media & { title: string; subtitle: string }
 type Queue = { tracks: Track[]; index: number; resume?: Bookmark }
@@ -277,8 +278,10 @@ function Restore({
 }) {
   const current = queue.tracks[queue.index]
   const mark = useContext(Commands)!.findPosition(current.src)
+  const container = useRef<HTMLElement>(null)
+  usePlayerHeight(container)
   return (
-    <aside className="player resume" aria-label="Saved play queue">
+    <aside ref={container} className="player resume" aria-label="Saved play queue">
       <strong>{current.title}</strong>
       <button className="primary" onClick={() => resume(mark)}>
         <Play />
@@ -449,6 +452,7 @@ type Session = {
 function Player(props: Session & { minimized: boolean; setMinimized: (value: boolean) => void }) {
   const { queue, select, close, minimized, setMinimized } = props
   const container = useRef<HTMLElement>(null)
+  usePlayerHeight(container)
   const [volume, setVolume] = useState(1)
   const [muted, setMuted] = useState(false)
   const track = queue.tracks[queue.index]
