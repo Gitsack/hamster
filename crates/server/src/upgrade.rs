@@ -123,21 +123,20 @@ async fn genre_names(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// Additive tables that only a writable server requires, as (table, label).
-/// Startup and `--check` share this list so they cannot disagree.
-pub async fn missing_tables(
-    pool: &PgPool,
-) -> Result<Vec<(&'static str, &'static str)>, sqlx::Error> {
+/// Additive schema that only a writable server requires, as (name, startup label).
+/// Startup and `--check` share this list so they cannot disagree. Anything new that a
+/// writable server needs belongs here, not in a separate startup check.
+pub async fn missing(pool: &PgPool) -> Result<Vec<(&'static str, &'static str)>, sqlx::Error> {
     let mut conn = pool.acquire().await?;
     let mut missing = Vec::new();
     if !has_sessions(&mut conn).await? {
-        missing.push(("hamster_sessions", "session"));
+        missing.push(("hamster_sessions", "session table"));
     }
     if !crate::watched::has_table(&mut conn).await? {
-        missing.push(("user_watched", "watched"));
+        missing.push(("user_watched", "watched table"));
     }
     if !crate::reports::has_table(&mut conn).await? {
-        missing.push(("problem_reports", "problem reports"));
+        missing.push(("problem_reports", "problem reports table"));
     }
     Ok(missing)
 }

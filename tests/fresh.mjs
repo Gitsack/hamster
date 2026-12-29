@@ -116,27 +116,36 @@ try {
     }
     // Scripts rely on exit status 0 and the leading "Hamster schema compatible" whenever a
     // read-only server can start. Anything a writable server still needs must be named.
-    const checkReady = () => {
+    const checkReady = async () => {
       const { stdout, stderr } = run('--check', 0)
       assert.equal(stdout, 'Hamster schema compatible\n')
       assert.equal(stderr, '')
+      await start({ HAMSTER_MIGRATE: 'false' })
+      await stop()
     }
-    const checkPending = async (...tables) => {
-      for (const HAMSTER_WRITABLE of ['true', 'false']) {
+    const labels = {
+      hamster_sessions: 'session table',
+      user_watched: 'watched table',
+      problem_reports: 'problem reports table',
+    }
+    const checkPending = async (...names) => {
+      const check = (HAMSTER_WRITABLE) => {
         const { stdout, stderr } = run('--check', 0, null, { HAMSTER_WRITABLE })
         assert.equal(stdout, 'Hamster schema compatible with read-only mode\n')
-        assert.ok(stderr.includes(`Writable mode needs a migration. Missing tables: ${tables.join(', ')}.`), stderr)
-        assert.match(stderr, /Back up.*--migrate with HAMSTER_WRITABLE=true/)
+        assert.ok(stderr.includes(`Writable mode needs a migration. Missing: ${names.join(', ')}. Back up`), stderr)
+        assert.match(stderr, /--migrate with HAMSTER_WRITABLE=true/)
       }
-      // The check agrees with what each mode does on startup, and changed nothing.
-      run(null, 1, /Missing .+ table.*--migrate/, { HAMSTER_MIGRATE: 'false' })
+      check('true')
+      // The check agrees with what each mode does on startup.
+      const { stderr } = run(null, 1, /--migrate with HAMSTER_WRITABLE=true/, { HAMSTER_MIGRATE: 'false' })
+      assert.ok(stderr.includes(`Missing ${names.map((n) => labels[n] ?? n).join(', ')}. Back up`), stderr)
       await start({ HAMSTER_WRITABLE: 'false', HAMSTER_MIGRATE: 'false' })
       await stop()
-      for (const table of tables)
-        assert.equal((await fresh.query('SELECT to_regclass($1) AS t', [table])).rows[0].t, null)
+      // None of that changed the schema.
+      check('false')
     }
     const count = async () => (await fresh.query('SELECT count(*)::int AS n FROM adonis_schema')).rows[0].n
-    checkReady()
+    await checkReady()
     assert.equal((await fresh.query("SELECT to_regclass('adonis_schema') AS t")).rows[0].t, null)
     const sessionTable = async () =>
       (await fresh.query("SELECT to_regclass('hamster_sessions') AS t")).rows[0].t
@@ -176,7 +185,7 @@ try {
     await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
     assert.equal(await fileIndexes(), 1)
     run('--migrate', 0)
-    checkReady()
+    await checkReady()
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.equal(await fileIndexes(), 3)
     assert.deepEqual(await addedSchema(), expectedSchema)
@@ -220,7 +229,7 @@ try {
     await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
-    checkReady()
+    await checkReady()
     const { rows } = await fresh.query('SELECT password FROM users WHERE is_admin')
     const salt = Buffer.from(rows[0].password.split('$')[3], 'base64')
     assert.equal(salt.length, 16)

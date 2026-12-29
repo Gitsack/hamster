@@ -288,33 +288,40 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         writable && (migrate_only || enabled("HAMSTER_MIGRATE")),
     )
     .await?;
-    if check_only {
-        // Exit status 0 and the leading words are a contract for scripts: a
-        // read-only server can start. Name what a writable one still needs.
-        let missing = upgrade::missing_tables(&pool).await?;
-        if missing.is_empty() {
-            println!("Hamster schema compatible");
-        } else {
-            let tables: Vec<_> = missing.iter().map(|(table, _)| *table).collect();
-            println!("Hamster schema compatible with read-only mode");
-            eprintln!(
-                "Writable mode needs a migration. Missing tables: {}. Back up and run --migrate with HAMSTER_WRITABLE=true, or start with HAMSTER_WRITABLE=true and HAMSTER_MIGRATE=true.",
-                tables.join(", ")
-            );
-        }
-        return Ok(());
-    }
     if migrate_only {
         println!("Hamster schema compatible");
         return Ok(());
     }
-    let sessions = if writable {
-        if let Some((_, name)) = upgrade::missing_tables(&pool).await?.first() {
-            return Err(format!(
-                "Missing {name} table. Back up and run --migrate with HAMSTER_WRITABLE=true."
-            )
-            .into());
+    // The only place that decides what a writable server still needs.
+    let missing = if check_only || writable {
+        upgrade::missing(&pool).await?
+    } else {
+        Vec::new()
+    };
+    if check_only {
+        // Exit status 0 and the leading words are a contract for scripts: a
+        // read-only server can start. Name what a writable one still needs.
+        if missing.is_empty() {
+            println!("Hamster schema compatible");
+        } else {
+            let names: Vec<_> = missing.iter().map(|(name, _)| *name).collect();
+            println!("Hamster schema compatible with read-only mode");
+            eprintln!(
+                "Writable mode needs a migration. Missing: {}. Back up and run --migrate with HAMSTER_WRITABLE=true, or start with HAMSTER_WRITABLE=true and HAMSTER_MIGRATE=true.",
+                names.join(", ")
+            );
         }
+        return Ok(());
+    }
+    if !missing.is_empty() {
+        let labels: Vec<_> = missing.iter().map(|(_, label)| *label).collect();
+        return Err(format!(
+            "Missing {}. Back up and run --migrate with HAMSTER_WRITABLE=true.",
+            labels.join(", ")
+        )
+        .into());
+    }
+    let sessions = if writable {
         hamster_auth::Sessions::Database
     } else {
         hamster_auth::Sessions::Preview
