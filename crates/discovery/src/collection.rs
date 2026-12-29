@@ -230,6 +230,20 @@ impl Input {
     }
 }
 
+/// Mark a new title as neither wanted nor followed, so nothing is searched for it.
+pub(super) async fn leave_alone(
+    conn: &mut sqlx::PgConnection,
+    kind: Kind,
+    id: Uuid,
+) -> Result<(), Error> {
+    let choices = Input {
+        requested: Some(false),
+        monitored: Some(false),
+        ..Default::default()
+    };
+    choices.configure(conn, kind, id).await.map(drop)
+}
+
 /// An audiobook shares the provider ID of its ebook.
 fn ebooks(kind: Kind) -> &'static str {
     if kind == Books {

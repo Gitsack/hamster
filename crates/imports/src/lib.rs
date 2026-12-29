@@ -5,6 +5,7 @@ mod client_files;
 pub use automatic::run;
 mod files;
 mod links;
+mod new_title;
 mod packs;
 mod regroup;
 mod removal;
@@ -105,6 +106,7 @@ pub fn router() -> Router<PgPool> {
         .merge(client_files::router())
         .merge(routes::router())
         .merge(links::router())
+        .merge(new_title::router())
         .merge(packs::router())
         .merge(regroup::router())
         .merge(removal::router())
@@ -477,6 +479,31 @@ async fn record(pool: PgPool, staged: Option<files::Staged>, plan: Plan, media: 
     .await
 }
 
+/// Refuse a path that any library entry of this root already uses.
+async fn unregistered(conn: &mut PgConnection, root: &str, name: &str) -> Result<(), Error> {
+    for kind in [Kind::Movie, Kind::Episode, Kind::Book, Kind::Track] {
+        let spec = kind.spec();
+        let check = format!(
+            "SELECT EXISTS(SELECT FROM {} JOIN {f}_files x ON x.{f}_id=i.id WHERE r.path=$1 AND x.relative_path=$2)",
+            spec.join,
+            f = spec.file
+        );
+        if sqlx::query_scalar::<_, bool>(&check)
+            .bind(root)
+            .bind(name)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db)?
+        {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "This file is already registered.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn save(
     pool: &PgPool,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
@@ -509,26 +536,7 @@ async fn save(
     };
     // The target query locks the shared root. Check for an existing registration
     // after acquiring the lock, including stale records whose file is missing.
-    for kind in [Kind::Movie, Kind::Episode, Kind::Book, Kind::Track] {
-        let spec = kind.spec();
-        let check = format!(
-            "SELECT EXISTS(SELECT FROM {} JOIN {f}_files x ON x.{f}_id=i.id WHERE r.path=$1 AND x.relative_path=$2)",
-            spec.join,
-            f = spec.file
-        );
-        if sqlx::query_scalar::<_, bool>(&check)
-            .bind(&plan.target.2)
-            .bind(&name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?
-        {
-            return Err(fail(
-                StatusCode::CONFLICT,
-                "This file is already registered.",
-            ));
-        }
-    }
+    unregistered(&mut tx, &plan.target.2, &name).await?;
     let s = plan.kind.spec();
     let (column, value) = match plan.kind {
         Kind::Movie => ("", ""),

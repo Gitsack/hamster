@@ -12,6 +12,14 @@ For movies, episodes and books, a pending import in the download queue is marked
 
 Database updates use one PostgreSQL transaction. The filesystem cannot participate in that transaction. The importer stages a hidden copy at the library root and atomically links it to the final name before committing. The root and destination must share a filesystem. After a crash or storage error, check for orphaned `.hamster-*.part` files or an unregistered copy before retrying. An existing file is never automatically replaced or removed.
 
+## Link a file whose title is not in the library yet
+
+Use this for files that are already in a library folder. Adding the title from Discover first would request it, and with automatic downloads on Hamster may fetch another copy before the file is linked.
+
+Open **Activity → Imports → Scan a folder**, select **Match manually** beside the file, then **Not in your library yet?** The same button is under **Choose a file → Link in place**. Pick the movie, book or album, or type the details of an unlisted movie or book. For an album, also choose the track in this file. Its other files can then be matched to the remaining tracks.
+
+The title and its file are saved together when you confirm. A cancelled or failed link saves neither. The new title is not requested, and a movie is not followed, so automation does not download or upgrade it. Titles that are already in the library keep their requests and follow settings and are never changed here. Add TV shows, audiobooks, comics and music videos the usual way.
+
 To run the database test, point `TEST_DATABASE_URL` at a dedicated, migrated `hamster_smoke` database and run `cargo test -p hamster-imports -- --include-ignored`.
 
 ## Match season packs and albums
