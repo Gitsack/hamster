@@ -55,7 +55,7 @@ def check_tap_targets(page):
             'user/resume': [dict(id=f'00000000-0000-0000-0000-0000000000e{n}', itemId=f'x{n}', kind='movie',
                                  section='movies', title=title, subtitle='2024', at=now, start=600,
                                  duration=6000, transcode=False)
-                            for n, title in enumerate(('Night Train', 'River'))],
+                            for n, title in enumerate(('Night Train', 'River', 'Old Mill'))],
             'me/requests': dict(items=[dict(mediaType='movie', externalId='501', title='Silver Coast', status='available',
                                             createdAt=now, available=True, inQueue=False, votes=1)]),
             'user/next': [],

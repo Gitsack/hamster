@@ -295,6 +295,9 @@
     position: absolute;
     inset: var(--tap);
   }
+  .home .home-actions:has(a) {
+    margin-bottom: -4px;
+  }
   .home .home-dashboard .home-actions > ::after {
     inset-inline: 0;
   }
