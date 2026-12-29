@@ -223,8 +223,12 @@ pub async fn replace_download(
 ) -> Result<Value, Error> {
     let mut claim = recovery::claim(pool, id).await?;
     let result = attempt(pool, user, &mut claim, automatic).await;
-    if result.is_err() {
-        recovery::release(pool, id).await;
+    if let Err((_, Json(body))) = &result {
+        // Nobody sees the error of an automatic attempt, so leave it on the row.
+        let state = json!({"outcome":"kept","message":body["error"],"automatic":true,"at":now()});
+        if !automatic || recovery::settle(pool, id, state, false).await.is_err() {
+            recovery::release(pool, id).await;
+        }
     }
     result
 }
@@ -236,7 +240,7 @@ async fn attempt(
     automatic: bool,
 ) -> Result<Value, Error> {
     let kind = if claim.stalled { "stalled" } else { "failed" };
-    let removal = recovery::withdraw(pool, claim).await?;
+    let removal = recovery::withdraw(pool, claim, automatic).await?;
     let reason = claim
         .reason
         .clone()
@@ -262,12 +266,17 @@ async fn attempt(
     let blocked = match removal {
         Removal::Removed => format!("Release blocked and removed from {client}."),
         Removal::Paused => {
-            format!("Release blocked and paused in {client}. Delete it there when you like.")
+            format!("Release blocked and paused in {client}. Don't resume it there.")
         }
-        Removal::Failed => {
-            format!("Release blocked, but {client} did not remove it.")
+        Removal::Kept => {
+            format!("Release blocked. The failed job stays in the history of {client}.")
         }
-        Removal::Unsupported | Removal::Nothing => "Release blocked.".into(),
+        Removal::Missing => format!("Release blocked. {client} no longer had it."),
+        Removal::Unchecked => {
+            "Release blocked. Its download client is no longer set up, so an old job may remain there."
+                .into()
+        }
+        Removal::Nothing => "Release blocked.".into(),
     };
     let (outcome, message) = match &next {
         Next::Grabbed { title, review, .. } => (

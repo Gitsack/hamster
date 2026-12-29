@@ -1,6 +1,6 @@
 use crate::{
     Error,
-    client::{Action, Remote, Update},
+    client::{Action, PROCESSING, Remote, Update},
     database, error,
     recovery::Recovery,
 };
@@ -165,7 +165,7 @@ async fn poll(
     for (job, external, version, progress, remaining, idle) in tracked {
         if let Some(update) = updates
             .iter()
-            .find(|u| u.id == external && !external.is_empty())
+            .find(|u| u.id == external && !external.is_empty() && u.status != PROCESSING)
         {
             let still = progress.is_some_and(|p| (p - update.progress).abs() < 0.006)
                 && remaining == update.remaining;
@@ -226,7 +226,8 @@ async fn persist(
             completed_at=CASE WHEN $1 IN ('importing','failed') THEN now() ELSE completed_at END,
             output_path=CASE WHEN $1='importing' THEN coalesce($5,output_path) ELSE output_path END,
             error_message=CASE WHEN $1='failed' THEN $10 END,
-            nzb_info=(CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info ELSE '{}'::jsonb END)-'idle'-'stalled'-'hint'||$11
+            nzb_info=(CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info ELSE '{}'::jsonb END)-'idle'-'stalled'-'hint'
+              -(CASE WHEN $11::jsonb ? 'stalled' THEN 'idle' ELSE 'recovery' END)||$11
           WHERE id=$6 AND download_client_id=$7 AND external_id=$8 AND updated_at::text IS NOT DISTINCT FROM $9
             AND status IN ('queued','paused','downloading') RETURNING title,media_type")
         .bind(update.status).bind(update.progress).bind(update.remaining).bind(update.eta)

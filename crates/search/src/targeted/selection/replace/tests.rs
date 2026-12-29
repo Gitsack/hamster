@@ -15,6 +15,8 @@ struct Fixture {
     /// Commands the mocked SABnzbd received.
     calls: Calls,
     down: Arc<AtomicBool>,
+    /// The answer to a removal that changes nothing, instead of doing it.
+    ignores: Arc<Mutex<Option<bool>>>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -22,10 +24,13 @@ struct Fixture {
 async fn fixture(pool: &PgPool) -> Result<Fixture, sqlx::Error> {
     let calls = Calls::default();
     let down = Arc::new(AtomicBool::new(false));
-    let (seen, broken) = (calls.clone(), down.clone());
+    let ignores = Arc::new(Mutex::new(None));
+    let (seen, broken, ignore) = (calls.clone(), down.clone(), ignores.clone());
+    let jobs = pool.clone();
     let mock = Router::new()
         .route("/api", get(move |Query(q): Query<HashMap<String, String>>| {
-            let (seen, broken) = (seen.clone(), broken.clone());
+            let (seen, broken, ignore) = (seen.clone(), broken.clone(), ignore.clone());
+            let jobs = jobs.clone();
             async move {
                 if q.contains_key("t") {
                     return Ok(r#"<rss><channel>
@@ -37,9 +42,22 @@ async fn fixture(pool: &PgPool) -> Result<Fixture, sqlx::Error> {
                 if broken.load(Ordering::Relaxed) {
                     return Err(StatusCode::SERVICE_UNAVAILABLE);
                 }
+                let gone = |id: &str| seen.lock().unwrap().iter().any(|c| c.ends_with(&format!(" {id} done")));
+                if !q.contains_key("name") {
+                    // It lists every job it was given and did not remove.
+                    let rows: Vec<(String, String)> = sqlx::query_as("SELECT external_id,status FROM downloads WHERE external_id LIKE 'nzo%'")
+                        .fetch_all(&jobs).await.unwrap();
+                    let slots = |failed: bool| rows.iter()
+                        .filter(|(id, status)| (status == "failed") == failed && !gone(id))
+                        .map(|(id, _)| json!({"nzo_id":id,"status":if failed {"Failed"} else {"Downloading"}}))
+                        .collect::<Vec<_>>();
+                    return Ok(json!({"queue":{"slots":slots(false)},"history":{"slots":slots(true)}}).to_string());
+                }
                 assert_eq!(q["del_files"], "0");
-                seen.lock().unwrap().push(format!("{} {} {}", q["mode"], q["name"], q["value"]));
-                Ok(json!({"status":true}).to_string())
+                let answer = *ignore.lock().unwrap();
+                seen.lock().unwrap().push(format!("{} {} {}{}", q["mode"], q["name"], q["value"],
+                    if answer.is_none() { " done" } else { "" }));
+                Ok(json!({"status":answer.unwrap_or(true)}).to_string())
             }
         }).post(|| async {
             Json(json!({"status":true,"nzo_ids":[format!("job-{}",Uuid::new_v4())]}))
@@ -74,6 +92,7 @@ async fn fixture(pool: &PgPool) -> Result<Fixture, sqlx::Error> {
         movie,
         calls,
         down,
+        ignores,
         server,
     })
 }
@@ -99,7 +118,7 @@ impl Fixture {
         replace_download(&self.pool, &self.user, id, false).await
     }
     fn calls(&self) -> Vec<String> {
-        std::mem::take(&mut self.calls.lock().unwrap())
+        self.calls.lock().unwrap().clone()
     }
 }
 
@@ -132,7 +151,7 @@ async fn a_failed_download_is_blocked_and_replaced_once() -> Result<(), sqlx::Er
     assert_eq!(
         f.calls(),
         [format!(
-            "history delete {}",
+            "history delete {} done",
             external("River.2024.1080p.WEB-ONE")
         )]
     );
@@ -146,12 +165,11 @@ async fn a_failed_download_is_blocked_and_replaced_once() -> Result<(), sqlx::Er
     // The second release fails too. The third needs a person to confirm it is the same film.
     let second: Uuid = sqlx::query_scalar("UPDATE downloads SET status='failed',error_message='missing articles',completed_at=now() WHERE status='queued' RETURNING id")
         .fetch_one(&pool).await?;
-    f.down.store(true, Ordering::Relaxed);
     let none = f.go(second).await.unwrap();
     assert_eq!(none["outcome"], "none", "{none}");
     let message = none["message"].as_str().unwrap();
     assert!(
-        message.contains("Basement did not remove it")
+        message.contains("Basement no longer had it")
             && message.contains("No other release qualifies"),
         "{message}"
     );
@@ -208,7 +226,7 @@ async fn a_stalled_download_leaves_the_client_before_anything_else_happens()
     assert_eq!(
         f.calls(),
         [format!(
-            "queue delete {}",
+            "queue delete {} done",
             external("River.2024.1080p.WEB-ONE")
         )]
     );
@@ -338,6 +356,92 @@ async fn automatic_retries_wait_stop_and_ignore_client_problems() -> Result<(), 
             .await,
         2
     );
+    f.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn nothing_is_started_until_the_client_confirms_the_stop() -> Result<(), sqlx::Error> {
+    let (pool, _serial) = automation::temporary_library().await?;
+    let f = fixture(&pool).await?;
+    let _ = save(
+        State(pool.clone()),
+        Extension(f.user.clone()),
+        Json(Change {
+            stall_minutes: 120,
+            auto_retry: true,
+            max_attempts: 3,
+            delay_minutes: 30,
+        }),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE app_settings SET value=value||'{\"enabledAt\":0}'")
+        .execute(&pool)
+        .await?;
+    let id = f
+        .download(
+            "River.2024.1080p.WEB-ONE",
+            "failed",
+            "Repair failed",
+            json!({}),
+        )
+        .await;
+    let untouched = async || {
+        assert_eq!(f.count("downloads").await, 1);
+        assert_eq!(f.count("blacklisted_releases").await, 0);
+        assert_eq!(f.count("history").await, 0);
+    };
+    let (failed, stalled) = (
+        ("failed", json!({})),
+        ("downloading", json!({"stalled":true})),
+    );
+    // HTTP 200 that refuses, HTTP 200 that lies, and no answer at all.
+    for ((status, info), trouble) in [
+        (&failed, Some(false)),
+        (&failed, None),
+        (&stalled, Some(true)),
+        (&stalled, None),
+    ] {
+        *f.ignores.lock().unwrap() = trouble;
+        f.down.store(trouble.is_none(), Ordering::Relaxed);
+        let reset = async || {
+            sqlx::query("UPDATE downloads SET status=$1,nzb_info=$2")
+                .bind(status)
+                .bind(info)
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        reset().await;
+        let (code, Json(body)) = f.go(id).await.unwrap_err();
+        assert_eq!(code, StatusCode::BAD_GATEWAY, "{status} {trouble:?} {body}");
+        untouched().await;
+        assert_eq!(
+            f.count("downloads WHERE nzb_info ?| array['replacing','recovery']")
+                .await,
+            0
+        );
+
+        // An automatic attempt leaves its reason on the row and waits before the next.
+        assert!(retry_next(&pool).await.is_err());
+        untouched().await;
+        assert_eq!(
+                f.count("downloads WHERE nzb_info->'recovery'->>'outcome'='kept' AND nzb_info->'recovery'->>'message' LIKE '%Basement did not%' AND NOT nzb_info ? 'replacing'").await,
+                1
+            );
+        assert_eq!(retry_next(&pool).await.unwrap(), None);
+    }
+    // Once the client does its part, the waiting attempt goes through.
+    *f.ignores.lock().unwrap() = None;
+    f.down.store(false, Ordering::Relaxed);
+    sqlx::query("UPDATE downloads SET nzb_info=jsonb_set(nzb_info,'{recovery,at}','1')")
+        .execute(&pool)
+        .await?;
+    let done = retry_next(&pool).await.unwrap().unwrap();
+    assert_eq!(done["outcome"], "grabbed", "{done}");
+    assert_eq!(f.count("downloads WHERE status='queued'").await, 1);
     f.server.abort();
     Ok(())
 }

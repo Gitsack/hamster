@@ -166,7 +166,8 @@ export function replaceLabel(row: Entry) {
   const media = row.media
   const linked = media?.movieId || media?.albumId || media?.bookId || row.episodeId
   if (!linked) return 'Block release'
-  return row.recovery ? 'Look again' : 'Block and try another'
+  // 'kept' means an automatic attempt changed nothing yet.
+  return row.recovery && row.recovery.outcome !== 'kept' ? 'Look again' : 'Block and try another'
 }
 
 export function duration(seconds: number) {

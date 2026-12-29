@@ -23,9 +23,23 @@ pub(crate) struct Update {
     pub output: Option<String>,
     /// Why it failed, or what the client says about a transfer that is not moving.
     pub reason: Option<String>,
+    /// The release name, where a client gives a retried job a new ID.
+    pub name: Option<String>,
+    /// Stopped for good unless someone resumes it.
+    pub held: bool,
     /// The client is fetching data right now. False while it is queued, paused,
     /// checking or post-processing, so waiting there never counts as a stall.
     pub moving: bool,
+}
+/// Where a job stands according to a fresh listing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Place {
+    Missing,
+    /// Paused, with nothing left that could complete it.
+    Held,
+    /// Finished or failed.
+    Ended,
+    Running,
 }
 pub struct Remote {
     pub http: Client,
@@ -290,12 +304,35 @@ impl Remote {
         }
         Ok(())
     }
-    /// Takes a blocked job out of the client and keeps its files. Returns false when the
-    /// client offers no removal here. NZBGet can only stop a job that still runs.
-    pub(crate) async fn discard(&self, id: &str, finished: bool) -> Result<bool, RemoteError> {
+    /// NZBGet deletes the files along with a job, so its jobs are only paused.
+    pub(crate) fn keeps_jobs(&self) -> bool {
+        self.kind == "nzbget"
+    }
+    pub(crate) async fn place(&self, id: &str, title: &str) -> Result<Place, RemoteError> {
+        let updates = self.updates().await?;
+        let ended = |u: &Update| matches!(u.status, "failed" | "importing");
+        let job = updates.iter().find(|u| u.id == id);
+        // A retry in SABnzbd replaces the failed job, so a finished copy counts as well.
+        let again = updates.iter().any(|u| {
+            u.id != id
+                && (!ended(u) || job.is_none() && u.status == "importing")
+                && u.name.as_deref().is_some_and(|n| same_release(title, n))
+        });
+        Ok(match job {
+            _ if again => Place::Running,
+            None => Place::Missing,
+            Some(u) if ended(u) => Place::Ended,
+            Some(u) if u.held => Place::Held,
+            Some(_) => Place::Running,
+        })
+    }
+    /// Asks the client to drop a job and keep its files. The answer proves nothing: SABnzbd
+    /// confirms history deletions of running jobs, and qBittorrent those of unknown ones.
+    /// Check `place` afterwards.
+    pub(crate) async fn discard(&self, id: &str, finished: bool) -> Result<(), RemoteError> {
         match (self.kind.as_str(), finished) {
-            ("nzbget", true) => Ok(false),
-            ("nzbget", false) => self.change(id, Action::Pause).await.map(|()| false),
+            ("nzbget", true) => Ok(()),
+            ("nzbget", false) => self.change(id, Action::Pause).await,
             ("sabnzbd", true) => {
                 single(id)?;
                 let result = self
@@ -309,9 +346,9 @@ impl Remote {
                 if result["status"] != true {
                     return Err(RemoteError);
                 }
-                Ok(true)
+                Ok(())
             }
-            _ => self.change(id, Action::Cancel).await.map(|()| true),
+            _ => self.change(id, Action::Cancel).await,
         }
     }
     pub(crate) async fn updates(&self) -> Result<Vec<Update>, RemoteError> {
@@ -320,7 +357,9 @@ impl Remote {
             "sabnzbd" => {
                 let q = self.sab(&[("mode", "queue"), ("limit", "1000")]).await?;
                 let h = self.sab(&[("mode", "history"), ("limit", "250")]).await?;
-                let halted = q["queue"]["paused"] == true;
+                // SABnzbd calls every waiting job "Downloading". Only the first one has the
+                // connections to itself, so only that one can stall.
+                let mut first = q["queue"]["paused"] != true && q["queue"]["status"] != "Paused";
                 for v in q["queue"]["slots"].as_array().ok_or(RemoteError)? {
                     let status = match string(v, "status") {
                         "Paused" => "paused",
@@ -330,18 +369,20 @@ impl Remote {
                     let mut row = Update::new(string(v, "nzo_id"), status, num(&v["percentage"]));
                     row.remaining = mb(&v["mbleft"]);
                     row.eta = eta(string(v, "timeleft"));
-                    row.moving = string(v, "status") == "Downloading" && !halted;
+                    row.moving = string(v, "status") == "Downloading" && std::mem::take(&mut first);
+                    row.name = v["filename"].as_str().map(String::from);
                     updates.push(row);
                 }
                 for v in h["history"]["slots"].as_array().ok_or(RemoteError)? {
                     let status = match string(v, "status") {
                         "Completed" => "importing",
                         "Failed" => "failed",
-                        _ => continue,
+                        _ => PROCESSING,
                     };
                     let mut row = Update::new(string(v, "nzo_id"), status, 100.);
                     row.output = v["storage"].as_str().map(String::from);
                     row.reason = v["fail_message"].as_str().map(String::from);
+                    row.name = v["name"].as_str().map(String::from);
                     updates.push(row)
                 }
             }
@@ -362,20 +403,27 @@ impl Remote {
                             continue;
                         };
                         let code = string(v, "Status");
+                        let active = method == "listgroups";
+                        // A paused job stays "DOWNLOADING" while its last articles hang.
+                        let paused = active && code == "DOWNLOADING" && all_paused(v);
                         let status = match code.split('/').next().unwrap_or("") {
+                            _ if paused => "paused",
                             "SUCCESS" => "importing",
                             "FAILURE" | "DELETED" => "failed",
                             // Finished without usable files. Nothing else would ever end it.
                             "WARNING"
-                                if ["PASSWORD", "DAMAGED", "REPAIRABLE", "SPACE"]
+                                if ["PASSWORD", "DAMAGED", "REPAIRABLE", "SPACE", "SKIPPED"]
                                     .iter()
                                     .any(|c| code.ends_with(c)) =>
                             {
                                 "failed"
                             }
+                            // Downloaded, but a script failed or a few articles are missing
+                            // and there was nothing to repair with. The import checks the file.
+                            "WARNING" => "importing",
                             "QUEUED" | "FETCHING" => "queued",
                             "PAUSED" => "paused",
-                            _ if method == "history" => continue,
+                            _ if !active => PROCESSING,
                             _ => "downloading",
                         };
                         let total = num(&v["FileSizeMB"]);
@@ -391,7 +439,8 @@ impl Remote {
                             .or_else(|| v["DestDir"].as_str())
                             .map(String::from);
                         row.remaining = mb(&v["RemainingFileSizeMB"]);
-                        row.moving = code == "DOWNLOADING";
+                        row.moving = status == "downloading" && code == "DOWNLOADING";
+                        row.held = code == "PAUSED" || paused && beyond_reach(v);
                         row.reason = reason::nzbget(code);
                         updates.push(row)
                     }
@@ -484,7 +533,7 @@ impl Remote {
                     let state = string(v, "state");
                     let status = match state {
                         "error" | "missingFiles" => "failed",
-                        "moving" | "checkingDL" | "checkingUP" => "queued",
+                        "moving" | "checkingDL" | "checkingUP" | "checkingResumeData" => "queued",
                         _ if progress >= 100. => "importing",
                         "pausedDL" | "stoppedDL" => "paused",
                         "queuedDL" => "queued",
@@ -516,6 +565,7 @@ impl Remote {
             _ => return Err(RemoteError),
         }
         for u in &mut updates {
+            u.held |= u.status == "paused" && self.kind != "nzbget";
             u.output = u
                 .output
                 .take()
@@ -542,9 +592,44 @@ impl Update {
             eta: None,
             output: None,
             reason: None,
+            name: None,
+            held: false,
             moving: false,
         }
     }
+}
+/// In the client's hands after the transfer: verifying, unpacking or running a script.
+pub(crate) const PROCESSING: &str = "processing";
+
+/// The same release, although the client may have cleaned or cut the name.
+fn same_release(title: &str, name: &str) -> bool {
+    let plain = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let (title, name) = (plain(title), plain(name));
+    !name.is_empty() && (title == name || name.len() >= 60 && title.starts_with(&name))
+}
+/// NZBGet splits 64-bit sizes in two.
+fn split(v: &Value, key: &str) -> Option<u64> {
+    let part = |half| v[format!("{key}{half}")].as_u64();
+    Some((part("Hi")? << 32) | part("Lo")?)
+}
+fn all_paused(v: &Value) -> bool {
+    let left = split(v, "RemainingSize");
+    left.is_some_and(|n| n > 0) && left == split(v, "PausedSize")
+}
+/// More articles are missing than the open connections could still deliver. Repair files
+/// don't count towards completion, so with any of those left this cannot be told.
+fn beyond_reach(v: &Value) -> bool {
+    let n = |key: &str| v[key].as_i64();
+    let open = || {
+        let done = n("SuccessArticles")? + n("FailedArticles")?;
+        Some(n("RemainingParCount")? == 0 && n("TotalArticles")? - done > n("ActiveDownloads")?)
+    };
+    open().unwrap_or(false)
 }
 fn num(value: &Value) -> f64 {
     value

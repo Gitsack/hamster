@@ -1079,7 +1079,8 @@ async fn every_client_explains_failures_and_says_what_is_moving() {
         .route("/api", get(|Query(q): Query<HashMap<String, String>>| async move {
             Json(if q["mode"] == "queue" {
                 json!({"queue":{"paused":false,"slots":[
-                    {"nzo_id":"moving","status":"Downloading"},{"nzo_id":"waiting","status":"Queued"},
+                    {"nzo_id":"paused-first","status":"Paused"},{"nzo_id":"moving","status":"Downloading"},
+                    {"nzo_id":"next in line","status":"Downloading"},{"nzo_id":"waiting","status":"Queued"},
                     {"nzo_id":"checking","status":"Verifying"},{"nzo_id":"paused","status":"Paused"}]}})
             } else {
                 json!({"history":{"slots":[
@@ -1091,10 +1092,13 @@ async fn every_client_explains_failures_and_says_what_is_moving() {
         .route("/jsonrpc", post(|Json(body): Json<Value>| async move {
             Json(json!({"result":if body["method"] == "listgroups" {
                 json!([{"NZBID":1,"Status":"DOWNLOADING"},{"NZBID":2,"Status":"UNPACKING"},
-                    {"NZBID":3,"Status":"PAUSED"},{"NZBID":4,"Status":"QUEUED"}])
+                    {"NZBID":3,"Status":"PAUSED"},{"NZBID":4,"Status":"QUEUED"},
+                    {"NZBID":9,"Status":"DOWNLOADING","ActiveDownloads":4,"RemainingSizeHi":0,"RemainingSizeLo":9,
+                     "PausedSizeHi":0,"PausedSizeLo":9}])
             } else {
                 json!([{"NZBID":5,"Status":"FAILURE/HEALTH"},{"NZBID":6,"Status":"WARNING/PASSWORD"},
-                    {"NZBID":7,"Status":"FAILURE/NEW_CODE"},{"NZBID":8,"Status":"DELETED"}])
+                    {"NZBID":7,"Status":"FAILURE/NEW_CODE"},{"NZBID":8,"Status":"DELETED"},
+                    {"NZBID":10,"Status":"WARNING/HEALTH"},{"NZBID":11,"Status":"WARNING/SCRIPT"}])
             }}))
         }))
         .route("/transmission/rpc", post(|| async {
@@ -1118,7 +1122,7 @@ async fn every_client_explains_failures_and_says_what_is_moving() {
         .route("/api/v2/torrents/info", get(|_: HeaderMap| async {
             Json(json!([{"hash":"a","state":"stalledDL"},{"hash":"b","state":"missingFiles"},
                 {"hash":"c","state":"queuedDL"},{"hash":"d","state":"checkingDL"},{"hash":"e","state":"error"},
-                {"hash":"f","state":"stoppedDL"}]))
+                {"hash":"f","state":"stoppedDL"},{"hash":"g","state":"checkingResumeData"}]))
         }));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
@@ -1166,6 +1170,16 @@ async fn every_client_explains_failures_and_says_what_is_moving() {
         assert_eq!(failed.len(), reasons.len(), "{kind}: {failed:?}");
         for (reason, expected) in failed.iter().zip(reasons) {
             assert!(reason.ends_with(expected), "{kind}: {reason}");
+        }
+        let status = |id: &str| updates.iter().find(|u| u.id == id).unwrap().status;
+        if kind == "nzbget" {
+            assert_eq!(
+                (status("9"), status("10"), status("11")),
+                ("paused", "importing", "importing")
+            );
+        }
+        if kind == "qbittorrent" {
+            assert_eq!(status("g"), "queued");
         }
         if kind == "deluge" {
             assert_eq!(

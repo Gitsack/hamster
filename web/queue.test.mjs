@@ -180,6 +180,11 @@ test('failed and stalled transfers offer a replacement, others do not', () => {
     replaceLabel({ ...failed, recovery: { outcome: 'none', message: '' } }),
     'Look again'
   )
+  // An automatic attempt the client did not confirm has not blocked anything yet.
+  assert.equal(
+    replaceLabel({ ...failed, recovery: { outcome: 'kept', message: '' } }),
+    'Block and try another'
+  )
   // A season pack or an unlinked download has no single title to search for.
   assert.equal(replaceLabel({ ...episode, stalled: true }), 'Block release')
   assert.equal(

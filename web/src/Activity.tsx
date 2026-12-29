@@ -678,6 +678,13 @@ export default function Activity({ request, writable, user }: Props) {
   }
   function replace(row: Entry) {
     if (!manage || busy) return
+    if (
+      row.recovery?.outcome === 'unconfirmed' &&
+      !confirm(
+        'The last replacement may already be in your download client. Look again only if it is not there. Continue?'
+      )
+    )
+      return
     setReplacing(row.id)
     void run(async () => {
       const { message } = await request<{ message: string }>(
