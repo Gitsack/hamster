@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
+import { checkNewTitles } from './new-title.mjs'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
-import { checkNewTitles } from './new-title.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -476,10 +476,10 @@ try {
   try {
     const viewer = await api('login', { email: memberEmail, password })
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
+    await checkNewTitles(api, fixtures, env, viewer)
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkRequests(api, base, fixtures, viewer, password)
-    await checkNewTitles(api, fixtures, env, viewer)
   } finally {
     await fixtures.end()
   }
