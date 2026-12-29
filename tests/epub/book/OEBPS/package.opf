@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="id">hamster-test-book</dc:identifier>
+    <dc:title>The Quiet Harbour</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="cover" href="text/cover.xhtml" media-type="application/xhtml+xml" properties="svg"/>
+    <item id="one" href="text/one%20harbour.xhtml" media-type="application/xhtml+xml"/>
+    <item id="two" href="text/hostile.xhtml" media-type="application/xhtml+xml"/>
+    <item id="notes" href="text/notes.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css" href="style.css" media-type="text/css"/>
+    <item id="map" href="images/map.svg" media-type="image/svg+xml"/>
+    <item id="gone" href="text/gone.xhtml" media-type="application/xhtml+xml"/>
+    <item id="out" href="../../outside.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="cover"/>
+    <itemref idref="one"/>
+    <itemref idref="gone"/>
+    <itemref idref="out"/>
+    <itemref idref="two"/>
+    <itemref idref="notes" linear="no"/>
+  </spine>
+</package>

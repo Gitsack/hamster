@@ -166,9 +166,8 @@ pub(super) fn image_type(image: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// bsdtar lists unprintable bytes as octal and a backslash as two. Undo that, then
-/// escape the characters its patterns treat specially.
-pub(super) fn pattern(listed: &str) -> OsString {
+/// bsdtar lists unprintable bytes as octal and a backslash as two. Undo that.
+pub(super) fn unescape(listed: &str) -> OsString {
     let bytes = listed.as_bytes();
     let mut name = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -186,6 +185,15 @@ pub(super) fn pattern(listed: &str) -> OsString {
         } else {
             1
         };
+        name.push(byte);
+    }
+    OsString::from_vec(name)
+}
+
+/// The listed name with the characters escaped that bsdtar's patterns treat specially.
+pub(super) fn pattern(listed: &str) -> OsString {
+    let mut name = Vec::with_capacity(listed.len());
+    for byte in unescape(listed).into_vec() {
         if b"\\*?[]^$".contains(&byte) {
             name.push(b'\\');
         }

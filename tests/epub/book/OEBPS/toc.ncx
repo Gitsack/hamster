@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <navMap>
+    <navPoint id="a" playOrder="1"><navLabel><text>The Quiet Harbour</text></navLabel>
+      <content src="text/one%20harbour.xhtml"/>
+      <navPoint id="b" playOrder="2"><navLabel><text>Evening</text></navLabel>
+        <content src="text/one%20harbour.xhtml#evening"/></navPoint>
+    </navPoint>
+    <navPoint id="c" playOrder="3"><navLabel><text>Notes</text></navLabel>
+      <content src="text/notes.xhtml"/></navPoint>
+  </navMap>
+</ncx>

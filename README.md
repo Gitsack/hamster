@@ -42,7 +42,7 @@ Run `make dev` from the repository root with Node 24, npm and Make on Linux. Use
 
 ## Native setup and migration checks
 
-Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg 7+ with ffprobe. The comic and PDF reader and covers from comic, EPUB and PDF files also need `bsdtar` (libarchive-tools) and `pdftoppm` (poppler-utils). Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
+Use stable Rust with edition 2024 support, Node 24 for the frontend build, PostgreSQL and FFmpeg 7+ with ffprobe. The book reader and covers from comic, EPUB and PDF files also need `bsdtar` (libarchive-tools) and `pdftoppm` (poppler-utils). Use Linux for media features. Run from this directory. The binary reads exported environment variables. The Compose environment file is separate.
 
 ```bash
 npm --prefix web ci
