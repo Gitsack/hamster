@@ -1,4 +1,4 @@
-//! Admin-only discovery and atomic additions. Provider requests always precede writes.
+//! Discovery and atomic additions. Members can look titles up, everything else is admin-only. Provider requests always precede writes.
 mod collection;
 pub use collection::DeckRequest;
 mod enrich;
@@ -171,17 +171,38 @@ pub fn router() -> Router<PgPool> {
     Router::new()
         .merge(enrich::router())
         .merge(collection::router())
-        .route("/discovery/search", get(search))
         .route("/discovery", post(add))
 }
 
+/// Title lookup for any signed-in account. It reads provider metadata and never the
+/// library, so members can find something to request. Mounted outside the admin routes.
+pub fn search_router() -> Router<PgPool> {
+    Router::new().route("/discovery/search", get(search))
+}
+
 async fn search(
+    Extension(user): Extension<hamster_auth::User>,
     State(pool): State<PgPool>,
     Query(s): Query<Search>,
 ) -> Result<Json<Vec<Metadata>>, Error> {
     let q = s.q.trim();
     if q.is_empty() || q.len() > 256 {
         return Err(bad("Enter a short search term."));
+    }
+    if !user.is_admin {
+        // Approvals cover these four. Artists and authors arrive with an album or book.
+        if !matches!(s.kind, Movies | Tvshows | Albums | Books) {
+            return Err(problem(
+                StatusCode::FORBIDDEN,
+                "Members can look up movies, TV shows, albums and books.",
+            ));
+        }
+        if matches!(s.kind, Movies | Tvshows) && tmdb_key(&pool).await.map_err(db)?.is_none() {
+            return Err(problem(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Movie and TV search is not set up yet. Ask an administrator to add a TMDB API key.",
+            ));
+        }
     }
     providers::search(&pool, s.kind, q).await.map(Json)
 }

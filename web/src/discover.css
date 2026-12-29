@@ -379,6 +379,13 @@ dialog.discover-add {
   .discover-state .library-status {
     margin-right: auto;
   }
+  .title-lookup .discover-state {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .title-lookup .discover-state .library-status:has(+ .library-status) {
+    margin-right: 0;
+  }
   .discover-caption strong {
     font-size: 14px;
   }
@@ -428,6 +435,59 @@ dialog.discover-add {
   .detail-genres .explore-toggle span {
     display: none;
   }
+}
+
+/* Member search: the same column as the library matches above it. */
+.title-lookup {
+  max-width: var(--column-width);
+  margin-inline: auto;
+}
+.title-lookup > p {
+  font-size: 0.875rem;
+  color: var(--dim);
+}
+.title-lookup > p[role='status'] {
+  color: var(--dim);
+}
+.title-lookup .discover-result {
+  flex-wrap: wrap;
+}
+.title-lookup .discover-result > [role='alert'] {
+  flex: 1 0 100%;
+  margin: 0;
+  max-width: none;
+}
+.request-notice > a {
+  color: var(--accent);
+}
+/* Rows get their buttons at the bottom of a phone screen, so confirm at the top. */
+@media (max-width: 639px) {
+  .request-notice {
+    inset: 8px 12px auto;
+    width: auto;
+    max-width: none;
+  }
+  .request-notice > span {
+    flex: 1;
+  }
+}
+.request-notice [role='status'] svg,
+.request-sent svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  vertical-align: -3px;
+  color: var(--green);
+}
+.request-sent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-block: 12px;
+  font-size: 0.875rem;
+}
+.request-sent a {
+  color: var(--accent);
 }
 
 .member-explore {

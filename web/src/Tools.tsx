@@ -146,7 +146,8 @@ export function ToolPage({ context, page }: { context: Context; page: Route }) {
             />
           )}
           {page === 'Discover' && !user.isAdmin && (
-            <LibrarySearch key={discoverKey} context={context} />
+            // Lookups live in the address, so Back returns to the results. Filmographies start over.
+            <LibrarySearch key={params.has('lane') ? discoverKey : ''} context={context} />
           )}
           {page === 'Releases' && user.isAdmin && (
             <Search request={request} writable={writable} initialQuery="" />

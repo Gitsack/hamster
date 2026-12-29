@@ -58,7 +58,9 @@ def check_finder(page):
         assert groups.all_inner_texts()==['Pages']
         box.fill('downloads')
         page.get_by_role('option',name='Downloads of Summer').wait_for()
-        assert groups.all_inner_texts()==['Library','Pages']
+        # This server is read-only, so members can look titles up but not request them.
+        page.get_by_role('option',name='Album search · downloads').wait_for()
+        assert groups.all_inner_texts()==['Library','Pages','Beyond your library'],groups.all_inner_texts()
         page.keyboard.press('Escape')
     finally:
         page.unroute('**/api/v1/finder?q=downloads',titles)
