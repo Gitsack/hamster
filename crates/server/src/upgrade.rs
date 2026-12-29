@@ -83,6 +83,8 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
         sqlx::raw_sql(include_str!("notices.sql"))
             .execute(&mut *tx)
             .await?;
+    }
+    if migrate {
         hamster_notices::adopt(&mut tx).await?;
     }
     // Additive lookup indexes. Only take the table locks when one is missing.

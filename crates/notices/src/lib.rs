@@ -108,13 +108,52 @@ pub async fn asked(
     Ok(())
 }
 
-/// Requests from before the upgrade. What is on disk or declined by then is old news.
+/// Requests that no version with notices recorded, such as those from before the upgrade.
+/// What is on disk or declined by then is old news. Runs with every migration.
 pub async fn adopt(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
-    for fact in facts(&mut *conn, Scope::default()).await? {
+    adopt_some(conn, None).await
+}
+
+/// The same for one title, before an answer to its requests is stored.
+pub async fn adopt_title(
+    conn: &mut PgConnection,
+    kind: &str,
+    external: &str,
+) -> Result<(), sqlx::Error> {
+    adopt_some(conn, Some((kind, external))).await
+}
+
+async fn adopt_some(
+    conn: &mut PgConnection,
+    title: Option<(&str, &str)>,
+) -> Result<(), sqlx::Error> {
+    let missing: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT f.id FROM recommendation_feedback f WHERE f.action='requested'
+             AND ($1::text IS NULL OR (f.media_type=$1 AND f.external_id=$2))
+             AND NOT EXISTS(SELECT FROM request_answers a WHERE a.request_id=f.id AND a.asked_at=f.created_at)",
+    )
+    .bind(title.map(|t| t.0))
+    .bind(title.map(|t| t.1))
+    .fetch_all(&mut *conn)
+    .await?;
+    let found = match missing.as_slice() {
+        [] => return Ok(()),
+        [one] => {
+            let scope = Scope {
+                request: Some(*one),
+                ..Scope::default()
+            };
+            facts(&mut *conn, scope).await?
+        }
+        _ => facts(&mut *conn, Scope::default()).await?,
+    };
+    for fact in found.iter().filter(|f| missing.contains(&f.request)) {
         let read = fact.declined.then_some(("declined", 0));
         sqlx::query(
             "INSERT INTO request_answers(request_id,asked_at,had,read)
-             SELECT id,created_at,$2,$3 FROM recommendation_feedback WHERE id=$1 ON CONFLICT DO NOTHING",
+             SELECT id,created_at,$2,$3 FROM recommendation_feedback WHERE id=$1
+             ON CONFLICT(request_id) DO UPDATE SET asked_at=excluded.asked_at,had=excluded.had,
+                 read=excluded.read,reason=NULL,sent='{}'",
         )
         .bind(fact.request)
         .bind(json!(fact.had()))
@@ -261,10 +300,7 @@ async fn mine(
         .into_iter()
         .filter_map(|group| {
             let answers = fresh(&group, now, false);
-            let at = group
-                .iter()
-                .map(|f| f.added.last().copied().unwrap_or(f.asked_at))
-                .max();
+            let at = group.iter().map(|f| f.latest().unwrap_or(f.asked_at)).max();
             (!answers.is_empty()).then(|| (at, notice(&group, &answers)))
         })
         .collect();

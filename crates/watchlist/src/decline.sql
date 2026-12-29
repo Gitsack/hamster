@@ -15,8 +15,6 @@ WHERE u.id=r.user_id AND ($3::integer IS NULL OR $3=coalesce((r.note->>'season')
     AND coalesce(r.note->>'declined','')<>'true'
 RETURNING r.id
 ), explained AS (
-    INSERT INTO request_answers(request_id,asked_at,reason)
-    SELECT f.id,f.created_at,nullif($4,'') FROM declined d JOIN recommendation_feedback f ON f.id=d.id
-    ON CONFLICT(request_id) DO UPDATE SET asked_at=excluded.asked_at,reason=excluded.reason
+    UPDATE request_answers a SET reason=nullif($4,'') FROM declined d WHERE a.request_id=d.id
 )
 SELECT count(*) FROM declined

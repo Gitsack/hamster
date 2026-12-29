@@ -22,7 +22,7 @@ SELECT jsonb_build_object(
     'section',f.section,'item',f.item,'declined',coalesce(f.note->>'declined'='true',false),
     'reason',f.reason,'had',f.had,'read',coalesce(f.read,'{}'),'sent',coalesce(f.sent,'{}'),
     'whole',f.media_type='tv' AND f.season=-1,
-    'scopes',coalesce(s.scopes,'[]'),'added',coalesce(s.added,'[]'))
+    'scopes',coalesce(s.scopes,'[]'))
 FROM found f
 LEFT JOIN LATERAL (
     SELECT title::text,poster_url::text AS art FROM movies WHERE f.media_type='movie' AND id=f.item
@@ -38,22 +38,21 @@ LEFT JOIN LATERAL (
                 || coalesce((SELECT jsonb_build_object('start',r->'start','transcode',r->'transcode','at',r->'at')
                     FROM jsonb_array_elements(f.resume) r WHERE r->>'id'=x.id::text LIMIT 1),'{}')))
             FROM movie_files x WHERE x.movie_id=m.id AND x.version_label IS NULL
-            ORDER BY coalesce(x.date_added,x.created_at) DESC,x.id LIMIT 1))) AS scopes,
-        NULL::jsonb AS added
+            ORDER BY coalesce(x.date_added,x.created_at) DESC,x.id LIMIT 1))) AS scopes
     FROM movies m WHERE f.media_type='movie' AND m.id=f.item
     UNION ALL
-    SELECT jsonb_agg(z.scope ORDER BY z.n),(
-            SELECT jsonb_agg(at ORDER BY at) FROM (
-                SELECT coalesce(x.date_added,x.created_at) AS at FROM episode_files x JOIN episodes e
-                  ON e.tv_show_id=x.tv_show_id AND (e.id=x.episode_id OR e.episode_file_id=x.id)
-                WHERE x.tv_show_id=f.item AND x.version_label IS NULL
-                  AND (e.season_number=f.season OR (f.season=-1 AND e.season_number>0))
-            ) q WHERE at>f.created_at)
+    SELECT jsonb_agg(z.scope ORDER BY z.n)
     FROM (
         SELECT e.season_number AS n,jsonb_build_object('season',e.season_number,'total',count(*),
             'present',count(*) FILTER (WHERE e.has_file),'last',max(e.episode_number),
             'final',max(s.final_episode),'checked',max(s.guide_checked_at),
-            'provider',bool_or(w.tmdb_id ~ '^[1-9][0-9]{0,8}$'),'play',(
+            'provider',bool_or(w.tmdb_id ~ '^[1-9][0-9]{0,8}$'),'added',coalesce((
+                SELECT jsonb_agg(at ORDER BY at) FROM (
+                    SELECT coalesce(x.date_added,x.created_at) AS at FROM episode_files x
+                    WHERE x.tv_show_id=f.item AND x.version_label IS NULL
+                      AND EXISTS(SELECT FROM episodes o WHERE o.tv_show_id=x.tv_show_id AND o.season_number=e.season_number
+                          AND (o.id=x.episode_id OR o.episode_file_id=x.id))
+                ) q WHERE at>f.created_at),'[]'),'play',(
                 SELECT jsonb_build_object('kind','episode','rank',p.rank,'season',p.season_number,'episode',p.episode_number,
                     'files',jsonb_build_array(jsonb_build_object('id',p.file,'title',coalesce(p.title,'Episode '||p.episode_number),
                         'subtitle',concat(t.title,' · S',p.season_number,' E',p.episode_number),
@@ -83,7 +82,7 @@ LEFT JOIN LATERAL (
                         ORDER BY v.watched_at DESC,o.season_number DESC,o.episode_number DESC LIMIT 1
                     ) l ON true
                     WHERE c.tv_show_id=f.item AND c.season_number=e.season_number AND c.has_file
-                    ORDER BY rank,c.episode_number LIMIT 1
+                    ORDER BY rank,(r.mark->>'at')::timestamptz DESC NULLS LAST,c.episode_number LIMIT 1
                 ) p)) AS scope
         FROM episodes e JOIN tv_shows w ON w.id=e.tv_show_id
         LEFT JOIN seasons s ON s.id=e.season_id
@@ -92,7 +91,7 @@ LEFT JOIN LATERAL (
         GROUP BY e.season_number
     ) z HAVING count(*)>0
     UNION ALL
-    SELECT jsonb_build_array(jsonb_build_object('total',nullif(c.total,0),'present',greatest(c.present,least(n.files,1)),'play',n.play)),n.added
+    SELECT jsonb_build_array(jsonb_build_object('total',nullif(c.total,0),'present',greatest(c.present,least(n.files,1)),'added',coalesce(n.added,'[]'),'play',n.play))
     FROM albums a
     CROSS JOIN LATERAL (SELECT count(*) AS total,count(*) FILTER (WHERE has_file) AS present FROM tracks WHERE album_id=a.id) c
     CROSS JOIN LATERAL (
@@ -115,7 +114,7 @@ LEFT JOIN LATERAL (
     WHERE f.media_type='album' AND a.id=f.item
     UNION ALL
     SELECT jsonb_build_array(jsonb_build_object('total',CASE WHEN b.kind='audiobook' THEN NULL ELSE 1 END,
-            'present',CASE WHEN b.kind='audiobook' THEN n.files ELSE b.has_file::integer END,'play',n.play)),n.added
+            'present',CASE WHEN b.kind='audiobook' THEN n.files ELSE b.has_file::integer END,'added',coalesce(n.added,'[]'),'play',n.play))
     FROM books b CROSS JOIN LATERAL (
         SELECT count(*) AS files,
             jsonb_agg(at ORDER BY at) FILTER (WHERE at>f.created_at) AS added,
@@ -130,4 +129,5 @@ LEFT JOIN LATERAL (
     ) n
     WHERE f.media_type='book' AND b.id=f.item
 ) s ON true
-ORDER BY f.created_at DESC,f.id LIMIT 2000
+-- One page needs no more. Sending and upgrading go through all of them.
+ORDER BY f.created_at DESC,f.id LIMIT CASE WHEN $1::uuid IS NOT NULL THEN 2000 END

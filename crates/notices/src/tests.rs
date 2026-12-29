@@ -12,6 +12,28 @@ const KEY: &str =
     "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
 const AUTH: &str = "BTBZMqHH6r4Tts7J_aSIgg";
 
+const TABLES: [&str; 19] = [
+    "users",
+    "recommendation_feedback",
+    "request_answers",
+    "push_devices",
+    "app_settings",
+    "movies",
+    "movie_files",
+    "tv_shows",
+    "seasons",
+    "episodes",
+    "episode_files",
+    "user_watched",
+    "artists",
+    "albums",
+    "tracks",
+    "track_files",
+    "authors",
+    "books",
+    "book_files",
+];
+
 struct App {
     pool: PgPool,
     router: Router,
@@ -25,27 +47,7 @@ async fn app() -> Result<App, sqlx::Error> {
     sqlx::query("SET search_path TO pg_temp, pg_catalog")
         .execute(&pool)
         .await?;
-    for name in [
-        "users",
-        "recommendation_feedback",
-        "request_answers",
-        "push_devices",
-        "app_settings",
-        "movies",
-        "movie_files",
-        "tv_shows",
-        "seasons",
-        "episodes",
-        "episode_files",
-        "user_watched",
-        "artists",
-        "albums",
-        "tracks",
-        "track_files",
-        "authors",
-        "books",
-        "book_files",
-    ] {
+    for name in TABLES {
         sqlx::query(&format!("CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES INCLUDING GENERATED)"))
             .execute(&pool)
             .await?;
@@ -150,6 +152,12 @@ impl App {
             UPDATE episodes e SET has_file=true,episode_file_id=f.id FROM f WHERE e.id=f.episode_id")
             .bind(show).bind(episodes.start()).bind(episodes.end()).bind(minutes)
             .execute(&self.pool).await.unwrap();
+    }
+    async fn resume(&self, user: &User, episode: i32, at: &str) {
+        sqlx::query("UPDATE users u SET preferences=jsonb_set(coalesce(preferences,'{}'),'{resume}',coalesce(preferences->'resume','[]')
+            || jsonb_build_array(jsonb_build_object('id',e.episode_file_id,'at',$3::text,'start',60)))
+            FROM episodes e WHERE u.id=$1 AND e.season_number=2 AND e.episode_number=$2")
+            .bind(user.id).bind(episode).bind(at).execute(&self.pool).await.unwrap();
     }
     async fn show(&self, episodes: i32) -> Uuid {
         let show = self
@@ -361,6 +369,41 @@ async fn an_upgrade_is_not_news() -> Result<(), sqlx::Error> {
     assert!(app.unread(&ann).await.is_empty());
     app.import(show, 3..=3, 20).await;
     assert_eq!(app.unread(&ann).await[0]["seasons"][0]["present"], 3);
+    // Running it again changes nothing.
+    adopt(&mut *app.pool.acquire().await?).await?;
+    assert_eq!(app.unread(&ann).await.len(), 1);
+    // An older version took a new request and left the row of the previous one behind.
+    app.sql("UPDATE request_answers SET read='{\"declined\":0}',sent='{\"first:2\":3}',reason='Old',asked_at=asked_at-interval '1 day'")
+        .await;
+    app.sql("DELETE FROM request_answers a USING recommendation_feedback f WHERE f.id=a.request_id AND f.media_type='movie'")
+        .await;
+    let mut conn = app.pool.acquire().await?;
+    adopt_title(&mut conn, "tv", "77").await?;
+    let rows: Vec<(Value, Value, Value, Option<String>)> =
+        sqlx::query_as("SELECT had,read,sent,reason FROM request_answers")
+            .fetch_all(&mut *conn)
+            .await?;
+    assert_eq!(rows, [(json!({"2":3}), json!({}), json!({}), None)]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn play_continues_the_latest_episode() -> Result<(), sqlx::Error> {
+    let app = app().await?;
+    let ann = app.user("a@example.test").await;
+    let show = app.show(4).await;
+    app.ask(&ann, "tv", "77", Some(2)).await;
+    app.import(show, 1..=4, 60).await;
+    // The newest position is not the first episode, and offsets do not sort as text.
+    let now = Utc::now();
+    let east = chrono::FixedOffset::east_opt(7200).unwrap();
+    let ago = |hours| now - chrono::Duration::hours(hours);
+    app.resume(&ann, 1, &ago(200).to_rfc3339()).await;
+    app.resume(&ann, 3, &ago(4).to_rfc3339()).await;
+    app.resume(&ann, 4, &ago(5).with_timezone(&east).to_rfc3339())
+        .await;
+    assert_eq!(app.unread(&ann).await[0]["play"]["episode"], 3);
     Ok(())
 }
 
@@ -472,5 +515,55 @@ async fn a_browser_belongs_to_one_account() -> Result<(), sqlx::Error> {
         app.call(&ann, "GET", "/me/push", Value::Null, 200).await["key"],
         key
     );
+    Ok(())
+}
+
+/// Two servers on one database, for a title that was requested under two IDs.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn two_workers_send_one_push() -> Result<(), sqlx::Error> {
+    // Temporary tables are private to a connection, so this one needs a schema.
+    let schema = format!("notices_{}", Uuid::new_v4().simple());
+    let options: sqlx::postgres::PgConnectOptions =
+        std::env::var("TEST_DATABASE_URL").unwrap().parse()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.options([("search_path", &schema)]))
+        .await?;
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(&pool)
+        .await?;
+    for name in TABLES {
+        sqlx::raw_sql(&format!("CREATE TABLE {schema}.{name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES INCLUDING GENERATED)"))
+            .execute(&pool)
+            .await?;
+    }
+    let router = router().with_state(pool.clone());
+    let app = App { pool, router };
+    let ann = app.user("a@example.test").await;
+    let group = Uuid::new_v4();
+    let album = app
+        .uuid(&format!("WITH a AS (INSERT INTO artists(name,created_at) VALUES('Daybreak',now()) RETURNING id)
+            INSERT INTO albums(artist_id,title,musicbrainz_release_group_id,created_at) SELECT id,'Encore','{group}',now() FROM a RETURNING id"))
+        .await;
+    app.sql("INSERT INTO tracks(album_id,title,track_number,created_at) SELECT id,'Song',1,now() FROM albums").await;
+    app.ask(&ann, "album", &album.to_string(), None).await;
+    app.ask(&ann, "album", &group.to_string(), None).await;
+    app.sql("INSERT INTO track_files(album_id,track_id,relative_path,size_bytes,date_added,created_at) SELECT album_id,id,'x',1,now(),now() FROM tracks;
+        UPDATE tracks SET has_file=true").await;
+
+    app.sql("INSERT INTO push_devices(user_id,endpoint,p256dh,auth,password_fingerprint) SELECT id,'x','x','x','' FROM users").await;
+
+    let mut first = app.pool.begin().await?;
+    let mut second = app.pool.acquire().await?;
+    let won = delivery::due(&mut first, ann.id).await?;
+    let user = ann.id;
+    let other = tokio::spawn(async move { delivery::due(&mut second, user).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let waited = !other.is_finished();
+    first.commit().await?;
+    let lost = other.await.unwrap()?;
+    app.sql(&format!("DROP SCHEMA {schema} CASCADE")).await;
+    assert_eq!((won, waited, lost), (1, true, 0));
     Ok(())
 }

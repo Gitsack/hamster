@@ -193,19 +193,26 @@ async fn decline(
             Json(json!({"error":"Use up to 500 characters for the reason."})),
         ));
     }
-    let changed = sqlx::query_scalar::<_, i64>(include_str!("decline.sql"))
-        .bind(input.media_type)
-        .bind(input.external_id)
-        .bind(input.season)
-        .bind(reason)
-        .fetch_one(&pool)
-        .await
-        .map_err(|e| {
-            (
-                db(e),
-                Json(json!({"error":"Could not decline this request."})),
-            )
-        })?;
+    let changed = async {
+        let mut tx = pool.begin().await?;
+        hamster_notices::adopt_title(&mut tx, &input.media_type, &input.external_id).await?;
+        let changed = sqlx::query_scalar::<_, i64>(include_str!("decline.sql"))
+            .bind(&input.media_type)
+            .bind(&input.external_id)
+            .bind(input.season)
+            .bind(reason)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(changed)
+    }
+    .await
+    .map_err(|e: sqlx::Error| {
+        (
+            db(e),
+            Json(json!({"error":"Could not decline this request."})),
+        )
+    })?;
     if changed == 0 {
         return Err((
             StatusCode::CONFLICT,

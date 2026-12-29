@@ -38,7 +38,6 @@ impl World {
                 sent: Marks::new(),
                 whole: false,
                 scopes: vec![scope],
-                added: vec![],
             },
             now: at(0),
         }
@@ -53,7 +52,7 @@ impl World {
         for _ in 0..files {
             self.season().present += 1;
             let now = self.now;
-            self.facts.added.push(now);
+            self.season().added.push(now);
         }
     }
     /// The provider was asked. `over` says whether it proves the end of the season.
@@ -197,7 +196,7 @@ fn reimports_repeat_nothing() {
     w.read();
     // Read: nothing at any step.
     w.season().present = 0;
-    w.facts.added.clear();
+    w.season().added.clear();
     assert!(w.unread().is_empty());
     for _ in 0..10 {
         w.import(1);
@@ -237,13 +236,79 @@ fn whole_show_waits_for_every_season_of_a_batch() {
     assert!(w.unread().is_empty(), "season 3 may be next");
     w.wait(5);
     let now = w.now;
-    w.facts.added.push(now);
     let third = &mut w.facts.scopes[1];
+    third.added = vec![now; 10];
     (third.present, third.checked, third.final_episode) = (10, Some(now), Some(10));
     w.wait(10);
     assert_eq!(w.unread(), [("complete", 10), ("complete", 10)]);
     w.read();
     assert!(w.unread().is_empty());
+}
+
+#[test]
+fn an_earlier_season_does_not_hurry_a_later_pack() {
+    let mut w = World::new(10, 0);
+    w.facts.whole = true;
+    let mut third = w.facts.scopes[0].clone();
+    third.season = Some(3);
+    w.facts.scopes.push(third);
+    w.import(10);
+    w.check(true);
+    w.wait(11);
+    assert_eq!(w.unread(), [("complete", 10)]);
+    w.read();
+    // Weeks later the next season arrives, file by file.
+    w.wait(60 * 24 * 21);
+    for _ in 0..10 {
+        let now = w.now;
+        let third = &mut w.facts.scopes[1];
+        third.present += 1;
+        third.added.push(now);
+        assert!(w.unread().is_empty(), "in the middle of a pack");
+        w.wait(1);
+    }
+    let now = w.now;
+    let third = &mut w.facts.scopes[1];
+    (third.checked, third.final_episode) = (Some(now), Some(10));
+    w.wait(10);
+    assert_eq!(w.unread(), [("complete", 10)]);
+}
+
+#[test]
+fn a_replaced_file_does_not_hurry_a_pack() {
+    let mut w = World::new(10, 3);
+    let now = w.now;
+    w.season().added.push(now);
+    w.wait(60 * 24 * 3);
+    for _ in 0..7 {
+        w.import(1);
+        assert!(w.unread().is_empty(), "in the middle of a pack");
+        w.wait(1);
+    }
+    w.check(true);
+    assert_eq!(w.unread(), [("complete", 10)]);
+}
+
+#[test]
+fn a_later_file_does_not_hide_an_unread_notice() {
+    let mut w = World::new(10, 0);
+    w.import(1);
+    w.wait(11);
+    assert_eq!(w.unread(), [("first", 1)]);
+    w.wait(60 * 24 * 7);
+    w.import(1);
+    assert_eq!(w.unread(), [("first", 2)]);
+}
+
+#[test]
+fn play_goes_on_with_the_episode_left_last() {
+    let mut w = World::new(10, 0);
+    let entry = |at: &str| serde_json::json!({"rank":0,"files":[{"at":at}]});
+    let mut third = w.facts.scopes[0].clone();
+    third.play = Some(entry("2026-12-28T20:00:00Z"));
+    w.season().play = Some(entry("2026-12-01T20:00:00+00:00"));
+    w.facts.scopes.push(third);
+    assert_eq!(w.facts.play(&[]), w.facts.scopes[1].play.as_ref());
 }
 
 #[test]

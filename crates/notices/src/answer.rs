@@ -3,7 +3,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{cmp::Reverse, collections::BTreeMap};
 use uuid::Uuid;
 
 /// Announced answers, each with the number of files it covered.
@@ -36,8 +36,6 @@ pub struct Facts {
     /// All regular seasons were asked for.
     pub whole: bool,
     pub scopes: Vec<Scope>,
-    /// When the files that came after the request arrived, oldest first.
-    pub added: Vec<DateTime<Utc>>,
 }
 
 /// A season, or a whole movie, album or book.
@@ -56,6 +54,8 @@ pub struct Scope {
     /// The guide of this show can be read from the provider.
     pub provider: Option<bool>,
     pub play: Option<Value>,
+    /// When the files that came after the request arrived, oldest first.
+    pub added: Vec<DateTime<Utc>>,
 }
 
 impl Scope {
@@ -144,30 +144,65 @@ fn settled(added: &[DateTime<Utc>], now: DateTime<Utc>) -> bool {
 impl Facts {
     /// Seasons and titles that have more files than when the person asked.
     fn changed(&self) -> impl Iterator<Item = &Scope> {
-        self.scopes.iter().filter(|s| {
-            self.had
-                .as_ref()
-                .is_some_and(|had| s.present > had.get(&s.key()).copied().unwrap_or(0))
+        self.scopes.iter().filter(|s| self.gained(s) > 0)
+    }
+    fn gained(&self, s: &Scope) -> usize {
+        let had = self.had.as_ref();
+        had.and_then(|had| {
+            usize::try_from(s.present - had.get(&s.key()).copied().unwrap_or(0)).ok()
         })
+        .unwrap_or(0)
+    }
+    /// The arrivals that made the difference. Earlier ones replaced a file that was there.
+    fn news<'a>(&self, s: &'a Scope) -> &'a [DateTime<Utc>] {
+        &s.added[s.added.len().saturating_sub(self.gained(s))..]
+    }
+    pub fn latest(&self) -> Option<DateTime<Utc>> {
+        self.scopes
+            .iter()
+            .filter_map(|s| s.added.last())
+            .max()
+            .copied()
+    }
+
+    /// Whether the import that brought this season is over. Each season has its own, so
+    /// one that came long ago says nothing about a pack that is arriving now. With the
+    /// whole show requested, the next season may still be on its way.
+    fn batch_over(&self, s: &Scope, now: DateTime<Utc>) -> bool {
+        let news = self.news(s);
+        if !self.whole {
+            return settled(news, now);
+        }
+        let start = if s.complete() {
+            news.last()
+        } else {
+            news.first()
+        };
+        let Some(start) = start else { return true };
+        let mut all: Vec<_> = self
+            .scopes
+            .iter()
+            .flat_map(|s| self.news(s))
+            .copied()
+            .collect();
+        all.retain(|at| at >= start);
+        all.sort_unstable();
+        settled(&all, now)
     }
 
     /// Everything that is true now, announced or not.
     pub fn answers(&self, now: DateTime<Utc>) -> Vec<Answer> {
-        let settled = settled(&self.added, now);
-        // More seasons of the same request may still be on their way.
-        let whole = !self.scopes.is_empty()
-            && self.scopes.iter().all(Scope::complete)
-            && (!self.whole || settled || self.scopes.len() == 1);
         let mut answers: Vec<_> = self
             .changed()
             .filter_map(|s| {
+                let settled = self.batch_over(s, now);
                 let kind = if s.season.is_none() {
                     if !s.full() && !settled {
                         return None;
                     }
                     Kind::Ready
                 } else if s.complete() {
-                    if !whole && !settled {
+                    if self.scopes.len() > 1 && !settled {
                         return None;
                     }
                     Kind::Complete
@@ -203,7 +238,7 @@ impl Facts {
             && s.provider == Some(true)
             && s.season.is_some_and(|n| n > 0)
             && self
-                .added
+                .news(s)
                 .last()
                 .is_some_and(|last| s.checked.is_none_or(|at| at < *last) && now - *last < LONGEST)
     }
@@ -220,7 +255,13 @@ impl Facts {
             .iter()
             .filter(|s| answers.is_empty() || answers.iter().any(|a| a.season == s.season))
             .filter_map(|s| s.play.as_ref())
-            .min_by_key(|p| p["rank"].as_i64())
+            .min_by_key(|p| {
+                // The episode left most recently, as on the show's page.
+                let left = p["files"][0]["at"]
+                    .as_str()
+                    .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+                (p["rank"].as_i64(), Reverse(left))
+            })
     }
 
     pub fn had(&self) -> Marks {

@@ -12,7 +12,7 @@ use crate::{
 use chrono::Utc;
 use reqwest::Client;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -67,10 +67,26 @@ async fn claim(
     answers: &[Answer],
 ) -> Result<bool, sqlx::Error> {
     let marks = marks(answers);
+    let requests: Vec<Uuid> = group.iter().map(|f| f.request).collect();
+    let keys: Vec<&str> = marks.keys().map(String::as_str).collect();
+    let mut tx = conn.begin().await?;
+    // All rows of the title at once, or two workers could each win one of them.
+    let taken: Vec<bool> = sqlx::query_scalar(
+        "SELECT a.sent ?& $2 FROM request_answers a JOIN recommendation_feedback f ON f.id=a.request_id
+             AND f.created_at=a.asked_at WHERE a.request_id=ANY($1) ORDER BY a.request_id FOR UPDATE OF a",
+    )
+    .bind(&requests)
+    .bind(&keys)
+    .fetch_all(&mut *tx)
+    .await?;
+    if taken.contains(&true) {
+        return Ok(false);
+    }
     let mut mine = false;
     for f in group {
-        mine |= mark(conn, "sent", f.user, f.request, &stamp(f), &marks).await?;
+        mine |= mark(&mut tx, "sent", f.user, f.request, &stamp(f), &marks).await?;
     }
+    tx.commit().await?;
     Ok(mine)
 }
 
@@ -299,7 +315,6 @@ mod tests {
             sent: Marks::new(),
             whole: false,
             scopes: vec![],
-            added: vec![],
         };
         let answer = |kind, season| Answer {
             kind,
