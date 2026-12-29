@@ -79,6 +79,11 @@ def check_subtitles(page):
     page.goto('http://127.0.0.1:43337/?qa=subtitles#/movies')
     page.locator('.movie').first.click()
     page.get_by_text('No German subtitles', exact=True).wait_for()
+    for width in (390, 320, 1280):
+        page.set_viewport_size({'width': width, 'height': 845})
+        right = page.locator('.detail-controls button').evaluate_all(
+            'all => Math.max(...all.map(b => b.getBoundingClientRect().right))')
+        assert right <= width, (width, right)
     page.get_by_role('button', name='Subtitles for Silver River. No German subtitles').click()
     dialog.get_by_text('Example · 2 of 20 downloads left today').wait_for()
     rows = dialog.get_by_role('region', name='Find subtitles').locator('li')

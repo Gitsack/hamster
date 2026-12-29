@@ -12,6 +12,10 @@
   padding: 0;
   margin: 0;
   gap: 16px;
+  align-items: start;
+}
+.playback-settings label small {
+  font-weight: 400;
 }
 .playback-settings label {
   display: grid;

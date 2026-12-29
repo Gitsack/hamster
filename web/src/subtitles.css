@@ -209,6 +209,13 @@
 .entry .subtitles-button svg {
   color: inherit !important;
 }
+/* One more button than fits beside a poster on a phone. */
+.detail-controls:has(> .subtitles-button) {
+  flex-wrap: wrap;
+}
+.detail-controls:has(> .subtitles-button) > .item-actions {
+  flex: 1 0 auto;
+}
 @media (max-width: 680px) {
   .cc-menu {
     left: 12px;
