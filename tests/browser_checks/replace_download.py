@@ -99,7 +99,7 @@ def check_replace_download(page):
         page.get_by_role('status').get_by_text(message, exact=True).wait_for()
         assert state['posts'] == ['queue/broken/replace'], state['posts']
         row('Harbor Lights').wait_for(state='detached')
-        assert page.evaluate('document.activeElement.textContent').startswith('Release blocked')
+        page.wait_for_function("document.activeElement.textContent.startsWith('Release blocked')")
         fits()
 
         # Nothing else qualifies: the row stays, says so and offers a manual choice.
@@ -116,6 +116,26 @@ def check_replace_download(page):
         line.locator('.activity-outcome').get_by_text(why, exact=True).wait_for()
         assert line.locator('.activity-swap').inner_text() == 'Look again'
         line.get_by_role('button', name='Search again for').wait_for()
+        fits()
+
+        # An uncertain handoff may have worked, so a second copy needs a yes.
+        asked = []
+        unsure = 'Release blocked and removed from Attic. The replacement is uncertain: Handoff unconfirmed.'
+        state['failures'] = [dict(state['failures'][0], recovery=dict(outcome='unconfirmed', message=unsure))]
+        page.reload()
+        line.get_by_text(unsure, exact=True).wait_for()
+        count = len(state['posts'])
+        page.once('dialog', lambda dialog: (asked.append(dialog.message), dialog.dismiss()))
+        line.locator('.activity-swap').click()
+        assert len(asked) == 1 and 'may already be in your download client' in asked[0], asked
+        assert len(state['posts']) == count
+
+        # An automatic attempt that the client did not confirm blocked nothing yet.
+        kept = 'Attic did not confirm that this download stopped, so no other release was started. Check it there.'
+        state['failures'] = [dict(state['failures'][0], recovery=dict(outcome='kept', message=kept))]
+        page.reload()
+        line.get_by_text(kept, exact=True).wait_for()
+        assert line.locator('.activity-swap').inner_text() == 'Block and try another'
         fits()
 
         page.goto(base + '#/tools/activity/history')
