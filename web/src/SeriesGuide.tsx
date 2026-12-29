@@ -7,7 +7,10 @@ import { countdown, distance } from './releaseDay'
 import { RefreshShow } from './TvRemoval'
 import { nextUp } from './watched'
 
-export function episodeCode(row: DetailRow) {
+export function episodeCode(row: {
+  seasonNumber?: number | null
+  episodeNumber?: number | null
+}) {
   return (
     'S' +
     String(row.seasonNumber).padStart(2, '0') +

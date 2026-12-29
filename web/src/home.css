@@ -488,6 +488,21 @@
   height: 5px;
   accent-color: var(--accent);
 }
+/* Sits where a resumed title shows its progress. */
+.resume-next {
+  position: absolute;
+  left: 6px;
+  top: calc(var(--height) - 6px);
+  transform: translateY(-100%);
+  max-width: calc(100% - 12px);
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: #12121bd9;
+  color: white;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
 @media (hover: hover) and (pointer: fine) {
   .home-rows li:not(:hover, :focus-within) :is(.cover-preview, .icon) {
     opacity: 0;
