@@ -716,7 +716,8 @@ export function ImportForm({
 }: {
   request: Api
   initial?: Source
-  onLinked?: () => void
+  /** Called with a summary once the file is linked. */
+  onLinked?: (message: string) => void
 }) {
   const locked = !!(initial?.rootId || initial?.clientId)
   const cache = useQueryClient()
@@ -776,15 +777,15 @@ export function ImportForm({
         })
         stopAdding()
         if (!locked) setSource('')
-        setDone(
+        const message =
           'Added ' +
-            linked.title +
-            ' and linked its file in place. Nothing will be downloaded for this ' +
-            newTitleKinds[kind].one +
-            '.'
-        )
+          linked.title +
+          ' and linked its file in place. Nothing will be downloaded for this ' +
+          newTitleKinds[kind].one +
+          '.'
+        setDone(message)
         void cache.invalidateQueries()
-        onLinked?.()
+        onLinked?.(message)
       } else if (newTitle && fresh) {
         const plan = await request<Preview & { tracks: Track[] }>('imports/new-title/preview', {
           ...fresh,
@@ -796,16 +797,15 @@ export function ImportForm({
         setPreview({ ...plan, title: plan.title ?? fresh.title })
       } else if (preview) {
         await request('imports/confirm', { token: preview.token })
-        setDone(
-          linkInPlace
-            ? 'Linked ' + preview.title + ' in place.'
-            : 'Copied ' + preview.title + ' to your library.'
-        )
+        const message = linkInPlace
+          ? 'Linked ' + preview.title + ' in place.'
+          : 'Copied ' + preview.title + ' to your library.'
+        setDone(message)
         setPreview(undefined)
         setTarget('')
         if (!locked) setSource('')
         void cache.invalidateQueries()
-        onLinked?.()
+        onLinked?.(message)
       } else {
         setPreview(
           initial?.clientId

@@ -574,6 +574,15 @@ async fn save(
         query = query.bind(file)
     }
     query.execute(&mut *tx).await.map_err(db)?;
+    if plan.link_in_place {
+        // A linked file no longer waits on the Review page, wherever it was linked from.
+        sqlx::query("UPDATE unmatched_files u SET status='matched',updated_at=now() FROM root_folders r WHERE r.id=u.root_folder_id AND r.path=$1 AND u.relative_path=$2 AND u.status='pending'")
+            .bind(&plan.target.2)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
     if !plan.link_in_place && plan.kind != Kind::Track {
         let sql = format!(
             "UPDATE downloads SET status='completed',completed_at=COALESCE(completed_at,now()),updated_at=now() WHERE status='importing' AND progress>=100 AND output_path=$1 AND {}_id=$2 AND ($3::uuid IS NULL OR id=$3)",

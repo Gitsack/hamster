@@ -37,12 +37,11 @@ const empty = [
   'No matched records.',
   'No blocked releases.',
 ]
-type Action = 'pending' | 'ignored' | 'matched' | 'delete' | 'unblock'
+type Action = 'pending' | 'ignored' | 'delete' | 'unblock'
 type Change = { action: Action; ids: string[] }
 const result = {
   pending: 'Moved to pending',
   ignored: 'Ignored',
-  matched: 'Marked as matched',
   delete: 'Deleted scan record',
   unblock: 'Removed block',
 }
@@ -53,6 +52,7 @@ export default function Review({ request, writable }: { request: Api; writable: 
   const [filter, setFilter] = useState('')
   const [media, setMedia] = useState('')
   const [link, setLink] = useState('')
+  const [linked, setLinked] = useState('')
   const blocked = tab === 'Blocked releases'
   const cache = useQueryClient()
   const path = blocked ? 'blacklist?' : 'unmatched?status=' + tab.toLowerCase() + '&'
@@ -90,6 +90,7 @@ export default function Review({ request, writable }: { request: Api; writable: 
           : await request<{ updated: number }>('unmatched/bulk-update', { status: action, ids })
       return result[action] + ' · ' + updated
     },
+    onMutate: () => setLinked(''),
     onSuccess: async (_, { ids }) => {
       if (ids.includes(link)) setLink('')
       if (offset > 0 && rows.data?.length === ids.length) setOffset(offset - 100)
@@ -137,6 +138,7 @@ export default function Review({ request, writable }: { request: Api; writable: 
               setFilter('')
               setMedia('')
               setLink('')
+              setLinked('')
               change.reset()
             }}
           >
@@ -200,13 +202,10 @@ export default function Review({ request, writable }: { request: Api; writable: 
       )}
       {(rows.error || change.error || stats.error) && (
         <p role="alert">
-          {change.error &&
-            change.variables?.action === 'matched' &&
-            'File linked. Could not update the scan record. '}
           {(rows.error || change.error || stats.error)?.message}
         </p>
       )}
-      {change.isSuccess && <p role="status">{change.data}</p>}
+      {(linked || change.isSuccess) && <p role="status">{linked || change.data}</p>}
       {rows.isLoading && <p role="status">Loading…</p>}
       {rows.data && !shown.length && (
         <ImportEmpty>
@@ -326,7 +325,14 @@ export default function Review({ request, writable }: { request: Api; writable: 
                       kind: mediaKind(row.mediaType)?.[0] ?? 'movie',
                       rootId: row.rootFolderId,
                     }}
-                    onLinked={() => update('matched')}
+                    onLinked={(message) => {
+                      // Linking also moved this record to Matched.
+                      change.reset()
+                      setLink('')
+                      setLinked(message)
+                      if (offset > 0 && records.length === 1) setOffset(offset - 100)
+                      void refresh()
+                    }}
                   />
                 )}
               </ImportRow>

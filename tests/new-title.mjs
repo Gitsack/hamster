@@ -92,6 +92,13 @@ export async function checkNewTitles(api, db, env, viewer) {
       ['Owned ' + section, path, media]
     )
     roots[kind] = { id: rows[0].id, path }
+    // The Review page lists the file, and one of the same name in another folder.
+    for (const name of [file, 'Other/' + file])
+      await db.query(
+        `INSERT INTO unmatched_files(root_folder_id,relative_path,file_name,media_type,created_at)
+         VALUES($1,$2,'file',$3,now())`,
+        [rows[0].id, name, media]
+      )
   }
   let { revision } = await api('automation')
   const mode = async (name) => {
@@ -107,7 +114,7 @@ export async function checkNewTitles(api, db, env, viewer) {
   // Every row a title, its creator, tracks, file, request or download could leave behind.
   const snapshot = async () => {
     const tables = ['movies', 'books', 'authors', 'albums', 'artists', 'tracks', 'movie_files']
-    tables.push('book_files', 'track_files', 'downloads', 'watchlist')
+    tables.push('book_files', 'track_files', 'downloads', 'watchlist', 'unmatched_files')
     const found = {}
     for (const table of tables) {
       const exists = await db.query('SELECT to_regclass($1) AS t', [table])
@@ -191,6 +198,13 @@ export async function checkNewTitles(api, db, env, viewer) {
     assert.deepEqual(await flags('movies', movie.id, 'requested,monitored,has_file'), [false, false, true])
     assert.deepEqual(await flags('books', book.id, 'requested,has_file'), [false, true])
     assert.deepEqual(await flags('albums', track.id, 'requested'), [false])
+    const review = await db.query(
+      'SELECT relative_path,status FROM unmatched_files WHERE root_folder_id=ANY($1)',
+      [Object.values(roots).map((root) => root.id)]
+    )
+    assert.equal(review.rows.length, 6)
+    for (const row of review.rows)
+      assert.equal(row.status, row.relative_path.startsWith('Other/') ? 'pending' : 'matched')
     const { rows } = await db.query(
       'SELECT title,requested,has_file FROM tracks WHERE album_id=$1 ORDER BY track_number',
       [track.id]

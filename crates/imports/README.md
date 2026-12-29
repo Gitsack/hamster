@@ -16,7 +16,7 @@ Database updates use one PostgreSQL transaction. The filesystem cannot participa
 
 Use this for files that are already in a library folder. Adding the title from Discover first would request it, and with automatic downloads on Hamster may fetch another copy before the file is linked.
 
-Open **Activity → Imports → Scan a folder**, select **Match manually** beside the file, then **Not in your library yet?** The same button is under **Choose a file → Link in place**. Pick the movie, book or album, or type the details of an unlisted movie or book. For an album, also choose the track in this file. Its other files can then be matched to the remaining tracks.
+Open **Activity → Imports → Scan a folder**, select **Match manually** beside the file, then **Not in your library yet?** The same button is under **Choose a file → Link in place** and beside a file under **Review → Match**. Linking a file in place also moves its pending Review record to Matched. Pick the movie, book or album, or type the details of an unlisted movie or book. For an album, also choose the track in this file. Its other files can then be matched to the remaining tracks.
 
 The title and its file are saved together when you confirm. A cancelled or failed link saves neither. The new title is not requested, and a movie is not followed, so automation does not download or upgrade it. Titles that are already in the library keep their requests and follow settings and are never changed here. Add TV shows, audiobooks, comics and music videos the usual way.
 
