@@ -164,7 +164,7 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
                 "Another download is using the same job, so nothing was changed.",
             )),
             Some(false) => Ok(Removal::Nothing),
-            None => discard(claim, automatic, false).await,
+            None => discard(claim, automatic, Next::Block).await,
         };
     }
     // The monitor may have seen it move while this waited.
@@ -181,7 +181,7 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
             "This download is moving again, so nothing was changed.",
         ));
     }
-    let removal = discard(claim, automatic, false).await?;
+    let removal = discard(claim, automatic, Next::Block).await?;
     let mut text = format!(
         "Stalled: no progress for {}.",
         reason::duration(claim.idle.unwrap_or_default())
@@ -207,9 +207,21 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
     Ok(removal)
 }
 
-/// Makes way for sending the release of a failed download to the same client again. An
-/// error means that nothing may be sent, usually because the client is working on it.
-pub async fn make_way(pool: &PgPool, id: Uuid) -> Result<(), Error> {
+/// What happens after a failed job was looked up in its client.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    /// The release is blocked and must not finish.
+    Block,
+    /// The same release is sent again.
+    Repeat,
+    /// Another release of the same title is sent. This job stays as it is.
+    Other,
+}
+
+/// Before a title that failed is sent to the same client again: makes way if it is the
+/// `same` release. An error means that nothing may be sent, because the client is working
+/// on the old job, someone paused it or nobody can tell.
+pub async fn make_way(pool: &PgPool, id: Uuid, same: bool) -> Result<(), Error> {
     let _guard = tokio::time::timeout(Duration::from_secs(30), BUSY.lock())
         .await
         .map_err(|_| occupied())?;
@@ -230,11 +242,13 @@ pub async fn make_way(pool: &PgPool, id: Uuid) -> Result<(), Error> {
                 "The failed download changed, so nothing was sent.",
             )
         })?;
-    discard(&job, true, true).await.map(|_| ())
+    let next = if same { Next::Repeat } else { Next::Other };
+    discard(&job, true, next).await.map(|_| ())
 }
 
 /// Looks before and after, because clients accept commands that do nothing.
-async fn discard(claim: &Claim, automatic: bool, again: bool) -> Result<Removal, Error> {
+async fn discard(claim: &Claim, automatic: bool, next: Next) -> Result<Removal, Error> {
+    let again = next != Next::Block;
     let Some(external) = &claim.external_id else {
         return Ok(Removal::Nothing);
     };
@@ -273,6 +287,18 @@ async fn discard(claim: &Claim, automatic: bool, again: bool) -> Result<Removal,
             "{client} is working on this release again or finished it, so nothing was changed."
         ))
     };
+    let paused = || {
+        conflict(format!(
+            "{client} shows this release as paused, so nothing was changed. Resume it there to continue."
+        ))
+    };
+    if again
+        && (place == Place::Held
+            || place == Place::Failed
+                && remote.stopped(external).await.map_err(silent)? == Some(true))
+    {
+        return Err(paused());
+    }
     match (place, claim.stalled) {
         (Place::Running, false) => return Err(moving()),
         (Place::Finished, false) if again => return Err(moving()),
@@ -287,11 +313,8 @@ async fn discard(claim: &Claim, automatic: bool, again: bool) -> Result<Removal,
         }
         // Usenet clients take the same release twice. Torrent clients refuse a second copy,
         // but find the data again after the old job is gone.
-        (Place::Failed, false) if again && kind == "sabnzbd" => return Ok(Removal::Kept),
-        (Place::Held, false) if again => {
-            return Err(conflict(format!(
-                "Someone paused this release in {client}, so nothing was changed."
-            )));
+        (Place::Failed, false) if next == Next::Other || again && kind == "sabnzbd" => {
+            return Ok(Removal::Kept);
         }
         (Place::Held, _) if remote.keeps_jobs() => return Ok(Removal::Paused),
         _ => {}
@@ -452,7 +475,7 @@ mod tests {
             "settings":{"host":"127.0.0.1","port":port,"apiKey":"k","username":"u","password":"p"}
         }))
         .unwrap();
-        let result = discard(&claim, false, false).await;
+        let result = discard(&claim, false, Next::Block).await;
         server.abort();
         let label = format!(
             "{} stalled={} {} -> {:?} {}",
@@ -710,7 +733,9 @@ mod tests {
                 "kind":"qbittorrent","enabled":true,"settings":{"host":"127.0.0.1","port":port}
             }))
             .unwrap();
-            let result = discard(&claim, true, true).await.map_err(|(code, _)| code);
+            let result = discard(&claim, true, Next::Repeat)
+                .await
+                .map_err(|(code, _)| code);
             assert_eq!(result, Err(StatusCode::CONFLICT), "{state}");
             server.abort();
         }
@@ -726,7 +751,7 @@ mod tests {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             let claim = serde_json::from_value(claim).unwrap();
-            discard(&claim, automatic, false)
+            discard(&claim, automatic, Next::Block)
                 .await
                 .map_err(|(code, _)| code)
         };

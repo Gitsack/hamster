@@ -359,6 +359,44 @@ impl Remote {
             _ => self.change(id, Action::Cancel).await,
         }
     }
+    /// Only torrents can fail while they are paused. A usenet job must have run again.
+    pub(crate) fn torrents(&self) -> bool {
+        matches!(
+            self.kind.as_str(),
+            "transmission" | "deluge" | "qbittorrent"
+        )
+    }
+    /// Whether a person stopped this torrent, even if it has failed since. Its state only says
+    /// "error", but qBittorrent's filter still knows. Deluge ignores a pause after an error and
+    /// Transmission stops a failed torrent itself, so for them this is None.
+    pub(crate) async fn stopped(&self, id: &str) -> Result<Option<bool>, RemoteError> {
+        if self.kind != "qbittorrent" {
+            return Ok(None);
+        }
+        single(id)?;
+        let get = async |path: &str| {
+            let url = format!("{}/api/v2/{path}", self.base);
+            let request = self.http.get(url).header("Cookie", &self.cookie);
+            let response = request.send().await.map_err(|_| RemoteError)?;
+            response.error_for_status().map_err(|_| RemoteError)
+        };
+        // An unknown filter lists everything, so ask for the right name.
+        let version = get("app/webapiVersion").await?.text().await;
+        let version = version.map_err(|_| RemoteError)?;
+        let mut parts = version.trim().split('.').map(str::parse::<u32>);
+        let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+            return Err(RemoteError);
+        };
+        let filter = if (major, minor) >= (2, 11) {
+            "stopped"
+        } else {
+            "paused"
+        };
+        let list = decoded(get(&format!("torrents/info?filter={filter}&hashes={id}")).await?);
+        let list = list.await?;
+        let list = list.as_array().ok_or(RemoteError)?;
+        Ok(Some(list.iter().any(|v| v["hash"] == id)))
+    }
     /// qBittorrent lists a failed torrent as "error" and nothing more. Only its log has the
     /// system's message, by torrent name. Anything but one clear and recent entry for this
     /// torrent leaves the failure unexplained.

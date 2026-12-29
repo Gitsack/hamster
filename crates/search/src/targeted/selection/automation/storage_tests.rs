@@ -19,6 +19,8 @@ struct Job {
     name: String,
     /// Downloading, Checking, Paused, Failed, Completed or Skipped.
     state: &'static str,
+    /// Stopped by a person. qBittorrent remembers this next to an error, across restarts.
+    stopped: bool,
 }
 
 /// Follows the source code of each client where it decides about duplicates.
@@ -31,8 +33,23 @@ struct Client {
     /// qBittorrent's log.
     log: Mutex<Vec<Value>>,
     down: AtomicBool,
+    /// qBittorrent before 5.0 says "paused" instead of "stopped".
+    old: AtomicBool,
+    /// The indexer no longer lists the best release.
+    gone: AtomicBool,
 }
 impl Client {
+    /// Someone presses pause or resume. A failed torrent stays failed when it is paused.
+    fn press(&self, pause: bool) {
+        let mut jobs = self.jobs.lock().unwrap();
+        let job = jobs.last_mut().unwrap();
+        job.stopped = pause;
+        job.state = match (pause, job.state) {
+            (true, "Failed") => "Failed",
+            (true, _) => "Paused",
+            (false, _) => "Downloading",
+        };
+    }
     fn jobs(&self) -> Vec<Job> {
         self.jobs.lock().unwrap().clone()
     }
@@ -43,6 +60,7 @@ impl Client {
             content: content.into(),
             name: name.into(),
             state,
+            stopped: false,
         });
     }
     /// A torrent client knows a torrent by its content.
@@ -129,6 +147,10 @@ impl Client {
                 Some(id) => json!({"torrent-added":{"hashString":id}}),
                 None => json!({"torrent-duplicate":{"hashString":"old"}}),
             },
+            "torrent-stop" | "torrent-start" => {
+                self.press(method == "torrent-stop");
+                json!({})
+            }
             other => panic!("unexpected {other}"),
         }
     }
@@ -151,6 +173,10 @@ impl Client {
                 })
                 .collect::<serde_json::Map<_, _>>()
                 .into(),
+            "core.pause_torrent" | "core.resume_torrent" => {
+                self.press(method == "core.pause_torrent");
+                Value::Null
+            }
             "core.remove_torrent" => {
                 assert_eq!(params[1], false);
                 self.remove(params[0].as_str().unwrap());
@@ -164,11 +190,20 @@ impl Client {
         };
         (result, Value::Null)
     }
-    fn qbittorrent(&self, path: &str, body: &str) -> String {
-        match path {
+    fn qbittorrent(&self, path: &str, query: &str, body: &str) -> Result<String, StatusCode> {
+        let old = self.old.load(Ordering::Relaxed);
+        let names = if old {
+            ("pause", "resume", "filter=paused")
+        } else {
+            ("stop", "start", "filter=stopped")
+        };
+        // An unknown filter lists everything.
+        let only_stopped = query.contains(names.2);
+        Ok(match path {
+            "app/webapiVersion" => if old { "2.9.3" } else { "2.11.4" }.into(),
             "auth/login" => "Ok.".into(),
             "torrents/info" => {
-                json!(self.jobs().iter().map(|j| {
+                json!(self.jobs().iter().filter(|j| !only_stopped || j.stopped).filter(|j| !query.contains("tag=") || self.jobs().last() == Some(*j)).map(|j| {
                 let state = match j.state {
                     "Failed" => "error",
                     "Completed" => "stoppedUP",
@@ -177,7 +212,7 @@ impl Client {
                     _ => "downloading",
                 };
                 json!({"hash":j.id,"name":j.name,"state":state,"added_on":Self::now()-60,
-                    "progress":if j.state == "Completed" {1.} else {0.5},"tags":self.tag()})
+                    "progress":if j.state == "Completed" {1.} else {0.5},"tags":if self.jobs().last() == Some(j) {self.tag()} else {json!("")}})
             }).collect::<Vec<_>>())
                 .to_string()
             }
@@ -200,8 +235,16 @@ impl Client {
             }
             "torrents/deleteTags" => String::new(),
             "log/main" => json!(*self.log.lock().unwrap()).to_string(),
-            other => panic!("unexpected {other}"),
-        }
+            _ if path == format!("torrents/{}", names.0) => {
+                self.press(true);
+                String::new()
+            }
+            _ if path == format!("torrents/{}", names.1) => {
+                self.press(false);
+                String::new()
+            }
+            _ => return Err(StatusCode::NOT_FOUND),
+        })
     }
     fn tag(&self) -> Value {
         let log = self.log.lock().unwrap();
@@ -243,7 +286,8 @@ async fn lab(pool: &PgPool, kind: &str) -> Result<Lab, sqlx::Error> {
             } else {
                 "application/x-nzb"
             };
-            let items: String = ["ONE", "TWO", "THREE", "FOUR"]
+            let gone = usize::from(seen.gone.load(Ordering::Relaxed));
+            let items: String = ["ONE", "TWO", "THREE", "FOUR"][gone..]
                 .iter()
                 .map(|n| format!("<item><title>River.2024.1080p.WEB-{n}</title><enclosure length=\"123\" type=\"{mime}\" url=\"/file/{n}\"/></item>"))
                 .collect();
@@ -276,7 +320,7 @@ async fn lab(pool: &PgPool, kind: &str) -> Result<Lab, sqlx::Error> {
                 let (result, error) = seen.deluge(method, &call["params"]);
                 json!({"result":result,"error":error}).to_string()
             }
-            path => seen.qbittorrent(path.strip_prefix("/api/v2/").unwrap(), &text),
+            path => seen.qbittorrent(path.strip_prefix("/api/v2/").unwrap(), query, &text)?,
         };
         Ok((cookie, reply))
     };
@@ -358,6 +402,61 @@ impl Lab {
         .unwrap();
         sqlx::query("UPDATE downloads SET updated_at=now()-make_interval(mins=>$1) WHERE id=(SELECT id FROM downloads ORDER BY created_at DESC LIMIT 1)")
             .bind(minutes).execute(&self.pool).await.unwrap();
+    }
+    async fn poll(&self) -> (String, String) {
+        hamster_jobs::refresh_now(&self.pool).await.unwrap();
+        self.latest().await
+    }
+    /// Presses pause or resume in Hamster.
+    async fn press(&self, action: &str) -> u16 {
+        let user = User {
+            id: Uuid::new_v4(),
+            email: String::new(),
+            full_name: None,
+            is_admin: true,
+        };
+        let id: Uuid =
+            sqlx::query_scalar("SELECT id FROM downloads ORDER BY created_at DESC LIMIT 1")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+        let app = hamster_jobs::router()
+            .layer(Extension(user))
+            .with_state(self.pool.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/queue/{id}/{action}",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let status = reqwest::Client::new()
+            .post(url)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        server.abort();
+        status.as_u16()
+    }
+    /// Many checks over two days send nothing and leave the torrent alone.
+    async fn stays_paused(&self, label: &str) {
+        let (jobs, sent) = (self.client.jobs(), self.sent());
+        for minutes in [31, 400, 2880] {
+            self.wait(minutes).await;
+            // After a restart nothing is remembered but the database and the client's state.
+            CACHE.lock().unwrap().clear();
+            self.client.log.lock().unwrap().clear();
+            assert_eq!(self.check().await, None, "{label} after {minutes}");
+        }
+        assert_eq!((self.client.jobs(), self.sent()), (jobs, sent), "{label}");
+    }
+    /// The next storage failure leads to a normal retry.
+    async fn recovers(&self, kind: &str) {
+        let sent = self.sent();
+        // Longer than the wait after any number of failures.
+        self.lose_disk(kind, 361).await;
+        assert_eq!(self.check().await.as_deref(), Some(ONE), "{kind}");
+        assert_eq!(self.sent(), sent + 1);
     }
     async fn attempt(&self) -> (String, Option<String>) {
         sqlx::query_as("SELECT value->>'phase',value->>'message' FROM app_settings WHERE key LIKE 'searchAttempt:%'")
@@ -496,6 +595,7 @@ async fn nothing_is_sent_while_the_old_job_may_run() -> Result<(), sqlx::Error> 
                         content: "copy".into(),
                         name: ONE.into(),
                         state,
+                        stopped: false,
                     },
                 );
                 assert_eq!(lab.check().await, None, "{kind} copy {state}");
@@ -555,7 +655,8 @@ async fn qbittorrent_errors_need_clear_evidence() -> Result<(), sqlx::Error> {
         assert_eq!(lab.latest().await, ("failed".into(), reason.clone()));
         lab.wait(31).await;
         // Without evidence the failure counts against the release, as before.
-        assert_eq!(lab.check().await.as_deref() == Some(ONE), same, "{reason}");
+        let next = lab.check().await.expect("some release follows");
+        assert_eq!(next == ONE, same, "{reason}");
         assert_eq!(lab.sent(), 2);
         lab.server.abort();
     }
@@ -571,6 +672,7 @@ async fn qbittorrent_errors_need_clear_evidence() -> Result<(), sqlx::Error> {
             content: "other".into(),
             name: "River".into(),
             state: "Completed",
+            stopped: false,
         },
     );
     lab.client.log("River", 5, "No space left on device");
@@ -623,6 +725,125 @@ async fn only_storage_messages_count_as_storage_errors() -> Result<(), sqlx::Err
             .fetch_one(&pool)
             .await?;
         assert_eq!(found, expected, "{text}");
+    }
+    Ok(())
+}
+
+const TORRENTS: [(&str, bool); 4] = [
+    ("transmission", false),
+    ("deluge", false),
+    ("qbittorrent", false),
+    ("qbittorrent", true),
+];
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn a_torrent_paused_in_hamster_stays_paused_when_it_fails() -> Result<(), sqlx::Error> {
+    for (kind, old) in TORRENTS {
+        let (pool, _serial) = temporary_library().await?;
+        let lab = lab(&pool, kind).await?;
+        lab.client.old.store(old, Ordering::Relaxed);
+        lab.check().await.unwrap();
+        assert_eq!(lab.press("pause").await, 204, "{kind}");
+        // The client restarts without its disk.
+        lab.client.set("Failed");
+        for _ in 0..2 {
+            let (status, reason) = lab.poll().await;
+            assert_eq!(status, "paused", "{kind}");
+            assert!(!reason.is_empty(), "{kind} hides the error");
+        }
+        lab.stays_paused(kind).await;
+        assert_eq!(lab.poll().await.0, "paused");
+        assert_eq!(lab.press("resume").await, 204, "{kind}");
+        assert_eq!(lab.poll().await, ("downloading".into(), String::new()));
+        lab.recovers(kind).await;
+        // A failed download has nothing to pause in Hamster.
+        lab.lose_disk(kind, 0).await;
+        assert_eq!(lab.press("pause").await, 404, "{kind}");
+        lab.server.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn a_torrent_paused_in_its_client_stays_paused_when_it_fails() -> Result<(), sqlx::Error> {
+    for (kind, old) in TORRENTS {
+        let (pool, _serial) = temporary_library().await?;
+        let lab = lab(&pool, kind).await?;
+        lab.client.old.store(old, Ordering::Relaxed);
+        lab.check().await.unwrap();
+        lab.client.press(true);
+        assert_eq!(lab.poll().await.0, "paused");
+        lab.client.set("Failed");
+        assert_eq!(lab.poll().await.0, "paused", "{kind}");
+        lab.stays_paused(kind).await;
+        lab.client.press(false);
+        assert_eq!(lab.poll().await.0, "downloading");
+        lab.recovers(kind).await;
+
+        // Resumed in the client, but it fails before Hamster sees it move.
+        lab.client.press(true);
+        lab.poll().await;
+        lab.client.press(false);
+        lab.client.set("Failed");
+        lab.client.log("River", 0, "No space left on device");
+        let status = lab.poll().await.0;
+        if kind == "qbittorrent" {
+            assert_eq!(status, "failed");
+            lab.wait(361).await;
+            assert_eq!(lab.check().await.as_deref(), Some(ONE));
+        } else {
+            // Looks as if it was never resumed. Resume in Hamster always counts.
+            assert_eq!(status, "paused", "{kind}");
+            assert_eq!(lab.press("resume").await, 204);
+            lab.recovers(kind).await;
+        }
+        lab.server.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn pausing_a_failed_torrent_counts_where_the_client_shows_it() -> Result<(), sqlx::Error> {
+    for (kind, old) in TORRENTS {
+        let (pool, _serial) = temporary_library().await?;
+        let lab = lab(&pool, kind).await?;
+        lab.client.old.store(old, Ordering::Relaxed);
+        lab.check().await.unwrap();
+        lab.lose_disk(kind, 31).await;
+        lab.client.press(true);
+        if kind != "qbittorrent" {
+            // The client ignores the pause or shows no trace of it. Assisted stops retries.
+            let mode = async |mode: &str| {
+                sqlx::query("UPDATE app_settings SET value=jsonb_set(value,'{rules,movies,mode}',to_jsonb($1::text)) WHERE key=$2")
+                    .bind(mode).bind(CONFIG).execute(&pool).await.unwrap();
+            };
+            mode("assisted").await;
+            lab.stays_paused(kind).await;
+            mode("automatic").await;
+            assert_eq!(lab.check().await.as_deref(), Some(ONE), "{kind}");
+            lab.server.abort();
+            continue;
+        }
+        lab.stays_paused(kind).await;
+        assert!(lab.attempt().await.1.unwrap().contains("paused"));
+        // Not even another release of the same title.
+        lab.client.gone.store(true, Ordering::Relaxed);
+        lab.stays_paused("another release").await;
+        lab.client.gone.store(false, Ordering::Relaxed);
+        lab.client.press(false);
+        assert_eq!(lab.check().await, None, "it runs again");
+        // It fails again without being paused.
+        lab.client.set("Failed");
+        assert_eq!(lab.check().await.as_deref(), Some(ONE));
+        // Paused and failed between two polls.
+        lab.client.press(true);
+        lab.client.set("Failed");
+        assert_eq!(lab.poll().await.0, "paused");
+        lab.stays_paused(kind).await;
+        lab.server.abort();
     }
     Ok(())
 }

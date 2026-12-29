@@ -259,8 +259,9 @@ async fn failed_titles(conn: &mut PgConnection, scope: Scope) -> Result<HashSet<
     Ok(rows.iter().map(|s| normalize(s)).collect())
 }
 
-/// Before a release goes to the same client again after a storage error, makes sure that
-/// its old job neither runs nor blocks the new one. Returns whether there was one.
+/// Before a title goes to the same client again after a storage error, makes sure that its
+/// old job neither runs, nor is paused, nor blocks the new one. Returns whether the release
+/// is the same.
 async fn make_way(pool: &PgPool, item: Uuid, client: Uuid, title: &str) -> Result<bool, Error> {
     let failed = sqlx::query_as::<_, (Uuid, String)>(
         "SELECT id,title FROM downloads WHERE status='failed' AND download_client_id=$2 AND external_id IS NOT NULL
@@ -273,16 +274,17 @@ async fn make_way(pool: &PgPool, item: Uuid, client: Uuid, title: &str) -> Resul
     .fetch_all(pool)
     .await
     .map_err(db)?;
-    let Some((id, _)) = failed
-        .into_iter()
-        .find(|(_, name)| normalize(name) == normalize(title))
-    else {
+    let same = failed
+        .iter()
+        .find(|(_, name)| normalize(name) == normalize(title));
+    let Some((id, _)) = same.or(failed.first()) else {
         return Ok(false);
     };
+    let again = same.is_some();
     // Nothing was sent yet, so no error here is an uncertain handoff.
-    recovery::make_way(pool, id)
+    recovery::make_way(pool, *id, again)
         .await
-        .map(|()| true)
+        .map(|()| again)
         .map_err(|(_, body)| (StatusCode::CONFLICT, body))
 }
 

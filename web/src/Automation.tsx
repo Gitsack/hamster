@@ -269,6 +269,11 @@ export default function Automation({ context }: { context: Context }) {
           and at most six hours.
         </p>
         <p>
+          A paused download waits until you resume it, even if it fails in the meantime. Only
+          qBittorrent shows when someone pauses a torrent that has already failed. With other torrent
+          clients, switch the library to Assisted to stop retries.
+        </p>
+        <p>
           Pausing the <a href="#/tools/system/tasks">download monitor</a> pauses scheduled searches.
           Manually previewing checks one item without sending it.
         </p>
