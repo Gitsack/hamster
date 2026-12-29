@@ -285,7 +285,33 @@ try {
   assert.equal((await api('me')).email, email)
   assert.equal((await (await browser('me', standard)).json()).email, email)
   assert.equal((await (await browser('me', extended)).json()).email, memberEmail)
-  assert.equal((await browser('logout', standard, {})).status, 204)
+  // A page names the session it was opened for. With the cookie of another one nothing happens.
+  const named = (path, cookie, session, body, method = body ? 'POST' : 'GET') =>
+    fetch(base + '/api/v1/' + path, {
+      method,
+      headers: { 'X-Hamster': '1', 'X-Hamster-Session': session, 'Content-Type': 'application/json', ...(cookie && { cookie }) },
+      body: JSON.stringify(body),
+    })
+  const nameOf = async (cookie) => (await (await browser('me', cookie)).json()).session
+  const [mine, theirs] = [await nameOf(standard), await nameOf(extended)]
+  assert.ok(mine && theirs && mine !== theirs)
+  for (const args of [['logout', {}], ['me/notices/read', { requests: [] }], ['me'],
+    ['me/push', { endpoint: 'x' }, 'DELETE'], ['user/household']]) {
+    const refused = await named(args[0], extended, mine, ...args.slice(1))
+    assert.equal(refused.status, 412, args[0])
+    assert.equal(refused.headers.get('set-cookie'), null)
+  }
+  assert.equal((await named('me', extended, theirs)).status, 200)
+  assert.equal((await named('me', standard, 'local')).status, 412)
+  const left = await named('logout', standard, mine, {})
+  assert.equal(left.status, 204)
+  assert.equal(left.headers.get('set-cookie'), null, 'A late answer cannot take the next cookie')
+  assert.equal((await browser('me', standard)).status, 401)
+  const again = await browser('login', null, { email, password })
+  assert.equal((await again.clone().json()).user.session, await nameOf(again.headers.get('set-cookie').split(';')[0]))
+  const plain = await browser('logout', again.headers.get('set-cookie').split(';')[0], {})
+  assert.equal(plain.status, 204)
+  assert.match(plain.headers.get('set-cookie'), /^hamster_session=; Max-Age=0/)
   await api('settings/local-access', { enabled: false }, 'PUT')
   assert.equal((await browser('me', extended)).status, 401)
   const authDb = new pg.Client({ connectionString: url.href })
@@ -316,6 +342,10 @@ try {
     const who = await identity.json()
     assert.equal(who.id, member.id)
     assert.equal(who.localAccess, true)
+    // The account of the network is not the one a page was opened for either.
+    assert.equal(who.session, 'local')
+    assert.equal((await local('me', { 'X-Hamster-Session': 'local' })).status, 200)
+    assert.equal((await local('me/notices/read', { 'X-Hamster': '1', 'X-Hamster-Session': mine }, 'POST')).status, 412)
     assert.equal((await api('me')).email, email)
     assert.equal((await local('capabilities')).status, 200)
     assert.equal((await local('users')).status, 403)

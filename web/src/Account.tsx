@@ -422,6 +422,8 @@ function Household({ request, user }: Pick<Props, 'request' | 'user'>) {
         setMessage('Saved. Previously enrolled browsers were signed out.')
       } else {
         await request('user/household', {})
+        // Enrolling replaced the session. Asking once lets this page continue as the new one.
+        void request('me').catch(() => {})
         setMessage('This browser will stay signed in for up to 30 days.')
       }
     } catch (err) {

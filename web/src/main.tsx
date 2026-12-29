@@ -6,7 +6,7 @@ import type { Api } from './api'
 import { checkPush, turnOffPush } from './push'
 import { apiError } from './apiError'
 import { createRoot } from 'react-dom/client'
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
 import { SkipLink } from './SkipLink'
@@ -34,41 +34,77 @@ const cache = new QueryClient({ defaultOptions: { queries: { retry: false, stale
 function Library() {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
-  function clearSession() {
-    cache.clear()
-    setUser(null)
-  }
-  const request: Api = useCallback(
-    async <T,>(path: string, body?: object, signal?: AbortSignal, method?: string): Promise<T> => {
-      const response = await fetch('/api/v1/' + path, {
-        method: method ?? (body === undefined ? 'GET' : 'POST'),
-        headers: { 'X-Hamster': '1', ...(body && { 'Content-Type': 'application/json' }) },
-        body: JSON.stringify(body),
-        signal,
-        redirect: 'error',
-        credentials: 'same-origin',
-      })
-      if (!response.ok) {
-        if (response.status === 401) {
-          if (!signal?.aborted && path !== 'login') clearSession()
-          throw new Error(
-            path === 'login' ? 'Invalid email or password.' : 'Your session expired. Sign in again.'
-          )
+  // Tabs share one cookie, so another tab can change the session behind this one at any time.
+  const session = useRef<string>(undefined)
+  const account = useRef<string>(undefined)
+  const become = useCallback((next: User | null) => {
+    session.current = next?.session
+    if (next && next.id === account.current) void cache.invalidateQueries()
+    else cache.clear()
+    if (next) {
+      // A title that the previous person left open is not something the next one opened.
+      const [, part, id] = location.hash.split('?')[0].split('/')
+      if (account.current && account.current !== next.id && id)
+        if (sections.some((key) => key === part)) location.replace('#/' + part)
+      account.current = next.id
+    }
+    setUser(next)
+  }, [])
+  /** Requests of one session. What it started cannot act, or be answered, as the next one. */
+  const requestFor = useCallback(
+    (bound?: string): Api =>
+      async <T,>(path: string, body?: object, signal?: AbortSignal, method?: string): Promise<T> => {
+        const ended = () =>
+          new DOMException('Someone signed in or out in another tab. Try again.', 'AbortError')
+        function current<R>(value: R): R {
+          if (bound !== session.current) throw ended()
+          return value
         }
-        throw apiError(response.status, await response.json().catch(() => null))
-      }
-      return response.status === 204 ? (undefined as T) : response.json()
-    },
-    []
+        current(null)
+        const response = current(
+          await fetch('/api/v1/' + path, {
+            method: method ?? (body === undefined ? 'GET' : 'POST'),
+            headers: {
+              'X-Hamster': '1',
+              ...(bound && { 'X-Hamster-Session': bound }),
+              ...(body && { 'Content-Type': 'application/json' }),
+            },
+            body: JSON.stringify(body),
+            signal,
+            redirect: 'error',
+            credentials: 'same-origin',
+          })
+        )
+        if (response.status === 412 && bound) {
+          // The server refused, because the cookie is another session's. Continue as that one.
+          session.current = undefined
+          void requestFor()<User>('me').then(become, () => become(null))
+          throw ended()
+        }
+        if (!response.ok) {
+          if (response.status === 401) {
+            if (!signal?.aborted && path !== 'login') become(null)
+            throw new Error(
+              path === 'login'
+                ? 'Invalid email or password.'
+                : 'Your session expired. Sign in again.'
+            )
+          }
+          throw current(apiError(response.status, await response.json().catch(() => null)))
+        }
+        return current(response.status === 204 ? (undefined as T) : await response.json())
+      },
+    [become]
   )
+  const request = useMemo(() => requestFor(user?.session), [requestFor, user?.session])
   useEffect(() => {
     const abort = new AbortController()
-    request<User>('me', undefined, abort.signal)
-      .then(setUser)
+    requestFor()<User>('me', undefined, abort.signal)
+      .then(become)
       .catch(() => {})
       .finally(() => setLoading(false))
     return () => abort.abort()
-  }, [request])
+  }, [requestFor, become])
   useEffect(() => {
     // Another person may have turned notifications on in this browser. They end here.
     if (user) void checkPush(request).catch(() => {})
@@ -154,11 +190,11 @@ function Library() {
       key={user?.id ?? 'guest'}
       user={user}
       login={async (email, password) =>
-        setUser((await request<{ user: User }>('login', { email, password })).user)
+        become((await request<{ user: User }>('login', { email, password })).user)
       }
       logout={async () => {
         if (user?.localAccess) {
-          clearSession()
+          become(null)
           return
         }
         await turnOffPush(request).catch(() => {})

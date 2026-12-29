@@ -45,18 +45,37 @@ async function current() {
   return (await worker?.pushManager.getSubscription()) ?? null
 }
 
-/** Stops messages and takes away what an account left on the lock screen. */
-async function forget() {
+/**
+ * Stops messages and takes away what an account left on the lock screen. With `only`, leaves
+ * a newer subscription alone: another tab may have made it for the next account meanwhile.
+ */
+async function forget(only?: string) {
   const worker = await navigator.serviceWorker.getRegistration('/')
+  const subscription = await worker?.pushManager.getSubscription()
+  if (only && subscription && subscription.endpoint !== only) return
   for (const shown of (await worker?.getNotifications()) ?? []) shown.close()
-  await (await worker?.pushManager.getSubscription())?.unsubscribe()
+  await subscription?.unsubscribe()
 }
 
-// Signing in, turning on and signing out change the same subscription. One at a time.
-let last: Promise<unknown> = Promise.resolve()
-function inOrder<T>(run: () => Promise<T>): Promise<T> {
-  const result = last.then(run, run)
-  last = result.catch(() => {})
+/**
+ * All tabs share one subscription. Between looking at it and changing it, no other tab may.
+ * Keep slow requests out, or one account waits for what another one left behind.
+ */
+const alone = async <T>(change: () => Promise<T>): Promise<T> =>
+  await navigator.locks.request('hamster-push', change)
+
+// What the server said belongs to a session. In a tab that was left behind, the browser's
+// subscription may be the one of the next account.
+const own = new WeakMap<Api, string>()
+
+// Signing in, turning on and signing out follow each other. Each session has its own queue.
+const queues = new WeakMap<Api, Promise<unknown>>()
+function inOrder<T>(request: Api, run: () => Promise<T>): Promise<T> {
+  const result = (queues.get(request) ?? Promise.resolve()).then(run)
+  queues.set(
+    request,
+    result.catch(() => {})
+  )
   return result
 }
 
@@ -65,13 +84,14 @@ function inOrder<T>(run: () => Promise<T>): Promise<T> {
  * someone else's, their messages end here.
  */
 export function checkPush(request: Api) {
-  return inOrder(async () => {
+  return inOrder(request, async () => {
     const subscription = await current()
     if (!subscription) return { active: false, showTitles: false }
     const state = await request<{ active: boolean; showTitles: boolean }>('me/push/check', {
       endpoint: subscription.endpoint,
     })
-    if (!state.active) await forget()
+    if (state.active) own.set(request, subscription.endpoint)
+    else await alone(() => forget(subscription.endpoint))
     return state
   })
 }
@@ -85,27 +105,33 @@ const register = (request: Api, subscription: PushSubscription, showTitles: bool
 /** Call from a click: browsers only ask for permission after one. */
 export async function turnOnPush(request: Api, key: string) {
   if ((await Notification.requestPermission()) !== 'granted') return false
-  return inOrder(async () => {
-    // Starts over, so a subscription of an earlier account or server key is never reused.
-    await forget()
-    await navigator.serviceWorker.register('/sw.js')
-    const worker = await navigator.serviceWorker.ready
-    const subscription = await worker.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: keyBytes(key),
+  return inOrder(request, async () => {
+    const subscription = await alone(async () => {
+      // The question may have been open for long. Fails when someone else is signed in now,
+      // and before anything of theirs is touched.
+      await request('me/push', undefined, AbortSignal.timeout(10000))
+      // Starts over, so a subscription of an earlier account or server key is never reused.
+      await forget()
+      await navigator.serviceWorker.register('/sw.js')
+      const worker = await navigator.serviceWorker.ready
+      return worker.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: keyBytes(key),
+      })
     })
     try {
       await register(request, subscription, false)
     } catch (error) {
-      await subscription.unsubscribe()
+      await alone(() => forget(subscription.endpoint))
       throw error
     }
+    own.set(request, subscription.endpoint)
     return true
   })
 }
 
 export function showPushTitles(request: Api, showTitles: boolean) {
-  return inOrder(async () => {
+  return inOrder(request, async () => {
     const subscription = await current()
     if (!subscription) throw new Error('This browser is no longer subscribed. Turn it on again.')
     await register(request, subscription, showTitles)
@@ -120,14 +146,15 @@ export async function testPush(request: Api) {
 
 /** Also part of signing out. Ends locally even when the server cannot be reached. */
 export function turnOffPush(request: Api) {
-  return inOrder(async () => {
+  return inOrder(request, async () => {
     const subscription = await current()
     if (!subscription) return
     try {
       await request('me/push', { endpoint: subscription.endpoint }, undefined, 'DELETE')
     } catch {
       // The push service tells the server on the next message that this address is gone.
+      if (own.get(request) !== subscription.endpoint) return
     }
-    await forget()
+    await alone(() => forget(subscription.endpoint))
   })
 }

@@ -179,6 +179,31 @@ export async function checkNotices(api, base, db, viewer, password, serve) {
   assert.match((await phonePush.take(1, key))[0].body, /work on this device/)
   await other('me/push/test', { endpoint: phonePush.subscription.endpoint }, 'POST', 502)
 
+  // A page left open for the first account sends its requests with the next one's session.
+  const { session } = await phone('me')
+  const { token } = await api('login', { email: second, password })
+  const rows = async () => (await db.query('SELECT * FROM push_devices ORDER BY id')).rows
+  const devicesBefore = await rows()
+  const { endpoint: address } = phonePush.subscription
+  for (const [method, path, body] of [
+    ['GET', 'me/push'],
+    ['PUT', 'me/push', { ...phonePush.subscription, showTitles: true }],
+    ['DELETE', 'me/push', { endpoint: address }],
+    ['POST', 'me/push/check', { endpoint: address }],
+    ['POST', 'me/push/test', { endpoint: address }],
+    ['POST', 'logout', {}],
+  ]) {
+    const response = await fetch(base + '/api/v1/' + path, {
+      method,
+      headers: { 'Authorization': 'Bearer ' + token, 'X-Hamster-Session': session, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, 412, method + ' ' + path)
+  }
+  assert.deepEqual(await rows(), devicesBefore)
+  await api('me', undefined, 'GET', 200, token)
+  await phonePush.take(0, key)
+
   // A whole season arrives in one import: one notice and one message per device.
   await addEpisode(1, 1)
   assert.deepEqual(await texts(phone), [], 'Not called complete before the guide was read')
