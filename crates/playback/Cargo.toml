@@ -12,6 +12,7 @@ hamster-auth.workspace = true
 hamster-catalog = { path = "../catalog" }
 hamster-transcode = { path = "../transcode" }
 percent-encoding = "2"
+roxmltree = "0.21"
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true

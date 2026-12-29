@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { keyTurn, readable, savedView, tapTurn, turned } from './src/reader.ts'
+import { keyTurn, readable, savedView, swipeTurn, tapTurn, turned } from './src/reader.ts'
 import { asDetail } from './src/catalog.ts'
 
 test('manga reads right to left until the reader is told otherwise', () => {
@@ -24,14 +24,27 @@ test('arrows and tap zones follow the reading direction', () => {
   assert.equal(turned(3, 'last', 8), 8)
 })
 
-test('only files the server can split into pages are readable', () => {
-  assert.ok(['a.cbz', 'a.CBR', 'b/c.cb7', 'x.pdf'].every(readable))
-  assert.ok(!['a.epub', 'pdf', 'a.pdf.txt', undefined, null].some(readable))
+test('swipes follow the finger, and other movements do nothing', () => {
+  assert.equal(swipeTurn(-80, 10, 200, false), 'next')
+  assert.equal(swipeTurn(80, 10, 200, false), 'previous')
+  assert.equal(swipeTurn(80, 10, 200, true), 'next')
+  for (const [dx, dy, ms] of [
+    [-20, 0, 100],
+    [-80, 70, 200],
+    [-80, 0, 2000],
+  ])
+    assert.equal(swipeTurn(dx, dy, ms, false), undefined)
+})
+
+test('only files the server can open for the reader are readable', () => {
+  assert.ok(['a.cbz', 'a.CBR', 'b/c.cb7', 'x.pdf', 'novel.EPUB'].every(readable))
+  assert.ok(!['a.mobi', 'pdf', 'a.pdf.txt', undefined, null].some(readable))
   const file = (path) => ({ id: 'f', path, size: 1 })
   const book = (kind, path) =>
     asDetail('books', { id: '1', title: 'A', kind, bookFile: file(path) })
   assert.equal(book('magazine', 'a.pdf').readerFile, 'f')
-  assert.equal(book('ebook', 'a.epub').readerFile, undefined)
+  assert.equal(book('ebook', 'a.epub').readerFile, 'f')
+  assert.equal(book('ebook', 'a.azw3').readerFile, undefined)
   const series = asDetail('authors', {
     id: '1',
     name: 'Night Post',

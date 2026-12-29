@@ -77,10 +77,19 @@ pub(crate) struct Mark {
     user_id: Uuid,
     kind: String,
     id: Uuid,
-    /// Seconds, or the page number of a book.
+    /// Seconds, the page number of a book, or its percentage when `place` is set.
     start: f64,
     duration: Option<f64>,
     transcode: bool,
+    /// Where the text of an EPUB continues: chapter and character, such as `3:1204`.
+    place: Option<String>,
+}
+
+fn valid_place(place: &str) -> bool {
+    let number = |s: &str| (1..=9).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    place
+        .split_once(':')
+        .is_some_and(|(chapter, character)| number(chapter) && number(character))
 }
 
 // Serialize a user's changes in one UPDATE, retaining at most 50 recent
@@ -99,6 +108,10 @@ pub(crate) async fn bookmark(
         "movie" | "episode" | "stream" | "audiobook" | "book"
     ) || !(0.0..=604800.).contains(&mark.start)
         || mark.duration.is_some_and(|d| !(0.0..=604800.).contains(&d))
+        || mark
+            .place
+            .as_deref()
+            .is_some_and(|place| mark.kind != "book" || !valid_place(place))
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -130,13 +143,13 @@ pub(crate) async fn bookmark(
             SELECT x AS entry,(x->>'at')::timestamptz AS stamp FROM jsonb_array_elements(coalesce(u.preferences->'resume','[]')) x
               WHERE x->>'id'<>$2::uuid::text AND (x->>'at')::timestamptz>now()-interval '30 days'
             UNION ALL
-            SELECT jsonb_strip_nulls(jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'duration',$6::float8,'at',now())),now()
+            SELECT jsonb_strip_nulls(jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'duration',$6::float8,'place',$7::text,'at',now())),now()
               WHERE $4>0
             ORDER BY stamp DESC LIMIT 50
         ) r
     ),'[]')) WHERE u.id=$1")
     .bind(user.id).bind(mark.id).bind(mark.kind).bind(if finished { 0. } else { mark.start }).bind(mark.transcode)
-    .bind(mark.duration.filter(|d| *d > 0.))
+    .bind(mark.duration.filter(|d| *d > 0.)).bind(mark.place)
     .execute(&mut *tx).await.map_err(problem)?;
     tx.commit().await.map_err(problem)?;
     Ok(StatusCode::NO_CONTENT)
@@ -160,12 +173,34 @@ pub(crate) fn mark(user_id: Uuid, kind: &str, id: Uuid, start: f64, duration: Op
         start,
         duration,
         transcode: false,
+        place: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_are_a_chapter_and_a_character() {
+        for place in ["0:0", "12:34567", "999999999:1"] {
+            assert!(valid_place(place), "{place}");
+        }
+        for place in [
+            "",
+            "3",
+            ":",
+            "3:",
+            ":4",
+            "-1:2",
+            "1:2:3",
+            "a:1",
+            "1234567890:1",
+        ] {
+            assert!(!valid_place(place), "{place}");
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
     async fn private_resume_and_filtered_library() -> Result<(), sqlx::Error> {
@@ -202,6 +237,7 @@ mod tests {
                 start,
                 duration: None,
                 transcode: false,
+                place: None,
             })
         };
         let state = || State(pool.clone());
