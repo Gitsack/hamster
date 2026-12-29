@@ -74,7 +74,9 @@ def check_epub_reader(page):
         page.keyboard.press('Tab')
         assert reader.locator('.reader-bar').count() == 2
         assert page.evaluate(VISIBLE) == before
-        saved(lambda marks: marks and marks[0]['place'].startswith('1:') and marks[0]['duration'] == 100)
+        share = int(percent.inner_text()[:-1])
+        saved(lambda marks: marks and marks[0]['start'] == share and marks[0]['duration'] == 100)
+        assert library.marks[0]['place'].startswith('1:'), library.marks
 
         # The same words stay on the screen after changing the text and the window.
         words = first()
@@ -96,8 +98,7 @@ def check_epub_reader(page):
         assert len(colours) == 3, colours
         page.keyboard.press('Escape')
         reader.wait_for(state='detached')
-        share = library.marks[0]['start']
-        assert library.marks[0]['place'] == place
+        assert (library.marks[0]['start'], library.marks[0]['place']) == (share, place), library.marks
         page.get_by_role('button', name=f'Continue {TITLE} at {share}%').wait_for()
 
         # Another device has its own look but the same place.
@@ -161,10 +162,12 @@ def check_epub_reader(page):
         reader.get_by_role('button', name='Pages', exact=True).click()
 
         # The dashboard shows how much has been read.
-        saved(lambda marks: marks and marks[0]['start'] > 15)
+        page.wait_for_timeout(100)
+        share = int(percent.inner_text()[:-1])
+        assert share > 15, share
         page.keyboard.press('Escape')
         reader.wait_for(state='detached')
-        share = library.marks[0]['start']
+        saved(lambda marks: marks and marks[0]['start'] == share)
         page.goto(HOME + '?qa=epub-home#/tools/overview')
         resume = page.get_by_role('button', name=f'Resume {TITLE} at {share}%')
         resume.wait_for()
@@ -222,6 +225,20 @@ def check_epub_reader(page):
         page.set_viewport_size(dict(width=844, height=390))
         page.wait_for_timeout(200)
         assert words[:20] in page.evaluate(VISIBLE), (words, page.evaluate(VISIBLE))
+
+        # A last chapter that fits a large window but not a small one is only finished in the first.
+        page.goto('about:blank')
+        page.unroute('**/api/v1/**', library.handle)
+        library = EpubLibrary(('notes', 'one harbour'))
+        page.route('**/api/v1/**', library.handle)
+        page.set_viewport_size(dict(width=2400, height=3000))
+        reader = open_book('epub-end')
+        page.keyboard.press('ArrowRight')
+        page.wait_for_function("document.querySelector('.reader-percent').textContent === '100%'")
+        page.wait_for_timeout(500)
+        assert library.saves and not library.marks
+        page.set_viewport_size(dict(width=390, height=844))
+        saved(lambda marks: marks and marks[0]['place'] == '1:0')
 
         # Files that cannot be opened say why and offer the original.
         for error in ('This book is copy-protected (DRM), so Hamster cannot open it.',

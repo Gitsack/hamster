@@ -8,7 +8,7 @@ const kept = list(
   'section article aside header footer nav div p h1 h2 h3 h4 h5 h6 blockquote q cite pre code ' +
     'kbd samp var em strong i b u s small sub sup mark abbr dfn time span br hr wbr ul ol li ' +
     'dl dt dd table caption thead tbody tfoot tr th td figure figcaption ruby rt rp del ins ' +
-    'bdi bdo address details summary'
+    'bdi bdo address'
 )
 const math = list(
   'math mrow mi mn mo ms mtext mspace mfrac msqrt mroot msub msup msubsup munder mover ' +
@@ -170,6 +170,9 @@ export function cleanChapter(source: Document, path: string, image: (path: strin
       next = element
     } else if (node.namespaceURI === MATH) {
       if (math.has(name)) next = document.createElementNS(MATH, name)
+    } else if (name === 'details' || name === 'summary') {
+      // Always open, because pages are counted once.
+      next = document.createElement('div')
     } else if (kept.has(name)) next = document.createElementNS(HTML, name)
     // A target of a link keeps its place, whatever element it was.
     else if (node.id) next = document.createElement('span')

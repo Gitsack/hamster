@@ -232,13 +232,16 @@ export default function EpubBook(props: Props) {
   const saved = useRef(placeText(place))
   const wanted = useRef<() => void>(undefined)
   useEffect(() => {
-    if (shown === undefined || (saved.current === placeText(place) && !ended)) return
+    // Late pictures or a smaller window can take back that the last page was reached.
+    const text = placeText(place)
+    const state = text + (ended ? ' ended' : '')
+    if (shown === undefined || saved.current === state) return
     const write = () => {
       wanted.current = undefined
-      saved.current = placeText(place)
+      saved.current = state
       const begun = place.chapter > 0 || place.offset > 0
       // The first and the last page leave nothing to continue.
-      save(Math.max(1, percent), saved.current, ended || !begun)
+      save(Math.max(1, percent), text, ended || !begun)
     }
     wanted.current = write
     const timer = setTimeout(write, 300)
@@ -288,7 +291,7 @@ export default function EpubBook(props: Props) {
       if (to) follow(to.path, to.anchor)
       return
     }
-    if (inner instanceof Element && inner.closest('button, summary')) return
+    if (inner instanceof Element && inner.closest('button')) return
     // The end of selecting text is not a tap.
     if (getSelection()?.type === 'Range') return
     const box = event.currentTarget.getBoundingClientRect()
