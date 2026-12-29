@@ -9,20 +9,207 @@ use std::sync::{
 const DISK: &str = "Unpacking failed, write error or disk is full?";
 const ONE: &str = "River.2024.1080p.WEB-ONE";
 
+const KINDS: [&str; 5] = ["sabnzbd", "nzbget", "transmission", "deluge", "qbittorrent"];
+
+#[derive(Clone, Debug, PartialEq)]
+struct Job {
+    id: String,
+    /// What was sent: the same for the same release.
+    content: String,
+    name: String,
+    /// Downloading, Checking, Paused, Failed, Completed or Skipped.
+    state: &'static str,
+}
+
+/// Follows the source code of each client where it decides about duplicates.
 #[derive(Default)]
 struct Client {
-    /// ID and state of each job, as SABnzbd names the state.
-    jobs: Mutex<Vec<(String, &'static str)>>,
+    jobs: Mutex<Vec<Job>>,
+    /// Downloads that really started.
     sent: Mutex<usize>,
+    removed: Mutex<usize>,
+    /// qBittorrent's log.
+    log: Mutex<Vec<Value>>,
     down: AtomicBool,
 }
 impl Client {
-    fn add(&self, id: String) {
-        *self.sent.lock().unwrap() += 1;
-        self.jobs.lock().unwrap().push((id, "Downloading"));
+    fn jobs(&self) -> Vec<Job> {
+        self.jobs.lock().unwrap().clone()
+    }
+    fn add(&self, id: &str, content: &str, name: &str, state: &'static str) {
+        *self.sent.lock().unwrap() += usize::from(state == "Downloading");
+        self.jobs.lock().unwrap().push(Job {
+            id: id.into(),
+            content: content.into(),
+            name: name.into(),
+            state,
+        });
+    }
+    /// A torrent client knows a torrent by its content.
+    fn add_torrent(&self, content: &str) -> Option<String> {
+        let id: String = content.bytes().map(|b| format!("{b:02x}")).collect();
+        if self.jobs().iter().any(|job| job.id == id) {
+            return None;
+        }
+        self.add(&id, content, "River", "Downloading");
+        Some(id)
+    }
+    fn remove(&self, id: &str) {
+        *self.removed.lock().unwrap() += 1;
+        self.jobs.lock().unwrap().retain(|job| job.id != id);
     }
     fn set(&self, state: &'static str) {
-        self.jobs.lock().unwrap().last_mut().unwrap().1 = state;
+        self.jobs.lock().unwrap().last_mut().unwrap().state = state;
+    }
+    fn now() -> u64 {
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_secs()
+    }
+
+    fn sabnzbd(&self) -> Value {
+        let slots = |history: bool| {
+            self.jobs()
+                .iter()
+                .filter(|j| matches!(j.state, "Failed" | "Completed" | "Checking") == history)
+                .map(|j| {
+                    json!({"nzo_id":j.id,"name":j.name,"filename":j.name,"fail_message":DISK,
+                    "status":if j.state == "Checking" {"Extracting"} else {j.state}})
+                })
+                .collect::<Vec<_>>()
+        };
+        json!({"queue":{"slots":slots(false)},"history":{"slots":slots(true)}})
+    }
+    fn nzbget(&self, method: &str, params: &Value) -> Value {
+        let list = |history: bool| {
+            self.jobs()
+                .iter()
+                .filter(|j| matches!(j.state, "Failed" | "Completed" | "Skipped") == history)
+                .map(|j| {
+                    let status = match j.state {
+                        "Failed" => "WARNING/SPACE",
+                        "Completed" => "SUCCESS/ALL",
+                        "Skipped" => "DELETED/COPY",
+                        "Checking" => "VERIFYING",
+                        "Paused" => "PAUSED",
+                        _ => "DOWNLOADING",
+                    };
+                    json!({"NZBID":j.id.parse::<u64>().unwrap(),"NZBName":j.name,"Status":status})
+                })
+                .collect::<Vec<_>>()
+        };
+        match method {
+            "listgroups" => json!(list(false)),
+            "history" => json!(list(true)),
+            "append" => {
+                let (name, content) = (params[0].as_str().unwrap(), params[1].as_str().unwrap());
+                let id = (self.jobs().len() + 1).to_string();
+                // DupeCoordinator::NzbFound compares with failed jobs in the history as well.
+                let known = self.jobs().iter().any(|job| job.content == content);
+                let skip = known && params[8] != "FORCE";
+                let state = if skip { "Skipped" } else { "Downloading" };
+                self.add(&id, content, name.trim_end_matches(".nzb"), state);
+                json!(id.parse::<u64>().unwrap())
+            }
+            other => panic!("NZBGet jobs must stay untouched: {other}"),
+        }
+    }
+    fn transmission(&self, method: &str, args: &Value) -> Value {
+        match method {
+            "torrent-get" => json!({"torrents":self.jobs().iter().map(|j| {
+                let status = match j.state { "Downloading" => 4, "Checking" => 2, "Completed" => 6, _ => 0 };
+                json!({"hashString":j.id,"name":j.name,"status":status,"downloadDir":"/d",
+                    "percentDone":if j.state == "Completed" {1.} else {0.5},
+                    "error":if j.state == "Failed" {3} else {0},"errorString":"No space left on device"})
+            }).collect::<Vec<_>>()}),
+            "torrent-remove" => {
+                assert_eq!(args["delete-local-data"], false);
+                self.remove(args["ids"][0].as_str().unwrap());
+                json!({})
+            }
+            "torrent-add" => match self.add_torrent(args["metainfo"].as_str().unwrap()) {
+                Some(id) => json!({"torrent-added":{"hashString":id}}),
+                None => json!({"torrent-duplicate":{"hashString":"old"}}),
+            },
+            other => panic!("unexpected {other}"),
+        }
+    }
+    /// Result and error.
+    fn deluge(&self, method: &str, params: &Value) -> (Value, Value) {
+        let result = match method {
+            "auth.login" => json!(true),
+            "core.get_torrents_status" => self
+                .jobs()
+                .iter()
+                .map(|j| {
+                    let state = match j.state {
+                        "Failed" => "Error",
+                        "Completed" => "Seeding",
+                        other => other,
+                    };
+                    let row = json!({"name":j.name,"state":state,"is_finished":j.state == "Completed",
+                        "progress":50.,"save_path":"/d","message":"Read-only file system"});
+                    (j.id.clone(), row)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            "core.remove_torrent" => {
+                assert_eq!(params[1], false);
+                self.remove(params[0].as_str().unwrap());
+                json!(true)
+            }
+            "core.add_torrent_file" => match self.add_torrent(params[1].as_str().unwrap()) {
+                Some(id) => json!(id),
+                None => return (Value::Null, json!({"message":"Torrent already in session"})),
+            },
+            other => panic!("unexpected {other}"),
+        };
+        (result, Value::Null)
+    }
+    fn qbittorrent(&self, path: &str, body: &str) -> String {
+        match path {
+            "auth/login" => "Ok.".into(),
+            "torrents/info" => {
+                json!(self.jobs().iter().map(|j| {
+                let state = match j.state {
+                    "Failed" => "error",
+                    "Completed" => "stoppedUP",
+                    "Paused" => "stoppedDL",
+                    "Checking" => "checkingDL",
+                    _ => "downloading",
+                };
+                json!({"hash":j.id,"name":j.name,"state":state,"added_on":Self::now()-60,
+                    "progress":if j.state == "Completed" {1.} else {0.5},"tags":self.tag()})
+            }).collect::<Vec<_>>())
+                .to_string()
+            }
+            "torrents/add" => {
+                let part = |name: &str| {
+                    let (_, rest) = body.split_once(&format!("name=\"{name}\""))?;
+                    rest.split_once("\r\n\r\n")?.1.split("\r\n").next()
+                };
+                *self.log.lock().unwrap() = vec![json!({"tag":part("tags")})];
+                match self.add_torrent(part("torrents").unwrap()) {
+                    Some(_) => "Ok.".into(),
+                    None => "Fails.".into(),
+                }
+            }
+            "torrents/delete" => {
+                assert!(body.contains("deleteFiles=false"), "{body}");
+                let id = body.split('&').find_map(|p| p.strip_prefix("hashes="));
+                self.remove(id.unwrap());
+                String::new()
+            }
+            "torrents/deleteTags" => String::new(),
+            "log/main" => json!(*self.log.lock().unwrap()).to_string(),
+            other => panic!("unexpected {other}"),
+        }
+    }
+    fn tag(&self) -> Value {
+        let log = self.log.lock().unwrap();
+        log.first().map(|v| v["tag"].clone()).unwrap_or_default()
+    }
+    fn log(&self, name: &str, age: u64, text: &str) {
+        self.log.lock().unwrap().push(json!({"type":4,"timestamp":Self::now()-age,"message":format!(
+            "File error alert. Torrent: \"{name}\". File: \"/d/a.mkv\". Reason: \"{name} file_write (/d/a.mkv) error: {text}\"")}));
     }
 }
 
@@ -32,14 +219,25 @@ struct Lab {
     server: tokio::task::JoinHandle<()>,
 }
 
-/// One wanted movie, four usable releases and a client that behaves like the real one:
-/// SABnzbd takes the same release twice, Transmission answers with its old job.
+/// One wanted movie, four usable releases and one download client.
 async fn lab(pool: &PgPool, kind: &str) -> Result<Lab, sqlx::Error> {
-    let torrent = kind == "transmission";
+    let torrent = !matches!(kind, "sabnzbd" | "nzbget");
     let client = Arc::new(Client::default());
-    let (sab, add, rpc) = (client.clone(), client.clone(), client.clone());
-    let list = move |q: Query<std::collections::HashMap<String, String>>| async move {
-        if q.contains_key("t") {
+    let seen = client.clone();
+    let serve = move |uri: axum::http::Uri, body: Bytes| async move {
+        let (path, query) = (uri.path().to_owned(), uri.query().unwrap_or_default());
+        let cookie = [("set-cookie", "SID=1; Path=/")];
+        if let Some(name) = path.strip_prefix("/file/") {
+            return Ok((
+                cookie,
+                if torrent {
+                    format!("d1:n{}:{name}e", name.len())
+                } else {
+                    format!("<nzb><!--{name}--></nzb>")
+                },
+            ));
+        }
+        if path == "/api" && query.contains("t=search") {
             let mime = if torrent {
                 "application/x-bittorrent"
             } else {
@@ -49,80 +247,40 @@ async fn lab(pool: &PgPool, kind: &str) -> Result<Lab, sqlx::Error> {
                 .iter()
                 .map(|n| format!("<item><title>River.2024.1080p.WEB-{n}</title><enclosure length=\"123\" type=\"{mime}\" url=\"/file/{n}\"/></item>"))
                 .collect();
-            return Ok(format!("<rss><channel>{items}</channel></rss>"));
+            return Ok((cookie, format!("<rss><channel>{items}</channel></rss>")));
         }
-        if sab.down.load(Ordering::Relaxed) {
+        if seen.down.load(Ordering::Relaxed) {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        assert!(!q.contains_key("name"), "a usenet job must stay untouched");
-        let jobs = sab.jobs.lock().unwrap().clone();
-        let slots = |ended: bool| {
-            jobs.iter()
-                .filter(|(_, state)| matches!(*state, "Failed" | "Completed") == ended)
-                .map(|(id, state)| json!({"nzo_id":id,"status":state}))
-                .collect::<Vec<_>>()
-        };
-        Ok(json!({"queue":{"slots":slots(false)},"history":{"slots":slots(true)}}).to_string())
-    };
-    let transmission = move |body: Bytes| async move {
-        if rpc.down.load(Ordering::Relaxed) {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
-        }
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        let args = &body["arguments"];
-        let result = match body["method"].as_str().unwrap() {
-            "torrent-get" => {
-                let jobs = rpc.jobs.lock().unwrap();
-                json!({"torrents":jobs.iter().map(|(id, state)| json!({"hashString":id,"name":"River",
-                    "status":if *state == "Downloading" {4} else {0},"percentDone":0.5,"downloadDir":"/d",
-                    "error":if *state == "Failed" {3} else {0},"errorString":"No space left on device"})).collect::<Vec<_>>()})
+        let text = String::from_utf8_lossy(&body).into_owned();
+        let call: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let method = call["method"].as_str().unwrap_or_default();
+        let reply = match path.as_str() {
+            "/api" if text.is_empty() => {
+                assert!(!query.contains("name="), "a usenet job must stay untouched");
+                seen.sabnzbd().to_string()
             }
-            "torrent-remove" => {
-                assert_eq!(args["delete-local-data"], false);
-                rpc.jobs
-                    .lock()
-                    .unwrap()
-                    .retain(|(id, _)| args["ids"][0] != json!(id));
-                json!({})
-            }
-            "torrent-add" => {
-                let hash: String = args["metainfo"]
-                    .as_str()
-                    .unwrap()
-                    .bytes()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
-                if rpc.jobs.lock().unwrap().iter().any(|(id, _)| *id == hash) {
-                    json!({"torrent-duplicate":{"hashString":hash}})
-                } else {
-                    rpc.add(hash.clone());
-                    json!({"torrent-added":{"hashString":hash}})
-                }
-            }
-            other => panic!("unexpected {other}"),
-        };
-        Ok(Json(json!({"result":"success","arguments":result})))
-    };
-    let mock = Router::new()
-        .route(
-            "/api",
-            get(list).post(move || async move {
+            "/api" => {
                 let id = format!("nzo_{}", Uuid::new_v4().simple());
-                add.add(id.clone());
-                Json(json!({"status":true,"nzo_ids":[id]}))
-            }),
-        )
-        .route("/transmission/rpc", post(transmission))
-        .route(
-            "/file/{name}",
-            get(move |Path(name): Path<String>| async move {
-                if torrent {
-                    format!("d1:n{}:{name}e", name.len())
-                } else {
-                    "<nzb/>".into()
-                }
-            }),
-        );
+                let name = text.split("filename=\"").nth(1).unwrap();
+                let name = name.split(".nzb\"").next().unwrap();
+                seen.add(&id, name, name, "Downloading");
+                json!({"status":true,"nzo_ids":[id]}).to_string()
+            }
+            "/jsonrpc" => json!({"result":seen.nzbget(method, &call["params"])}).to_string(),
+            "/transmission/rpc" => {
+                json!({"result":"success","arguments":seen.transmission(method, &call["arguments"])})
+                    .to_string()
+            }
+            "/json" => {
+                let (result, error) = seen.deluge(method, &call["params"]);
+                json!({"result":result,"error":error}).to_string()
+            }
+            path => seen.qbittorrent(path.strip_prefix("/api/v2/").unwrap(), &text),
+        };
+        Ok((cookie, reply))
+    };
+    let mock = Router::new().fallback(axum::routing::any(serve));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -167,6 +325,21 @@ impl Lab {
     fn sent(&self) -> usize {
         *self.client.sent.lock().unwrap()
     }
+    /// The client ran out of storage, and the monitor saw it this long ago.
+    async fn lose_disk(&self, kind: &str, minutes: i32) {
+        self.client.set("Failed");
+        if kind == "qbittorrent" {
+            self.client.log("River", 0, "No space left on device");
+        }
+        hamster_jobs::refresh_now(&self.pool).await.unwrap();
+        assert_eq!(self.latest().await.0, "failed", "{kind}");
+        self.wait(minutes).await;
+    }
+    /// Status and reason of the newest download.
+    async fn latest(&self) -> (String, String) {
+        sqlx::query_as("SELECT status,coalesce(error_message,'') FROM downloads ORDER BY created_at DESC LIMIT 1")
+            .fetch_one(&self.pool).await.unwrap()
+    }
     /// The running download failed this long ago.
     async fn fail(&self, error: &str, minutes: i32) {
         self.client.set("Failed");
@@ -198,7 +371,7 @@ async fn retries_the_same_release(kind: &str) -> Result<(), sqlx::Error> {
     assert_eq!(lab.check().await.as_deref(), Some(ONE), "{kind}");
     // Checks during the download send nothing.
     assert_eq!(lab.check().await, None);
-    lab.fail(DISK, 0).await;
+    lab.lose_disk(kind, 0).await;
     // Far more than three storage errors never move on to another release.
     for wait in [30, 60, 120, 240, 360, 360] {
         for minutes in [0, wait - 1] {
@@ -208,17 +381,26 @@ async fn retries_the_same_release(kind: &str) -> Result<(), sqlx::Error> {
         lab.wait(wait + 1).await;
         assert_eq!(lab.check().await.as_deref(), Some(ONE), "{kind} {wait}");
         assert_eq!(lab.check().await, None, "{kind} sent a duplicate");
-        let running = |jobs: &[(String, &str)]| jobs.iter().filter(|j| j.1 != "Failed").count();
-        assert_eq!(running(&lab.client.jobs.lock().unwrap()), 1);
-        lab.fail(DISK, 0).await;
+        let jobs = lab.client.jobs();
+        assert_eq!(jobs.iter().filter(|j| j.state != "Failed").count(), 1);
+        lab.lose_disk(kind, 0).await;
     }
     // Yesterday's outage no longer slows down the first retry.
     sqlx::query("UPDATE downloads SET updated_at=now()-interval '25 hours'")
         .execute(&pool)
         .await?;
     assert_eq!(lab.check().await.as_deref(), Some(ONE));
-    lab.fail(DISK, 31).await;
+    lab.lose_disk(kind, 31).await;
     assert_eq!(lab.check().await.as_deref(), Some(ONE));
+    // Torrent clients keep one job. Usenet clients keep every failed one in their history.
+    let torrent = !matches!(kind, "sabnzbd" | "nzbget");
+    let (jobs, removed) = (lab.client.jobs().len(), *lab.client.removed.lock().unwrap());
+    let expected = if torrent {
+        (1, lab.sent() - 1)
+    } else {
+        (lab.sent(), 0)
+    };
+    assert_eq!((jobs, removed), expected, "{kind}");
     lab.server.abort();
     Ok(())
 }
@@ -226,9 +408,10 @@ async fn retries_the_same_release(kind: &str) -> Result<(), sqlx::Error> {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
 async fn a_lost_disk_never_uses_up_releases() -> Result<(), sqlx::Error> {
-    retries_the_same_release("sabnzbd").await?;
-    // Without removing the dead job first, this would end in an uncertain handoff.
-    retries_the_same_release("transmission").await
+    for kind in KINDS {
+        retries_the_same_release(kind).await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -279,22 +462,47 @@ async fn bad_releases_keep_their_rules() -> Result<(), sqlx::Error> {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
 async fn nothing_is_sent_while_the_old_job_may_run() -> Result<(), sqlx::Error> {
-    for kind in ["sabnzbd", "transmission"] {
+    for kind in KINDS {
         let (pool, _serial) = temporary_library().await?;
         let lab = lab(&pool, kind).await?;
         assert_eq!(lab.check().await.as_deref(), Some(ONE));
-        lab.fail(DISK, 31).await;
-        // Someone resumed or paused it in the client, or the client does not answer.
-        for (state, down) in [("Downloading", false), ("Paused", false), ("Failed", true)] {
+        lab.lose_disk(kind, 31).await;
+        // Someone or the client itself moved on, or the client does not answer.
+        for (state, down) in [
+            ("Downloading", false),
+            ("Checking", false),
+            ("Paused", false),
+            ("Completed", false),
+            ("Failed", true),
+        ] {
             lab.client.set(state);
             lab.client.down.store(down, Ordering::Relaxed);
+            let before = lab.client.jobs();
             assert_eq!(lab.check().await, None, "{kind} {state}");
+            assert_eq!(lab.client.jobs(), before, "{kind} {state}");
             let (phase, message) = lab.attempt().await;
             // Not 'hold', which only an administrator can lift.
             assert_eq!(phase, "skipped", "{kind} {state} {message:?}");
             assert!(message.unwrap().contains("nothing was changed"));
         }
         lab.client.down.store(false, Ordering::Relaxed);
+        if matches!(kind, "sabnzbd" | "nzbget") {
+            // Another copy of the release, while the failed job is still in the history.
+            for state in ["Downloading", "Completed"] {
+                lab.client.jobs.lock().unwrap().insert(
+                    0,
+                    Job {
+                        id: "99".into(),
+                        content: "copy".into(),
+                        name: ONE.into(),
+                        state,
+                    },
+                );
+                assert_eq!(lab.check().await, None, "{kind} copy {state}");
+                lab.client.jobs.lock().unwrap().remove(0);
+            }
+        }
+        assert_eq!((lab.sent(), *lab.client.removed.lock().unwrap()), (1, 0));
         let (a, b) = tokio::join!(lab.check(), inspect(&pool, Trigger::Schedule, None));
         // Either may win, but only one sends.
         let b = b.is_ok_and(|r| r.0["grabbed"] == true);
@@ -302,6 +510,73 @@ async fn nothing_is_sent_while_the_old_job_may_run() -> Result<(), sqlx::Error> 
         assert_eq!(lab.sent(), 2, "{kind}");
         lab.server.abort();
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn qbittorrent_errors_need_clear_evidence() -> Result<(), sqlx::Error> {
+    const UNKNOWN: &str = "qBittorrent marked this download as failed without giving a reason.";
+    // Log entries by torrent name, age in seconds and message, and the stored reason.
+    let clear = "qBittorrent reported a file error: ";
+    let cases = [
+        (
+            vec![("River", 5, "Input/output error")],
+            format!("{clear}Input/output error"),
+            true,
+        ),
+        (
+            vec![("River", 5, "File name too long")],
+            format!("{clear}File name too long"),
+            false,
+        ),
+        (vec![], UNKNOWN.into(), false),
+        // Before this torrent was added.
+        (
+            vec![("River", 120, "No space left on device")],
+            UNKNOWN.into(),
+            false,
+        ),
+        (
+            vec![("Another", 5, "No space left on device")],
+            UNKNOWN.into(),
+            false,
+        ),
+    ];
+    for (log, reason, same) in cases {
+        let (pool, _serial) = temporary_library().await?;
+        let lab = lab(&pool, "qbittorrent").await?;
+        assert_eq!(lab.check().await.as_deref(), Some(ONE));
+        lab.client.set("Failed");
+        for (name, age, text) in log {
+            lab.client.log(name, age, text);
+        }
+        hamster_jobs::refresh_now(&pool).await.unwrap();
+        assert_eq!(lab.latest().await, ("failed".into(), reason.clone()));
+        lab.wait(31).await;
+        // Without evidence the failure counts against the release, as before.
+        assert_eq!(lab.check().await.as_deref() == Some(ONE), same, "{reason}");
+        assert_eq!(lab.sent(), 2);
+        lab.server.abort();
+    }
+    // Two torrents with one name: the log cannot tell which one failed.
+    let (pool, _serial) = temporary_library().await?;
+    let lab = lab(&pool, "qbittorrent").await?;
+    lab.check().await.unwrap();
+    lab.client.set("Failed");
+    lab.client.jobs.lock().unwrap().insert(
+        0,
+        Job {
+            id: "99".into(),
+            content: "other".into(),
+            name: "River".into(),
+            state: "Completed",
+        },
+    );
+    lab.client.log("River", 5, "No space left on device");
+    hamster_jobs::refresh_now(&pool).await.unwrap();
+    assert_eq!(lab.latest().await.1, UNKNOWN);
+    lab.server.abort();
     Ok(())
 }
 
@@ -317,6 +592,10 @@ async fn only_storage_messages_count_as_storage_errors() -> Result<(), sqlx::Err
         "Couldn't save River.mkv: Permission denied (13)",
         "Read-only file system",
         "Input/output error",
+        "Stale file handle",
+        "Transport endpoint is not connected",
+        "Unable to locate Download Folder!",
+        "qBittorrent reported a file error: No space left on device",
         "No data found! Ensure your drives are connected or use \"Set Location\".",
         "The downloaded files are missing from the client's folder.",
     ];
@@ -328,6 +607,9 @@ async fn only_storage_messages_count_as_storage_errors() -> Result<(), sqlx::Err
         "Unpacking failed, CRC error in Disk.1.of.2.rar",
         "No video files found in Outer.Space.2024",
         "Stalled: no progress for 2 hours. Permission denied",
+        "qBittorrent reported a file error: File name too long",
+        "qBittorrent reported a file error: No such file or directory",
+        "Missing or invalid torrent data!",
         "qBittorrent marked this download as failed without giving a reason.",
     ];
     let all = storage

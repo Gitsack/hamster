@@ -260,8 +260,8 @@ async fn failed_titles(conn: &mut PgConnection, scope: Scope) -> Result<HashSet<
 }
 
 /// Before a release goes to the same client again after a storage error, makes sure that
-/// its old job neither runs nor blocks the new one.
-async fn make_way(pool: &PgPool, item: Uuid, client: Uuid, title: &str) -> Result<(), Error> {
+/// its old job neither runs nor blocks the new one. Returns whether there was one.
+async fn make_way(pool: &PgPool, item: Uuid, client: Uuid, title: &str) -> Result<bool, Error> {
     let failed = sqlx::query_as::<_, (Uuid, String)>(
         "SELECT id,title FROM downloads WHERE status='failed' AND download_client_id=$2 AND external_id IS NOT NULL
     AND coalesce(episode_id,movie_id,album_id,book_id)=$1 AND error_message ~* $3
@@ -277,11 +277,12 @@ async fn make_way(pool: &PgPool, item: Uuid, client: Uuid, title: &str) -> Resul
         .into_iter()
         .find(|(_, name)| normalize(name) == normalize(title))
     else {
-        return Ok(());
+        return Ok(false);
     };
     // Nothing was sent yet, so no error here is an uncertain handoff.
     recovery::make_way(pool, id)
         .await
+        .map(|()| true)
         .map_err(|(_, body)| (StatusCode::CONFLICT, body))
 }
 
@@ -745,7 +746,13 @@ async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
     };
     let section = check.section()?;
     let result = match make_way(pool, check.item_id(), client, &title).await {
-        Ok(()) => {
+        Ok(again) => {
+            if let Ok(mut tickets) = CACHE.lock()
+                && let Some(ticket) = tickets.iter_mut().find(|t| t.token == token)
+                && let Some(plan) = ticket.plan.as_mut()
+            {
+                plan.again = again;
+            }
             let upgrade = check.upgrade();
             run(pool.clone(), user, section, check.route(), req, upgrade).await
         }

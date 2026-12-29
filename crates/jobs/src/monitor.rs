@@ -157,16 +157,21 @@ async fn poll(
         .bind(id).fetch_all(pool).await.map_err(database)?;
     let mut remote = Remote::new(kind, settings).map_err(|_| inaccessible())?;
     remote.login().await.map_err(|_| inaccessible())?;
-    let updates = remote.updates().await.map_err(|_| inaccessible())?;
+    let mut updates = remote.updates().await.map_err(|_| inaccessible())?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
     for (job, external, version, progress, remaining, idle) in tracked {
         if let Some(update) = updates
-            .iter()
+            .iter_mut()
             .find(|u| u.id == external && !external.is_empty() && u.status != PROCESSING)
         {
+            if update.status == "failed"
+                && let Some(text) = remote.file_error(&external, now).await
+            {
+                update.reason = Some(text);
+            }
             let still = progress.is_some_and(|p| (p - update.progress).abs() < 0.006)
                 && remaining == update.remaining;
             let state = idle_state(update, still, idle.as_ref(), now, limit);

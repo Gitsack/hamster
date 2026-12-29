@@ -37,8 +37,8 @@ pub(crate) enum Place {
     Missing,
     /// Paused, with nothing left that could complete it.
     Held,
-    /// Finished or failed.
-    Ended,
+    Finished,
+    Failed,
     Running,
 }
 pub struct Remote {
@@ -308,20 +308,28 @@ impl Remote {
     pub(crate) fn keeps_jobs(&self) -> bool {
         self.kind == "nzbget"
     }
-    pub(crate) async fn place(&self, id: &str, title: &str) -> Result<Place, RemoteError> {
+    /// `again` asks before sending the release once more, so a finished copy counts even
+    /// while the failed job is still listed.
+    pub(crate) async fn place(
+        &self,
+        id: &str,
+        title: &str,
+        again: bool,
+    ) -> Result<Place, RemoteError> {
         let updates = self.updates().await?;
         let ended = |u: &Update| matches!(u.status, "failed" | "importing");
         let job = updates.iter().find(|u| u.id == id);
         // A retry in SABnzbd replaces the failed job, so a finished copy counts as well.
-        let again = updates.iter().any(|u| {
+        let copy = updates.iter().any(|u| {
             u.id != id
-                && (!ended(u) || job.is_none() && u.status == "importing")
+                && (!ended(u) || (again || job.is_none()) && u.status == "importing")
                 && u.name.as_deref().is_some_and(|n| same_release(title, n))
         });
         Ok(match job {
-            _ if again => Place::Running,
+            _ if copy => Place::Running,
             None => Place::Missing,
-            Some(u) if ended(u) => Place::Ended,
+            Some(u) if u.status == "failed" => Place::Failed,
+            Some(u) if ended(u) => Place::Finished,
             Some(u) if u.held => Place::Held,
             Some(_) => Place::Running,
         })
@@ -350,6 +358,35 @@ impl Remote {
             }
             _ => self.change(id, Action::Cancel).await,
         }
+    }
+    /// qBittorrent lists a failed torrent as "error" and nothing more. Only its log has the
+    /// system's message, by torrent name. Anything but one clear and recent entry for this
+    /// torrent leaves the failure unexplained.
+    pub(crate) async fn file_error(&self, id: &str, now: i64) -> Option<String> {
+        if self.kind != "qbittorrent" {
+            return None;
+        }
+        let get = async |path: &str| {
+            let url = format!("{}/api/v2/{path}", self.base);
+            let request = self.http.get(url).header("Cookie", &self.cookie);
+            decoded(request.send().await.ok()?).await.ok()
+        };
+        let list = get("torrents/info").await?;
+        let torrents = list.as_array()?;
+        let job = torrents
+            .iter()
+            .find(|v| v["hash"] == id && v["state"] == "error")?;
+        let name = job["name"].as_str().filter(|name| !name.is_empty())?;
+        if torrents.iter().filter(|v| v["name"] == name).count() != 1 {
+            return None;
+        }
+        let log = get("log/main?normal=false&info=false&warning=true&critical=false").await?;
+        let since = job["added_on"].as_i64()?.max(now - 3600);
+        let text = logged_file_error(log.as_array()?, name, since)?;
+        reason::clean(
+            &format!("qBittorrent reported a file error: {text}"),
+            &self.settings,
+        )
     }
     pub(crate) async fn updates(&self) -> Result<Vec<Update>, RemoteError> {
         let mut updates = vec![];
@@ -442,6 +479,7 @@ impl Remote {
                         row.moving = status == "downloading" && code == "DOWNLOADING";
                         row.held = code == "PAUSED" || paused && beyond_reach(v);
                         row.reason = reason::nzbget(code);
+                        row.name = v["NZBName"].as_str().map(String::from);
                         updates.push(row)
                     }
                 }
@@ -601,6 +639,23 @@ impl Update {
 /// In the client's hands after the transfer: verifying, unpacking or running a script.
 pub(crate) const PROCESSING: &str = "processing";
 
+/// The system's message in the newest entry about this torrent, such as "No space left on
+/// device". The entry is: File error alert. Torrent: "NAME". File: "PATH". Reason: "NAME
+/// OPERATION (PATH) error: MESSAGE"
+fn logged_file_error(log: &[Value], name: &str, since: i64) -> Option<String> {
+    let start = format!("File error alert. Torrent: \"{name}\". File: \"");
+    let entry = log
+        .iter()
+        .rev()
+        .find(|v| string(v, "message").starts_with(&start))?;
+    if entry["timestamp"].as_i64()? < since {
+        return None;
+    }
+    let (_, text) = string(entry, "message").rsplit_once(") error: ")?;
+    let text = text.trim_end_matches('"').trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 /// The same release, although the client may have cleaned or cut the name.
 fn same_release(title: &str, name: &str) -> bool {
     let plain = |s: &str| {
@@ -683,4 +738,39 @@ fn mapped(settings: &Value, path: String) -> String {
             .into();
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_logged_file_error_belongs_to_one_torrent_and_moment() {
+        let entry = |time: i64, name: &str, text: &str| {
+            json!({"id":1,"type":4,"timestamp":time,"message":format!(
+                "File error alert. Torrent: \"{name}\". File: \"/d/{name}/a (1).mkv\". Reason: \"{name} file_write (/d/{name}/a (1).mkv) error: {text}\"")})
+        };
+        let full = "No space left on device";
+        let find = |log: &[Value]| logged_file_error(log, "River", 100);
+        assert_eq!(find(&[entry(100, "River", full)]).as_deref(), Some(full));
+        // The newest entry decides, also when it says something else.
+        let log = [
+            entry(100, "River", full),
+            entry(101, "River", "File name too long"),
+        ];
+        assert_eq!(find(&log).as_deref(), Some("File name too long"));
+        for log in [
+            vec![],
+            vec![entry(99, "River", full)],
+            vec![entry(100, "River 2", full)],
+            vec![json!({"timestamp":100,"message":"Torrent errored. Torrent: \"River\""})],
+            // Another interface language.
+            vec![
+                json!({"timestamp":100,"message":format!("Dateifehler. Torrent: \"River\". Grund: \"River file_write (a) error: {full}\"")}),
+            ],
+            vec![json!({"message":entry(100, "River", full)["message"]})],
+        ] {
+            assert_eq!(find(&log), None, "{log:?}");
+        }
+    }
 }

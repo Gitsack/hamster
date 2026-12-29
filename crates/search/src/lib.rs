@@ -400,7 +400,8 @@ async fn enqueue(
             "Handoff unconfirmed. Check the client before trying again.",
         )
     };
-    let external = handoff::send(&kind, decode(settings), data, &t.title)
+    let again = t.plan.as_ref().is_some_and(|p| p.again);
+    let external = handoff::send(&kind, decode(settings), data, &t.title, again)
         .await
         .map_err(|_| verify())?;
     sqlx::query("UPDATE downloads SET external_id=$1 WHERE id=$2")

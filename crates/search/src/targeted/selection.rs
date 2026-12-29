@@ -31,6 +31,8 @@ pub(crate) struct Plan {
     automation: Option<automation::Check>,
     route: Route,
     pub(crate) redownload: bool,
+    /// The same release failed in this client because of its storage.
+    pub(crate) again: bool,
     client: Uuid,
     profile_override: Option<Uuid>,
     profile_id: Uuid,
@@ -197,6 +199,7 @@ async fn run(
             automation: req.automation,
             route,
             redownload,
+            again: false,
             client: client_id,
             profile_override: req.quality_profile_id,
             profile_id,

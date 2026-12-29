@@ -10,7 +10,15 @@ pub fn supports(kind: &str, torrent: bool) -> bool {
     )
 }
 
-pub async fn send(kind: &str, s: Value, data: Vec<u8>, title: &str) -> Result<String, ()> {
+/// `again` repeats a release whose job failed in this client. The caller has made sure that
+/// no copy of it is running or finished there.
+pub async fn send(
+    kind: &str,
+    s: Value,
+    data: Vec<u8>,
+    title: &str,
+    again: bool,
+) -> Result<String, ()> {
     let mut remote = Remote::new(kind, &s).map_err(|_| ())?;
     remote.login().await.map_err(|_| ())?;
     let cat = s["category"].as_str().unwrap_or_default();
@@ -66,7 +74,8 @@ pub async fn send(kind: &str, s: Value, data: Vec<u8>, title: &str) -> Result<St
                         paused,
                         "",
                         0,
-                        "SCORE",
+                        // Otherwise NZBGet skips content that is in its history, failed or not.
+                        if again { "FORCE" } else { "SCORE" },
                         []
                     ]),
                 )
