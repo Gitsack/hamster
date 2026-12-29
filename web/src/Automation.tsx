@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, Disc3, Film, Tv, RefreshCw, Search, ArrowRight } from 'lucide-react'
 import type { Context } from './Tools'
 import { formatDate } from './formatDate'
+import Recovery from './Recovery'
 import './automation.css'
 
 const libraries = [
@@ -267,6 +268,7 @@ export default function Automation({ context }: { context: Context }) {
           Manually previewing checks one item without sending it.
         </p>
       </details>
+      <Recovery context={context} />
       <div className="automation-heading">
         <h2>Recent checks</h2>
         <button

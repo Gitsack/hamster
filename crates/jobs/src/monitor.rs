@@ -1,7 +1,8 @@
 use crate::{
     Error,
-    client::{Action, Remote, Update},
+    client::{Action, PROCESSING, Remote, Update},
     database, error,
+    recovery::Recovery,
 };
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -51,8 +52,8 @@ pub(super) async fn unreachable() -> Vec<Uuid> {
     UNREACHABLE.lock().await.clone()
 }
 
-static BUSY: Mutex<()> = Mutex::const_new(());
-fn occupied() -> Error {
+pub(super) static BUSY: Mutex<()> = Mutex::const_new(());
+pub(super) fn occupied() -> Error {
     error(
         StatusCode::CONFLICT,
         "A download client update is in progress",
@@ -104,13 +105,25 @@ async fn refresh_clients(pool: &PgPool) -> Result<(), Error> {
     let clients:Vec<(Uuid,String,Value)>=sqlx::query_as("SELECT id,type,settings FROM download_clients c
             WHERE enabled AND EXISTS(SELECT 1 FROM downloads WHERE download_client_id=c.id AND external_id IS NOT NULL AND status IN ('queued','paused','downloading')) ORDER BY priority")
         .fetch_all(pool).await.map_err(database)?;
+    // Nobody watches a disabled client, so its last verdict no longer holds.
+    sqlx::query("UPDATE downloads d SET nzb_info=nzb_info-'stalled' WHERE nzb_info @> '{\"stalled\":true}'::jsonb
+            AND status IN ('queued','paused','downloading')
+            AND NOT EXISTS(SELECT 1 FROM download_clients c WHERE c.id=d.download_client_id AND c.enabled)")
+        .execute(pool).await.map_err(database)?;
+    let limit = Recovery::load(pool)
+        .await
+        .map_err(database)?
+        .stall_seconds();
     let mut failed = false;
     let mut outages = Vec::new();
     for (id, kind, settings) in clients {
-        if let Err((status, _)) = poll(pool, id, &kind, &settings).await {
+        if let Err((status, _)) = poll(pool, id, &kind, &settings, limit).await {
             tracing::warn!(%status,%id,"Download client refresh failed");
             if status == StatusCode::BAD_GATEWAY {
                 outages.push(id);
+                // An unreachable client says nothing about its transfers.
+                sqlx::query("UPDATE downloads SET nzb_info=nzb_info-'stalled' WHERE download_client_id=$1 AND nzb_info @> '{\"stalled\":true}'::jsonb")
+                    .bind(id).execute(pool).await.map_err(database)?;
             }
             failed = true;
         }
@@ -122,22 +135,79 @@ async fn refresh_clients(pool: &PgPool) -> Result<(), Error> {
     Ok(())
 }
 
-async fn poll(pool: &PgPool, id: Uuid, kind: &str, settings: &Value) -> Result<(), Error> {
+/// A tracked job as last stored: ID, client ID, version, progress, bytes left and idle time.
+type Tracked = (
+    Uuid,
+    String,
+    Option<String>,
+    Option<f64>,
+    Option<i64>,
+    Option<Value>,
+);
+
+async fn poll(
+    pool: &PgPool,
+    id: Uuid,
+    kind: &str,
+    settings: &Value,
+    limit: Option<i64>,
+) -> Result<(), Error> {
     // Poll only jobs we already own and never adopt unrelated remote downloads.
-    let tracked:Vec<(Uuid,String,Option<String>)>=sqlx::query_as("SELECT id,external_id,updated_at::text FROM downloads WHERE download_client_id=$1 AND external_id IS NOT NULL AND status IN ('queued','paused','downloading')")
+    let tracked:Vec<Tracked>=sqlx::query_as("SELECT id,external_id,updated_at::text,progress::float8,remaining_bytes,nzb_info->'idle' FROM downloads WHERE download_client_id=$1 AND external_id IS NOT NULL AND status IN ('queued','paused','downloading')")
         .bind(id).fetch_all(pool).await.map_err(database)?;
     let mut remote = Remote::new(kind, settings).map_err(|_| inaccessible())?;
     remote.login().await.map_err(|_| inaccessible())?;
     let updates = remote.updates().await.map_err(|_| inaccessible())?;
-    for (job, external, version) in tracked {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    for (job, external, version, progress, remaining, idle) in tracked {
         if let Some(update) = updates
             .iter()
-            .find(|u| u.id == external && !external.is_empty())
+            .find(|u| u.id == external && !external.is_empty() && u.status != PROCESSING)
         {
-            persist(pool, job, id, version, update).await?;
+            let still = progress.is_some_and(|p| (p - update.progress).abs() < 0.006)
+                && remaining == update.remaining;
+            let state = idle_state(update, still, idle.as_ref(), now, limit);
+            persist(pool, job, id, version, update, state).await?;
+        } else {
+            // Neither queued nor finished: the client is still post-processing it.
+            sqlx::query("UPDATE downloads SET nzb_info=nzb_info-'idle'-'stalled'-'hint' WHERE id=$1 AND jsonb_typeof(nzb_info)='object' AND nzb_info ? 'idle'")
+                .bind(job).execute(pool).await.map_err(database)?;
         }
     }
     Ok(())
+}
+
+/// Longest gap between two polls that still counts as watching a transfer.
+const GAP: i64 = 90;
+
+/// Adds up the time a transfer was seen downloading without receiving anything.
+/// Time nobody watched, such as an outage or a restart, never counts.
+fn idle_state(
+    update: &Update,
+    still: bool,
+    before: Option<&Value>,
+    now: i64,
+    limit: Option<i64>,
+) -> Value {
+    if !update.moving {
+        return json!({});
+    }
+    let number = |key: &str| before.and_then(|v| v[key].as_i64());
+    let seconds = match (still, number("seconds"), number("at")) {
+        (true, Some(seconds), Some(at)) => seconds + (now - at).clamp(0, GAP),
+        _ => 0,
+    };
+    let mut state = json!({"idle":{"seconds":seconds,"at":now}});
+    if limit.is_some_and(|limit| seconds >= limit) {
+        state["stalled"] = json!(true);
+        if let Some(hint) = &update.reason {
+            state["hint"] = json!(hint);
+        }
+    }
+    state
 }
 
 async fn persist(
@@ -146,6 +216,7 @@ async fn persist(
     client: Uuid,
     version: Option<String>,
     update: &Update,
+    state: Value,
 ) -> Result<(), Error> {
     let mut tx = pool.begin().await.map_err(database)?;
     let changed=sqlx::query_as::<_,(String,Option<String>)>("UPDATE downloads SET status=$1,
@@ -154,11 +225,14 @@ async fn persist(
             eta_seconds=$4,updated_at=now(),
             completed_at=CASE WHEN $1 IN ('importing','failed') THEN now() ELSE completed_at END,
             output_path=CASE WHEN $1='importing' THEN coalesce($5,output_path) ELSE output_path END,
-            error_message=CASE WHEN $1='failed' THEN 'Download client reported a failed transfer' ELSE NULL END
+            error_message=CASE WHEN $1='failed' THEN $10 END,
+            nzb_info=(CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info ELSE '{}'::jsonb END)-'idle'-'stalled'-'hint'
+              -(CASE WHEN $11::jsonb ? 'stalled' THEN 'idle' ELSE 'recovery' END)||$11
           WHERE id=$6 AND download_client_id=$7 AND external_id=$8 AND updated_at::text IS NOT DISTINCT FROM $9
             AND status IN ('queued','paused','downloading') RETURNING title,media_type")
         .bind(update.status).bind(update.progress).bind(update.remaining).bind(update.eta)
         .bind(&update.output).bind(job).bind(client).bind(&update.id).bind(version)
+        .bind(&update.reason).bind(state)
         .fetch_optional(&mut *tx).await.map_err(database)?;
     if changed.is_some() && matches!(update.status, "importing" | "failed") {
         sqlx::query("INSERT INTO history(event_type,source_title,download_id,movie_id,tv_show_id,episode_id,album_id,book_id,data,created_at)
@@ -223,4 +297,38 @@ pub(super) async fn change(pool: &PgPool, id: Uuid, action: Action) -> Result<St
         ));
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_watched_time_without_progress_counts_as_a_stall() {
+        let mut update = Update::new("a", "downloading", 40.);
+        update.moving = true;
+        update.reason = Some("No peer is sending data.".into());
+        let state = |update: &Update, still, before: &Value, now| {
+            idle_state(update, still, before.get("idle"), now, Some(120))
+        };
+        let first = state(&update, true, &json!({}), 1000);
+        assert_eq!(first["idle"]["seconds"], 0);
+        let second = state(&update, true, &first, 1030);
+        assert_eq!(second["idle"]["seconds"], 30);
+        // Three hours offline add one poll gap, not three hours.
+        let third = state(&update, true, &second, 1030 + 10800);
+        assert_eq!(third["idle"]["seconds"], 120);
+        assert_eq!(third["stalled"], true);
+        assert_eq!(third["hint"], "No peer is sending data.");
+        let moved = state(&update, false, &third, 12000);
+        assert_eq!(
+            (&moved["idle"]["seconds"], &moved["stalled"]),
+            (&json!(0), &Value::Null)
+        );
+        // Detection can be switched off.
+        let off = idle_state(&update, true, third.get("idle"), 12000, None);
+        assert_eq!(off["stalled"], Value::Null);
+        update.moving = false;
+        assert_eq!(state(&update, true, &third, 12000), json!({}));
+    }
 }
