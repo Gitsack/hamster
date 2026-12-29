@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
+import { SubtitleProvider } from './SubtitleProvider'
 import './playback-settings.css'
 
 type Config = { transcoding: { encoderPreset: string; maxHeight: number; hlsEnabled: boolean } }
@@ -101,6 +102,7 @@ export default function PlaybackSettings({
         </form>
       )}
       <CaptionSettings request={request} writable={writable} />
+      <SubtitleProvider request={request} writable={writable} />
       {error && <p role="alert">{error}</p>}
       {(busy || notice) && <p role="status">{busy ? 'Working…' : notice}</p>}
     </section>
@@ -110,6 +112,7 @@ export default function PlaybackSettings({
 function CaptionSettings({ request, writable }: { request: Api; writable: boolean }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  const cache = useQueryClient()
   const pruning = 'settings/subtitle-pruning'
   const extraction = 'settings/subtitle-extraction'
   const query = useQuery({
@@ -151,6 +154,7 @@ function CaptionSettings({ request, writable }: { request: Api; writable: boolea
       setMessage(err instanceof Error ? err.message : 'Save failed.')
     } finally {
       await query.refetch()
+      void cache.invalidateQueries({ queryKey: ['subtitle-options'] })
       setBusy(false)
     }
   }
@@ -158,8 +162,8 @@ function CaptionSettings({ request, writable }: { request: Api; writable: boolea
     <form key={JSON.stringify(query.data)} onSubmit={save}>
       <h2>Subtitles</h2>
       <p>
-        Extract text tracks during playback. Limits apply to the player menu and leave the original
-        file intact.
+        The player offers text tracks inside a video and SRT, VTT, ASS or SSA files next to it. Limits
+        apply to tracks inside the video and leave the original file intact.
       </p>
       <fieldset disabled={busy || !writable}>
         <label className="hls-enabled">
@@ -182,12 +186,16 @@ function CaptionSettings({ request, writable }: { request: Api; writable: boolea
           />
         </label>
         <label>
-          Preferred language codes
+          Preferred languages
           <input
             name="languages"
-            placeholder="deu, eng"
+            placeholder="de, en"
             defaultValue={query.data.keepLanguages.join(', ')}
           />
+          <small>
+            Language codes or English names. They come first in menus and searches, and titles without
+            them are marked.
+          </small>
         </label>
       </fieldset>
       {writable && (

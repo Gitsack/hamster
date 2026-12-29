@@ -74,6 +74,10 @@ async function seed() {
     { timeout: 15000 }
   )
   await writeFile(join(folder, 'notes.txt'), 'ignore')
+  await writeFile(
+    join(folder, filename.replace('.mkv', '.en.srt')),
+    '1\n00:00:01,000 --> 00:00:04,000\nOpen the <font color="red">gate</font>\n'
+  )
   await db.query(
     `INSERT INTO users (email, password, is_admin, created_at)
      VALUES ($1, $3, true, now()), ($2, $3, false, now())`,

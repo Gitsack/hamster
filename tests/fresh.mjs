@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
+import { checkSubtitles } from './subtitles.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -42,6 +43,8 @@ const env = {
   HAMSTER_WRITABLE: 'true',
   HAMSTER_JOBS: 'false',
   HAMSTER_NOTIFICATIONS: 'false',
+  // Debug builds offer this folder as a subtitle provider.
+  HAMSTER_SUBTITLE_FIXTURES: join(dir, 'subtitles'),
   TMDB_API_KEY: '',
   HAMSTER_MEDIA_ROOT: join(dir, 'media'),
   HAMSTER_DOWNLOAD_ROOT: join(dir, 'downloads'),
@@ -124,21 +127,30 @@ try {
       ).rows[0].i.length
     assert.equal(await fileIndexes(), 3)
     // The table in schema.sql and the upgrade must stay identical.
-    const watchedTable = async () =>
+    const table = async (name) =>
       (
-        await fresh.query(`
-          SELECT a.attname AS name, format_type(a.atttypid,a.atttypmod) AS def, a.attnotnull AS required,
+        await fresh.query(
+          `SELECT a.attname AS name, format_type(a.atttypid,a.atttypmod) AS def, a.attnotnull AS required,
             pg_get_expr(d.adbin,d.adrelid) AS value
           FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
-          WHERE a.attrelid=to_regclass('user_watched') AND a.attnum>0
+          WHERE a.attrelid=to_regclass($1) AND a.attnum>0
           UNION ALL SELECT conname, pg_get_constraintdef(oid), NULL, NULL FROM pg_constraint
-          WHERE conrelid=to_regclass('user_watched')
-          UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename='user_watched'
-          ORDER BY 1, 2`)
+          WHERE conrelid=to_regclass($1)
+          UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename=$1::text
+          ORDER BY 1, 2`,
+          [name]
+        )
       ).rows
+    const watchedTable = () => table('user_watched')
+    const subtitleTables = async () => [
+      await table('downloaded_subtitles'),
+      await table('subtitle_timings'),
+    ]
+    const subtitleSchema = await subtitleTables()
+    assert.ok(subtitleSchema.every((rows) => rows.length > 10))
     const watchedSchema = await watchedTable()
     assert.ok(watchedSchema.length > 10)
-    await fresh.query('DROP TABLE user_watched')
+    await fresh.query('DROP TABLE user_watched, downloaded_subtitles, subtitle_timings')
     run('--check', 0)
     await fresh.query('DROP TABLE hamster_sessions')
     await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
@@ -147,7 +159,10 @@ try {
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.equal(await fileIndexes(), 3)
     assert.deepEqual(await watchedTable(), watchedSchema)
-    await fresh.query('DROP TABLE hamster_sessions, user_watched')
+    assert.deepEqual(await subtitleTables(), subtitleSchema)
+    await fresh.query(
+      'DROP TABLE hamster_sessions, user_watched, downloaded_subtitles, subtitle_timings'
+    )
     await fresh.query('UPDATE hamster_schema SET version=67')
     run('--migrate', 1, /Unsupported/)
     await fresh.query('UPDATE hamster_schema SET version=66')
@@ -183,6 +198,7 @@ try {
     assert.equal(await count(), 66)
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.deepEqual(await watchedTable(), watchedSchema)
+    assert.deepEqual(await subtitleTables(), subtitleSchema)
     await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
@@ -442,6 +458,7 @@ try {
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
+    await checkSubtitles(api, base, env, viewer, token, result.fileId, join(media, source))
   } finally {
     await fixtures.end()
   }
@@ -454,6 +471,10 @@ try {
   await restored.connect()
   try {
     assert.equal((await restored.query('SELECT * FROM hamster_sessions')).rowCount, 0)
+    assert.match(
+      (await restored.query('SELECT content FROM downloaded_subtitles')).rows[0].content,
+      /Hallo Fluss/
+    )
     assert.equal(
       (await restored.query('SELECT title FROM movies WHERE id=$1', [movie.id])).rows[0].title,
       'Bright River'

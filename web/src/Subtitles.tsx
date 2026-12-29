@@ -1,87 +1,241 @@
-import { useEffect, useState, type RefObject } from 'react'
-import { Captions } from 'lucide-react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useId, useRef, useState, type RefObject } from 'react'
+import { Captions, Search } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { SubtitleDialog } from './SubtitleDialog'
+import {
+  subtitleRequest,
+  trackPath,
+  useSubtitleOptions,
+  useSubtitleTracks,
+} from './subtitleQueries'
+import {
+  cueTimes,
+  fullLanguages,
+  languageName,
+  missingLanguages,
+  missingText,
+  shifted,
+  timingText,
+  trackDetails,
+  type SubtitleTrack,
+} from './subtitleTracks'
 import './subtitles.css'
 
-type Option = { index: number; language: string }
-type Props = { src: string; offset: number; video: RefObject<HTMLMediaElement | null> }
+type Props = {
+  src: string
+  title: string
+  offset: number
+  video: RefObject<HTMLMediaElement | null>
+}
+type Cues = { track: TextTrack; list: { cue: TextTrackCue; start: number; end: number }[] }
+const steps = [
+  [-1000, '−1 s', 'Show 1 second earlier'],
+  [-100, '−0.1 s', 'Show 0.1 seconds earlier'],
+  [100, '+0.1 s', 'Show 0.1 seconds later'],
+  [1000, '+1 s', 'Show 1 second later'],
+] as const
 
-export default function Subtitles({ src, offset, video }: Props) {
+/** Set every cue to its place. Cues that ended before the stream starts are left out. */
+function place({ track, list }: Cues, by: number) {
+  for (const { cue } of list) if (cue.track) track.removeCue(cue)
+  for (const { cue, start, end } of list) {
+    const times = cueTimes(start, end, by)
+    if (!times) continue
+    cue.startTime = times.start
+    cue.endTime = times.end
+    track.addCue(cue)
+  }
+}
+
+export default function Subtitles({ src, title, offset, video }: Props) {
+  const cache = useQueryClient()
+  const menu = useId()
+  const button = useRef<HTMLButtonElement>(null)
   const [selected, select] = useState('')
   const [failed, setFailed] = useState(false)
-  const path = src + '/subtitles'
-  const { data } = useQuery({
-    queryKey: ['subtitles', src],
-    queryFn: async ({ signal }) => {
-      const response = await fetch(path, { signal, credentials: 'same-origin', redirect: 'error' })
-      if (!response.ok) return []
-      return (await response.json()) as Option[]
-    },
-    retry: false,
-  })
-  const active = data?.find((option) => selected === String(option.index))
+  const [finding, setFinding] = useState(false)
+  const { data } = useSubtitleTracks(src)
+  const options = useSubtitleOptions()
+  const active = data?.find((track) => track.id === selected)
+  const id = active?.id
+  const timing = active?.offset ?? 0
+  const cues = useRef<Cues>(undefined)
+  // Seconds from the times in the file to the times of the media element.
+  const by = timing / 1000 - offset
+  const latest = useRef(by)
+  latest.current = by
   useEffect(() => {
     select('')
     setFailed(false)
   }, [src])
   useEffect(() => {
     const node = video.current
-    if (!node || !active) return
+    if (!node || !id) return
     const el = document.createElement('track')
     el.kind = 'subtitles'
     el.label = active.language
     el.srclang = active.language
     el.onload = () => {
-      const list = el.track.cues
-      if (list && offset > 0) {
-        for (const cue of Array.from(list)) {
-          if (cue.endTime <= offset) {
-            el.track.removeCue(cue)
-            continue
-          }
-          cue.startTime = Math.max(0, cue.startTime - offset)
-          cue.endTime -= offset
-        }
-      }
+      const list = Array.from(el.track.cues ?? [], (cue) => ({
+        cue,
+        start: cue.startTime,
+        end: cue.endTime,
+      }))
+      cues.current = { track: el.track, list }
+      place(cues.current, latest.current)
       el.track.mode = 'showing'
     }
     el.onerror = () => {
       setFailed(true)
       select('')
     }
-    el.src = path + '/' + active.index
+    el.src = trackPath(src, id)
     node.append(el)
     el.track.mode = 'hidden'
     return () => {
+      cues.current = undefined
       el.onload = null
       el.onerror = null
       el.track.mode = 'disabled'
       el.remove()
     }
-  }, [active, offset, path, video])
-  if (!data?.length) return null
+  }, [id, offset, src, video])
+  useEffect(() => {
+    if (cues.current) place(cues.current, by)
+  }, [by])
+
+  // Several taps in a row are saved once.
+  const unsaved = useRef<{ path: string; offset: number }>(undefined)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  function save() {
+    clearTimeout(timer.current)
+    const change = unsaved.current
+    unsaved.current = undefined
+    if (!change) return
+    // Without the server the timing still applies until the player closes.
+    void subtitleRequest(change.path + '/timing', {
+      method: 'PUT',
+      body: { offset: change.offset },
+      keepalive: true,
+    }).catch(() => {})
+  }
+  useEffect(() => save, [id, src])
+  function move(to: number) {
+    if (!active) return
+    cache.setQueryData<SubtitleTrack[]>(['subtitles', src], (tracks) =>
+      tracks?.map((track) => (track.id === active.id ? { ...track, offset: to } : track))
+    )
+    if (!options?.writable) return
+    unsaved.current = { path: trackPath(src, active.id), offset: to }
+    clearTimeout(timer.current)
+    timer.current = setTimeout(save, 600)
+  }
+
+  const missing = data ? missingLanguages(options?.preferred ?? [], fullLanguages(data)) : []
+  if (!data?.length && !options?.canAdd && !missing.length) return null
+  function choose(track: string) {
+    setFailed(false)
+    select(track)
+  }
   return (
-    <label
-      className="cc-option"
-      title={failed ? 'Subtitles unavailable' : 'Subtitles'}
-      data-active={!!active}
-    >
-      <Captions aria-hidden="true" />
-      <select
+    <div className="cc-option" data-active={!!active}>
+      <button
+        type="button"
+        ref={button}
+        className="icon"
         aria-label="Subtitles"
-        value={selected}
-        onChange={(e) => {
-          setFailed(false)
-          select(e.target.value)
+        title={failed ? 'Subtitles unavailable' : 'Subtitles'}
+        data-missing={!!missing.length || undefined}
+        popoverTarget={menu}
+      >
+        <Captions />
+      </button>
+      <div
+        id={menu}
+        popover="auto"
+        role="group"
+        aria-label="Subtitle options"
+        className="cc-menu"
+        onBeforeToggle={(e) => {
+          if (e.newState !== 'open') return
+          const rect = button.current!.getBoundingClientRect()
+          const style = e.currentTarget.style
+          style.right = Math.max(12, innerWidth - rect.right) + 'px'
+          style.bottom = innerHeight - rect.top + 8 + 'px'
+          style.maxHeight = Math.max(120, rect.top - 20) + 'px'
         }}
       >
-        <option value="">{failed ? 'Could not load subtitles' : 'Subtitles off'}</option>
-        {data.map((t, i) => (
-          <option value={t.index} key={t.index}>
-            {t.language === 'und' ? 'Track' : t.language.toUpperCase()} · {i + 1}
-          </option>
-        ))}
-      </select>
-    </label>
+        {failed && <p role="alert">Could not load these subtitles.</p>}
+        <fieldset>
+          <legend className="sr">Subtitles</legend>
+          <label>
+            <input
+              type="radio"
+              name={menu}
+              checked={!active}
+              onChange={() => choose('')}
+            />
+            <span>Off</span>
+          </label>
+          {data?.map((track) => {
+            const details = trackDetails(track)
+            return (
+              <label key={track.id}>
+                <input
+                  type="radio"
+                  name={menu}
+                  checked={track.id === id}
+                  onChange={() => choose(track.id)}
+                />
+                <span>
+                  {languageName(track.language)}
+                  {details && <small>{details}</small>}
+                </span>
+              </label>
+            )
+          })}
+        </fieldset>
+        {!!missing.length && <p className="subtitle-missing">{missingText(missing)}</p>}
+        {active && (
+          <div className="cc-timing" role="group" aria-label="Subtitle timing">
+            <p>
+              <span role="status">{timingText(timing)}</span>
+              <button type="button" disabled={!timing} onClick={() => move(0)}>
+                Reset
+              </button>
+            </p>
+            <div>
+              {steps.map(([step, text, label]) => (
+                <button
+                  type="button"
+                  key={step}
+                  aria-label={label}
+                  title={label}
+                  onClick={() => move(shifted(timing, step))}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {options?.canAdd && (
+          <button
+            type="button"
+            className="cc-find"
+            aria-haspopup="dialog"
+            onClick={(e) => {
+              e.currentTarget.closest<HTMLElement>('[popover]')?.hidePopover()
+              setFinding(true)
+            }}
+          >
+            <Search /> Find subtitles
+          </button>
+        )}
+      </div>
+      {finding && (
+        <SubtitleDialog src={src} title={title} close={() => setFinding(false)} added={choose} />
+      )}
+    </div>
   )
 }

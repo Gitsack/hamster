@@ -50,6 +50,7 @@ import './app.css'
 import './library.css'
 import { Sheet } from './Sheet'
 import Episodes from './Episodes'
+import { MissingSubtitles, MovieSubtitles } from './SubtitleDialog'
 import { RefreshShow } from './TvRemoval'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
@@ -663,6 +664,9 @@ function Details({
           overview={data.overview}
           request={request}
           tmdbId={data.tmdbId}
+          notice={
+            section === 'movies' && item?.media && <MissingSubtitles src={item.media.src} />
+          }
           contents={
             item &&
             (section === 'tvshows' ? (
@@ -709,6 +713,9 @@ function Details({
                     )
                   }
                 />
+              )}
+              {section === 'movies' && item?.media && (
+                <MovieSubtitles src={item.media.src} title={item.title} />
               )}
               {section === 'movies' && context?.writable && item && watch && (
                 <WatchedToggle

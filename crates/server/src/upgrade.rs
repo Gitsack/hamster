@@ -74,6 +74,11 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
             .execute(&mut *tx)
             .await?;
     }
+    if migrate && !has_subtitles(&mut tx).await? {
+        sqlx::raw_sql(include_str!("subtitles.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     // Additive lookup indexes. Only take the table locks when one is missing.
     if migrate
         && sqlx::query_scalar::<_, bool>(
@@ -120,6 +125,12 @@ async fn genre_names(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
 
 pub async fn has_sessions(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT to_regclass('public.hamster_sessions') IS NOT NULL")
+        .fetch_one(conn)
+        .await
+}
+
+pub async fn has_subtitles(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT to_regclass('public.downloaded_subtitles') IS NOT NULL")
         .fetch_one(conn)
         .await
 }

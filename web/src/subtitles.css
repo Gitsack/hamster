@@ -1,29 +1,218 @@
-.deck .playback-modes,
-.cc-option {
+.deck .playback-modes {
   display: flex;
   align-items: center;
   gap: 4px;
   padding: 0;
 }
-.cc-option {
-  position: relative;
-  justify-content: center;
+.cc-option > .icon {
   width: 34px;
-  height: 36px;
   border-radius: 7px;
 }
-.cc-option[data-active='true'] {
+.cc-option[data-active='true'] > .icon {
   background: var(--tray);
   color: var(--accent);
 }
-.cc-option:focus-within {
-  outline: 2px solid var(--accent);
+.cc-option > .icon[data-missing],
+.subtitles-button[data-missing],
+.entry .subtitles-button[data-missing] svg {
+  color: var(--amber) !important;
 }
-.cc-option select {
+.subtitle-missing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--amber);
+  font-size: 13px;
+}
+.subtitle-missing svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.cc-menu {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  width: min(300px, calc(100vw - 24px));
+  margin: 0;
+  padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 32px #0003;
+}
+.cc-menu fieldset {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.cc-menu legend {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
+  clip-path: inset(50%);
+}
+.cc-menu label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
+}
+.cc-menu label:hover {
+  background: var(--tray);
+}
+.cc-menu label input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.cc-menu label span {
+  min-width: 0;
+}
+.cc-menu label small {
+  display: block;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cc-menu > p {
+  margin: 0;
+  padding: 8px;
+}
+.cc-timing {
+  margin: 6px 0;
+  padding: 8px;
+  border-block: 1px solid var(--line);
+}
+.cc-timing p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.cc-timing div {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.cc-timing button {
+  padding: 0 6px;
+  font-variant-numeric: tabular-nums;
+}
+.cc-timing button:disabled {
+  cursor: default;
+}
+.cc-find {
+  width: 100%;
+}
+.cc-menu > fieldset + .cc-find {
+  margin-top: 6px;
+}
+.subtitle-dialog,
+.subtitle-dialog section {
+  display: grid;
+  gap: 12px;
+}
+.subtitle-dialog {
+  gap: 24px;
+}
+.subtitle-dialog h3 {
+  font-size: 17px;
+  letter-spacing: -0.3px;
+}
+.subtitle-dialog p {
+  margin: 0;
+  font-size: 13px;
+}
+.subtitle-dialog ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.subtitle-dialog ul:empty {
+  display: none;
+}
+.subtitle-dialog li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.subtitle-dialog li > div {
+  flex: 1;
+  min-width: 0;
+}
+.subtitle-dialog li > :not(div) {
+  flex: none;
+}
+.subtitle-dialog li strong {
+  font-size: 14px;
+  font-weight: 560;
+}
+.subtitle-dialog li small {
+  display: block;
+  margin-top: 2px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.subtitle-dialog li code {
+  display: block;
+  margin-top: 4px;
+  color: var(--dim);
+  font: 12px/1.4 var(--mono);
+  overflow-wrap: anywhere;
+}
+.subtitle-dialog [data-match='file'],
+.subtitle-dialog [data-match='release'],
+.subtitle-added {
+  color: var(--green);
+}
+.subtitle-added {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.subtitle-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.subtitle-search select {
+  min-width: 0;
+  max-width: 100%;
+}
+.icon.subtitles-button {
+  flex: none;
+}
+.entry .icon.subtitles-button {
+  width: 32px;
+  height: 32px;
+}
+.entry .subtitles-button svg {
+  color: inherit !important;
+}
+@media (max-width: 680px) {
+  .cc-menu {
+    left: 12px;
+    right: 12px !important;
+    width: auto;
+  }
 }
