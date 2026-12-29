@@ -3,6 +3,7 @@ import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
 import { checkSubtitles } from './subtitles.mjs'
+import { startOpenSubtitles } from './opensubtitles.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -32,6 +33,7 @@ const binary = fileURLToPath(new URL('../target/debug/hamster-server', import.me
 const clientId = randomUUID()
 const email = 'admin@example.test'
 const password = randomUUID()
+const openSubtitles = await startOpenSubtitles()
 const env = {
   ...process.env,
   DATABASE_URL: '',
@@ -45,8 +47,7 @@ const env = {
   HAMSTER_WRITABLE: 'true',
   HAMSTER_JOBS: 'false',
   HAMSTER_NOTIFICATIONS: 'false',
-  // Debug builds offer this folder as a subtitle provider.
-  HAMSTER_SUBTITLE_FIXTURES: join(dir, 'subtitles'),
+  HAMSTER_OPENSUBTITLES_URL: openSubtitles.url,
   TMDB_API_KEY: '',
   ...(await startProviders()),
   HAMSTER_MEDIA_ROOT: join(dir, 'media'),
@@ -489,7 +490,7 @@ try {
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
-    await checkSubtitles(api, base, env, viewer, token, result.fileId, join(media, source))
+    await checkSubtitles(api, base, openSubtitles, viewer, token, result.fileId, join(media, source))
     await checkRequests(api, base, fixtures, viewer, password)
   } finally {
     await fixtures.end()

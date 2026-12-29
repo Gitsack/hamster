@@ -4,6 +4,10 @@
   gap: 4px;
   padding: 0;
 }
+/* Without this Chrome cuts long lines off instead of wrapping them. */
+.player video::cue {
+  white-space: pre-line;
+}
 .cc-option > .icon {
   width: 34px;
   border-radius: 7px;
@@ -209,12 +213,29 @@
 .entry .subtitles-button svg {
   color: inherit !important;
 }
-/* One more button than fits beside a poster on a phone. */
-.detail-controls:has(> .subtitles-button) {
+.detail-links {
+  display: flex;
   flex-wrap: wrap;
+  gap: 0 16px;
 }
-.detail-controls:has(> .subtitles-button) > .item-actions {
-  flex: 1 0 auto;
+.detail-links:empty {
+  display: none;
+}
+.detail-links > .subtitles-button {
+  height: 32px;
+  margin: -4px 0 -4px -10px;
+  padding: 0 10px;
+  color: var(--dim);
+  background: transparent;
+  border: 0;
+}
+.detail-links > .subtitles-button:hover {
+  color: var(--ink);
+}
+@media (pointer: coarse) {
+  .detail-links > .subtitles-button {
+    height: 44px;
+  }
 }
 @media (max-width: 680px) {
   .cc-menu {

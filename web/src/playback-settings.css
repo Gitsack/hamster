@@ -14,6 +14,10 @@
   gap: 16px;
   align-items: start;
 }
+.playback-settings fieldset > p {
+  grid-column: 1/-1;
+  margin: 0;
+}
 .playback-settings label small {
   font-weight: 400;
 }

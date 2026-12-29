@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  captionLine,
   cueTimes,
   fullLanguages,
   missingLanguages,
@@ -35,6 +36,14 @@ test('cues move with the timing and the start of a converted stream', () => {
   assert.deepEqual(cueTimes(10, 12, 1.5), { start: 11.5, end: 13.5 })
   assert.deepEqual(cueTimes(10, 12, -11), { start: 0, end: 1 })
   assert.equal(cueTimes(10, 12, -12), undefined)
+})
+
+test('captions move above a menu only where it covers the video', () => {
+  const video = { top: 0, bottom: 800, width: 1280, height: 800 }
+  assert.equal(captionLine(video, { top: 800 }), undefined)
+  assert.equal(captionLine(video, { top: 560 }), 50)
+  assert.equal(captionLine(video, { top: 40 }), 0)
+  assert.equal(captionLine({ ...video, height: 0 }, { top: 0 }), undefined)
 })
 
 test('the quota names what is left and when more arrive', () => {

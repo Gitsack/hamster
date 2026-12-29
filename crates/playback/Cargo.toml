@@ -9,11 +9,13 @@ hamster-storage = { path = "../storage" }
 hamster-providers.workspace = true
 hamster-artwork = { path = "../artwork" }
 axum.workspace = true
+chrono = "0.4"
 encoding_rs = "0.8"
 hamster-auth.workspace = true
 hamster-catalog = { path = "../catalog" }
 hamster-transcode = { path = "../transcode" }
 percent-encoding = "2"
+reqwest.workspace = true
 roxmltree = "0.21"
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true

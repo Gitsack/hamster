@@ -31,7 +31,7 @@ def check_subtitles(page):
     dialog.get_by_text('Next to the file').wait_for()
     dialog.get_by_text('appear here by themselves').wait_for()
     assert not dialog.get_by_role('heading', name='Find subtitles').count()
-    real = page.evaluate("""async () => {
+    real = page.evaluate(r"""async () => {
         const src = performance.getEntriesByType('resource').map(r => r.name).find(n => /movie\/[^/]+\/subtitles$/.test(n))
         const track = (await (await fetch(src)).json()).find(t => t.source === 'sidecar')
         return (await fetch(src + '/' + encodeURIComponent(track.id))).text()
@@ -46,7 +46,7 @@ def check_subtitles(page):
         dict(id='a', language='de', release='Silver.River.2022.1080p', match='release',
              hearingImpaired=False, forced=False, track=None),
         dict(id='b', language='de', release='Silver.River.2022.HDTV', match='title',
-             hearingImpaired=True, forced=True, track=None),
+             hearingImpaired=True, forced=True, translated=True, track=None),
     ]
     saved = []
     def add(route):
@@ -79,6 +79,12 @@ def check_subtitles(page):
     page.goto('http://127.0.0.1:43337/?qa=subtitles#/movies')
     page.locator('.movie').first.click()
     page.get_by_text('No German subtitles', exact=True).wait_for()
+    # Opened from the line below the controls, which keep to one row on phones.
+    for width in (390, 360):
+        page.set_viewport_size({'width': width, 'height': 845})
+        tops = page.locator('.detail-controls button').evaluate_all(
+            'all => all.map(b => b.getBoundingClientRect()).filter(r => r.width).map(r => (r.top + r.bottom) / 2)')
+        assert max(tops) - min(tops) < 2, (width, tops)
     for width in (390, 320, 1280):
         page.set_viewport_size({'width': width, 'height': 845})
         right = page.locator('.detail-controls button').evaluate_all(
@@ -89,6 +95,7 @@ def check_subtitles(page):
     rows = dialog.get_by_role('region', name='Find subtitles').locator('li')
     assert 'Same release' in rows.nth(0).inner_text()
     assert 'Hearing impaired' in rows.nth(1).inner_text() and 'Forced' in rows.nth(1).inner_text()
+    assert 'Machine translated' in rows.nth(1).inner_text()
     for width in (1280, 390, 320):
         page.set_viewport_size({'width': width, 'height': 845})
         assert dialog.evaluate('d => d.scrollWidth <= d.clientWidth')
@@ -139,11 +146,18 @@ def check_subtitles(page):
     in_player(page, "m.textTracks[0].activeCues.length === 1")
     page.wait_for_timeout(900)
     assert saved == [1900], saved
+    # Captions stay readable above the open menu.
+    in_player(page, '''typeof m.textTracks[0].cues[0].line === 'number' && (() => {
+        const v = m.getBoundingClientRect(), menu = document.querySelector('.cc-menu').getBoundingClientRect()
+        const text = Math.min(v.width, v.height) * 0.12
+        return v.top + v.height * m.textTracks[0].cues[0].line / 100 + text <= menu.top
+    })()''')
     menu.get_by_role('button', name='Reset').click()
     in_player(page, cue + " === '10.0,12.0'")
     page.wait_for_timeout(900)
     assert saved == [1900, 0], saved
     page.keyboard.press('Escape')
+    in_player(page, "m.textTracks[0].cues[0].line === 'auto'")
     for width in (390, 320):
         page.set_viewport_size({'width': width, 'height': 700})
         button.click()

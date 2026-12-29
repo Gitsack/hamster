@@ -13,8 +13,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(any(test, debug_assertions))]
-pub mod fixtures;
+mod opensubtitles;
 
 pub type Credentials = BTreeMap<String, String>;
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, Refusal>> + Send + 'a>>;
@@ -30,12 +29,13 @@ pub struct Wanted {
     /// Season and episode number.
     pub episode: Option<(i32, i32)>,
     pub file_name: String,
+    /// [`fingerprint`] of the file.
+    pub hash: Option<String>,
     /// Preferred first, in the spelling of [`language`].
     pub languages: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
     pub id: String,
     pub language: String,
@@ -43,12 +43,14 @@ pub struct Found {
     pub release: String,
     pub hearing_impaired: bool,
     pub forced: bool,
+    /// By a machine, not a person.
+    pub translated: bool,
     /// The service recognized this very file, not only its title.
     pub same_file: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Quota {
     pub remaining: Option<u32>,
     pub total: Option<u32>,
@@ -58,7 +60,6 @@ pub struct Quota {
 
 /// Why the service did not deliver.
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
 pub enum Refusal {
     Credentials,
     /// The daily downloads are used up.
@@ -66,6 +67,8 @@ pub enum Refusal {
     /// Too many requests. Wait this many seconds.
     Busy(u64),
     Offline,
+    /// Reached, but failing on its side.
+    Down,
     /// The subtitles no longer exist there.
     Gone,
     Invalid,
@@ -88,20 +91,36 @@ pub struct Field {
 pub struct Service {
     pub id: &'static str,
     pub name: &'static str,
+    /// Where to get an account.
+    pub account: &'static str,
     pub fields: &'static [Field],
     pub open: fn(&Credentials) -> Box<dyn Provider>,
 }
 
 /// Services this build can use.
 pub fn known() -> Vec<Service> {
-    #[allow(unused_mut)]
-    let mut services = Vec::new();
-    // Compiled out of release builds, like the metadata provider mocks.
-    #[cfg(debug_assertions)]
-    if let Some(service) = fixtures::service() {
-        services.push(service);
+    vec![opensubtitles::SERVICE]
+}
+
+const CHUNK: usize = 64 * 1024;
+/// The hash OpenSubtitles recognizes files by: the size plus the first and last
+/// 64 KiB, added up as little-endian 64-bit numbers.
+pub async fn fingerprint(media: file::Media) -> std::io::Result<Option<String>> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    if media.len < 2 * CHUNK as u64 {
+        return Ok(None);
     }
-    services
+    let mut hash = media.len;
+    let mut file = media.file;
+    let mut part = vec![0; CHUNK];
+    for start in [0, media.len - CHUNK as u64] {
+        file.seek(std::io::SeekFrom::Start(start)).await?;
+        file.read_exact(&mut part).await?;
+        for word in part.as_chunks::<8>().0 {
+            hash = hash.wrapping_add(u64::from_le_bytes(*word));
+        }
+    }
+    Ok(Some(format!("{hash:016x}")))
 }
 
 pub fn now() -> u64 {
@@ -217,6 +236,11 @@ impl Refusal {
                 format!("Could not reach {name}. Check the server's internet connection."),
                 true,
             ),
+            Self::Down => (
+                StatusCode::BAD_GATEWAY,
+                format!("{name} has problems right now. Try again later."),
+                true,
+            ),
             Self::Gone => (
                 StatusCode::NOT_FOUND,
                 format!("{name} no longer has these subtitles. Choose others."),
@@ -258,6 +282,24 @@ mod tests {
         limits(service, |l| assert!(l.spent_until <= now() + 24 * 3600));
         note::<()>(service, &Err(Refusal::Quota(Some(1))));
         assert!(permitted(service, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn fingerprints_the_ends_of_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_str().unwrap().to_owned();
+        let hash = async |bytes: &[u8]| {
+            std::fs::write(folder.path().join("a.mkv"), bytes).unwrap();
+            let media = file::open(root.clone(), "a.mkv".into()).await.unwrap();
+            fingerprint(media).await.unwrap()
+        };
+        assert_eq!(hash(&[0; 2 * CHUNK - 1]).await, None);
+        let mut bytes = vec![0; 3 * CHUNK];
+        assert_eq!(hash(&bytes).await.unwrap(), "0000000000030000");
+        bytes[0] = 2;
+        bytes[CHUNK + 1] = 99;
+        bytes[3 * CHUNK - 8..].fill(0xff);
+        assert_eq!(hash(&bytes).await.unwrap(), "0000000000030001");
     }
 
     #[test]

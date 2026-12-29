@@ -9,6 +9,7 @@ import {
   useSubtitleTracks,
 } from './subtitleQueries'
 import {
+  captionLine,
   cueTimes,
   fullLanguages,
   languageName,
@@ -47,6 +48,15 @@ function place({ track, list }: Cues, by: number) {
   }
 }
 
+/** Move captions out from under the menu, or back to their usual place. */
+function raise({ list }: Cues, line?: number) {
+  for (const { cue } of list) {
+    const text = cue as VTTCue
+    text.snapToLines = line == null
+    text.line = line ?? 'auto'
+  }
+}
+
 export default function Subtitles({ src, title, offset, video }: Props) {
   const cache = useQueryClient()
   const menu = useId()
@@ -64,6 +74,24 @@ export default function Subtitles({ src, title, offset, video }: Props) {
   const by = timing / 1000 - offset
   const latest = useRef(by)
   latest.current = by
+  const panel = useRef<HTMLDivElement>(null)
+  const [open, setOpen] = useState(false)
+  const line = useRef<number>(undefined)
+  useEffect(() => {
+    const element = panel.current
+    if (!open || !element) return
+    const observer = new ResizeObserver(() => {
+      const box = video.current?.getBoundingClientRect()
+      line.current = box && captionLine(box, element.getBoundingClientRect())
+      if (cues.current) raise(cues.current, line.current)
+    })
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+      line.current = undefined
+      if (cues.current) raise(cues.current)
+    }
+  }, [open, video])
   useEffect(() => {
     select('')
     setFailed(false)
@@ -82,6 +110,7 @@ export default function Subtitles({ src, title, offset, video }: Props) {
         end: cue.endTime,
       }))
       cues.current = { track: el.track, list }
+      raise(cues.current, line.current)
       place(cues.current, latest.current)
       el.track.mode = 'showing'
     }
@@ -152,17 +181,19 @@ export default function Subtitles({ src, title, offset, video }: Props) {
       </button>
       <div
         id={menu}
+        ref={panel}
         popover="auto"
         role="group"
         aria-label="Subtitle options"
         className="cc-menu"
+        onToggle={(e) => setOpen(e.newState === 'open')}
         onBeforeToggle={(e) => {
           if (e.newState !== 'open') return
           const rect = button.current!.getBoundingClientRect()
           const style = e.currentTarget.style
           style.right = Math.max(12, innerWidth - rect.right) + 'px'
           style.bottom = innerHeight - rect.top + 8 + 'px'
-          style.maxHeight = Math.max(120, rect.top - 20) + 'px'
+          style.maxHeight = Math.max(120, Math.min(rect.top - 20, innerHeight * 0.6)) + 'px'
         }}
       >
         {failed && <p role="alert">Could not load these subtitles.</p>}

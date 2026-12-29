@@ -838,6 +838,7 @@ name = "hamster-playback"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "encoding_rs",
  "hamster-artwork",
  "hamster-auth",
@@ -846,6 +847,7 @@ dependencies = [
  "hamster-storage",
  "hamster-transcode",
  "percent-encoding",
+ "reqwest",
  "roxmltree",
  "rustix",
  "serde",

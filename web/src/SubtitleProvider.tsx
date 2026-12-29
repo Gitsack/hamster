@@ -6,6 +6,7 @@ import { quotaText, type SubtitleQuota } from './subtitleTracks'
 type Service = {
   id: string
   name: string
+  account: string
   fields: { name: string; label: string; secret: boolean }[]
 }
 type Config = { provider: string | null; members: boolean; saved: string[]; providers: Service[] }
@@ -72,8 +73,9 @@ export function SubtitleProvider({ request, writable }: { request: Api; writable
     <form key={id + config.saved.join()} onSubmit={save} aria-label="Subtitle provider">
       <h2>Subtitle provider</h2>
       <p>
-        Search for subtitles from a title’s details or the player. Titles, IDs and file names are
-        sent to the provider when someone searches. Nothing is downloaded by itself.
+        Search for subtitles from a title’s details or the player. A search sends the title or its
+        IDs, the languages and a fingerprint of the file to the provider. Nothing is downloaded by
+        itself.
       </p>
       <fieldset disabled={busy || !writable}>
         <label>
@@ -87,6 +89,15 @@ export function SubtitleProvider({ request, writable }: { request: Api; writable
             ))}
           </select>
         </label>
+        {service && (
+          <p>
+            Needs your own free account and API key.{' '}
+            <a href={service.account} target="_blank" rel="noreferrer">
+              Get them from {service.name}
+            </a>
+            . Everyone here shares the daily downloads of that account.
+          </p>
+        )}
         {service?.fields.map((field) => {
           const kept = config.provider === service.id && config.saved.includes(field.name)
           return (

@@ -1,8 +1,33 @@
 //! Sidecars, downloads and timing against real tables.
 use super::{
-    provider::{Field, Found, Quota, Service, fixtures::Fixtures},
+    provider::{Answer, Found, Provider, Quota, Refusal, Service, Wanted},
     *,
 };
+
+/// Files by ID, and a quota that counts down.
+struct Shelf {
+    files: HashMap<&'static str, &'static [u8]>,
+    left: Mutex<u32>,
+}
+impl Provider for Shelf {
+    fn search<'a>(&'a self, _: &'a Wanted) -> Answer<'a, Vec<Found>> {
+        unreachable!()
+    }
+    fn download<'a>(&'a self, id: &'a str) -> Answer<'a, (Vec<u8>, Option<Quota>)> {
+        Box::pin(async move {
+            let mut left = self.left.lock().unwrap();
+            *left = left.checked_sub(1).ok_or(Refusal::Quota(None))?;
+            let quota = Quota {
+                remaining: Some(*left),
+                ..Quota::default()
+            };
+            Ok((self.files[id].to_vec(), Some(quota)))
+        })
+    }
+    fn quota(&self) -> Answer<'_, Option<Quota>> {
+        unreachable!()
+    }
+}
 
 fn person(id: Uuid, is_admin: bool) -> User {
     User {
@@ -17,7 +42,6 @@ fn person(id: Uuid, is_admin: bool) -> User {
 #[ignore = "requires TEST_DATABASE_URL pointing to a migrated Hamster test database"]
 async fn adds_plays_times_and_removes_subtitles() {
     let media = tempfile::tempdir().unwrap();
-    let service_dir = tempfile::tempdir().unwrap();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
@@ -109,27 +133,21 @@ async fn adds_plays_times_and_removes_subtitles() {
     let service = Service {
         id: "library-test",
         name: "Test",
-        fields: &[Field {
-            name: "apiKey",
-            label: "API key",
-            secret: true,
-        }],
+        account: "",
+        fields: &[],
         open: |_| unreachable!(),
     };
-    let source = Fixtures {
-        folder: service_dir.path().into(),
-        key: String::new(),
+    let source = Shelf {
+        files: HashMap::from([
+            (
+                "good",
+                b"1\n00:00:01,000 --> 00:00:02,000\nGr\xfc\xdfe\n".as_slice(),
+            ),
+            ("bad", b"<html>no</html>"),
+            ("last", line.as_bytes()),
+        ]),
+        left: Mutex::new(3),
     };
-    let put = |name: &str, text: &[u8]| {
-        std::fs::write(service_dir.path().join(name), text).unwrap();
-    };
-    put("quota.json", br#"{"remaining":3,"total":20}"#);
-    put(
-        "good.srt",
-        b"1\n00:00:01,000 --> 00:00:02,000\nGr\xfc\xdfe\n",
-    );
-    put("bad.srt", b"<html>no</html>");
-    put("last.srt", line.as_bytes());
     let get = async |user: &User, id: &str| {
         find::fetch(&pool, &service, &source, user, "movie", file, id).await
     };
@@ -153,10 +171,7 @@ async fn adds_plays_times_and_removes_subtitles() {
     assert_eq!(quota.unwrap().remaining, Some(2));
     // The same result again costs nothing.
     assert_eq!(get(&other, "good").await.unwrap().0, first);
-    let left: Quota =
-        serde_json::from_slice(&std::fs::read(service_dir.path().join("quota.json")).unwrap())
-            .unwrap();
-    assert_eq!(left.remaining, Some(2));
+    assert_eq!(*source.left.lock().unwrap(), 2);
     assert_eq!(get(&owner, "bad").await.unwrap_err().0, INVALID);
     get(&owner, "last").await.unwrap();
     let refused = get(&owner, "more").await.unwrap_err();

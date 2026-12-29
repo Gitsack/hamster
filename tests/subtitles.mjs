@@ -1,13 +1,11 @@
-// Subtitle provider setup, search, download and timing through the real server. The
-// provider is a folder, so no request leaves the machine and no quota is spent.
+// Subtitle provider setup, search, download, timing and removal through the real server.
+// OpenSubtitles is a mock, so no request leaves the machine and no quota is spent.
 import assert from 'node:assert/strict'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { subtitle } from './opensubtitles.mjs'
 
-const srt = (text) => '1\n00:00:00,200 --> 00:00:00,900\n' + text + '\n'
-
-export async function checkSubtitles(api, base, env, viewer, admin, file, video) {
-  const folder = env.HAMSTER_SUBTITLE_FIXTURES
+export async function checkSubtitles(api, base, { state, srt }, viewer, admin, file, video) {
   const member = (path, body, method, expected) => api(path, body, method, expected, viewer.token)
   const path = 'playback/movie/' + file + '/subtitles'
   const settings = 'settings/subtitle-provider'
@@ -28,20 +26,22 @@ export async function checkSubtitles(api, base, env, viewer, admin, file, video)
     assert.match(response.headers.get('content-type'), /^text\/vtt/)
     return response.text()
   }
-  await mkdir(folder)
   const release = video.split('/').pop().replace(/\.\w+$/, '')
-  await writeFile(
-    join(folder, 'found.json'),
-    JSON.stringify([
-      { id: 'other', language: 'eng', release: 'Bright.River.HDTV' },
-      { id: 'german', language: 'ger', release },
-      { id: 'page', language: 'ger', release: 'Broken' },
-    ])
-  )
-  await writeFile(join(folder, 'quota.json'), JSON.stringify({ remaining: 2, total: 20 }))
-  await writeFile(join(folder, 'german.srt'), srt('Hallo Fluss<script>'))
-  await writeFile(join(folder, 'page.srt'), '<html>Not found</html>')
-  await writeFile(join(folder, 'other.srt'), srt('Hello river'))
+  state.allowed = 4
+  state.results = [
+    subtitle(1, 'en', 'Bright.River.HDTV'),
+    subtitle(2, 'de', release, { ai_translated: true }),
+    subtitle(3, 'de', release),
+    subtitle(4, 'de', 'Broken'),
+    subtitle(5, 'de', 'Two.Discs', { files: [{ file_id: 5 }, { file_id: 6 }] }),
+    subtitle(7, 'de', 'Withdrawn', { hearing_impaired: true, foreign_parts_only: true }),
+  ]
+  state.files = {
+    1: srt('Hello river'),
+    2: srt('Hallo Maschine'),
+    3: srt('Hallo Fluss<script>'),
+    4: '<html>Not found</html>',
+  }
 
   // Without a provider, files next to the video work and searching says what is missing.
   await writeFile(video.replace(/\.\w+$/, '.en.srt'), srt('Beside the video'))
@@ -55,43 +55,100 @@ export async function checkSubtitles(api, base, env, viewer, admin, file, video)
   assert.match(await refusal(path + '/search', 409), /No subtitle provider/)
 
   await member(settings, undefined, 'GET', 403)
-  const account = { provider: 'fixtures', credentials: { username: 'u' }, members: false }
+  const account = {
+    provider: 'opensubtitles',
+    credentials: { username: state.username, password: state.password },
+    members: false,
+  }
   await member(settings, account, 'PUT', 403)
   await api(settings, account, 'PUT', 422)
-  account.credentials.apiKey = 'wrong'
+  account.credentials.apiKey = 'wrong-key'
   const saved = await api(settings, account, 'PUT')
-  assert.ok(!JSON.stringify(saved).includes('wrong'))
+  assert.ok(!JSON.stringify(saved).includes('wrong-key'))
   assert.match(await refusal(settings + '/test', 502, {}, admin), /rejected the sign-in/)
-  account.credentials.apiKey = 'top-secret'
+  account.credentials.apiKey = state.key
+  account.credentials.password = 'wrong-password'
   await api(settings, account, 'PUT')
-  // Blank fields keep what is stored.
+  assert.match(await refusal(settings + '/test', 502, {}, admin), /rejected the sign-in/)
+  // A rejected login is not repeated at once.
+  const logins = state.logins
+  await refusal(settings + '/test', 502, {}, admin)
+  assert.equal(state.logins, logins)
+  account.credentials.password = state.password
+  await api(settings, account, 'PUT')
+  // Blank fields keep what is stored, and nothing secret comes back.
   await api(settings, { ...account, credentials: {} }, 'PUT')
-  assert.ok(!JSON.stringify(await api(settings)).includes('top-secret'))
-  assert.equal((await api(settings + '/test', {})).quota.remaining, 2)
+  const shown = JSON.stringify([await api(settings), await api('subtitles/options')])
+  assert.ok(!shown.includes(state.key) && !shown.includes(state.password))
+  const { quota } = await api(settings + '/test', {})
+  assert.deepEqual([quota.remaining, quota.total], [4, 4])
   await member(path + '/search', undefined, 'GET', 403)
+  await member(path + '/search', { id: '3' }, 'POST', 403)
   await api(settings, { ...account, credentials: {}, members: true }, 'PUT')
   assert.equal((await member('subtitles/options')).canAdd, true)
 
+  // The limit per second is waited out.
+  state.faults = [['/subtitles', 429, { message: 'API rate limit exceeded' }, { 'Retry-After': '1' }]]
   const found = await member(path + '/search')
   assert.deepEqual(
-    found.results.map((r) => [r.id, r.language, r.match]),
+    found.results.map((r) => [r.id, r.language, r.match, r.translated]),
     [
-      ['german', 'de', 'release'],
-      ['page', 'de', 'title'],
-      ['other', 'en', 'title'],
+      ['3', 'de', 'release', false],
+      ['2', 'de', 'release', true],
+      ['4', 'de', 'title', false],
+      ['7', 'de', 'title', false],
+      ['1', 'en', 'title', false],
     ]
   )
-  assert.equal(found.quota.remaining, 2)
-  await member(path + '/search', { id: 'unlisted' }, 'POST', 409)
-  // Two taps at once cost one download.
+  assert.equal(found.results[3].hearingImpaired && found.results[3].forced, true)
+  assert.equal(found.quota.remaining, 4)
+  const query = state.searches.at(-1)
+  assert.equal(query.languages, 'de,en')
+  assert.ok(query.tmdb_id || query.imdb_id || query.query)
+  assert.equal(state.used, 0, 'Searching is free')
+  await member(path + '/search', { id: '99' }, 'POST', 409)
+
+  // Two taps at once cost one download, also when the token has just expired.
+  state.tokens.clear()
   const [first, second] = await Promise.all([
-    member(path + '/search', { id: 'german' }),
-    member(path + '/search', { id: 'german' }),
+    member(path + '/search', { id: '3' }),
+    member(path + '/search', { id: '3' }),
   ])
   assert.equal(first.track, second.track)
-  assert.match(await refusal(path + '/search', 422, { id: 'page' }), /no readable/)
-  assert.equal(JSON.parse(await readFile(join(folder, 'quota.json'))).remaining, 0)
-  assert.match(await refusal(path + '/search', 429, { id: 'other' }), /used up/)
+  assert.equal(state.used, 1)
+  assert.equal(first.quota.remaining, 3)
+  assert.match(await refusal(path + '/search', 404, { id: '7' }), /no longer has/)
+  assert.match(await refusal(path + '/search', 422, { id: '4' }), /no readable/)
+  assert.equal(state.used, 2)
+  // A file that does not arrive was paid for. The next try uses the same link.
+  state.faults = [['/file/', 503, 'Down']]
+  assert.match(await refusal(path + '/search', 502, { id: '1' }), /has problems/)
+  assert.equal(state.used, 3)
+  const late = await member(path + '/search', { id: '1' })
+  assert.equal(state.used, 3)
+  assert.match(await text(late.track), /Hello river/)
+  // The one who added it, or an administrator, takes it back.
+  const added = path + '/' + encodeURIComponent(late.track)
+  await member(added, undefined, 'DELETE', 204)
+  await member(added, undefined, 'GET', 404)
+  const again = await member(path + '/search')
+  assert.deepEqual(
+    again.results.filter((r) => r.track).map((r) => r.id),
+    ['3']
+  )
+  // Used up elsewhere, for example by another program with the same account.
+  state.used = 4
+  assert.match(await refusal(path + '/search', 429, { id: '2' }), /used up\. More in about 2 hours/)
+  assert.equal((await member(path + '/search')).quota.remaining, 0)
+  state.faults = [['/subtitles', 500, 'Down']]
+  assert.match(await refusal(path + '/search', 502), /has problems/)
+  // A longer break is kept: the second request does not go out.
+  state.faults = [['/subtitles', 429, {}, { 'Retry-After': '40' }]]
+  assert.match(await refusal(path + '/search', 503), /asked for a break/)
+  const searches = state.searches.length
+  assert.match(await refusal(path + '/search', 503), /asked for a break/)
+  assert.equal(state.searches.length, searches)
+  assert.deepEqual(state.mistakes, [])
 
   const vtt = await text(first.track)
   assert.match(vtt, /^WEBVTT/)

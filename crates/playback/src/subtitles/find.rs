@@ -96,7 +96,7 @@ fn describe(config: &Config) -> Value {
         "provider": config.service().map(|s| s.id),
         "members": config.members,
         "saved": config.credentials.keys().collect::<Vec<_>>(),
-        "providers": provider::known().iter().map(|s| json!({"id":s.id,"name":s.name,"fields":s.fields})).collect::<Vec<_>>(),
+        "providers": provider::known().iter().map(|s| json!({"id":s.id,"name":s.name,"account":s.account,"fields":s.fields})).collect::<Vec<_>>(),
     })
 }
 async fn read(Extension(user): Extension<User>, State(pool): State<PgPool>) -> Reply {
@@ -240,7 +240,17 @@ async fn wanted(
         episode: season.zip(episode),
         file_name: path.rsplit('/').next().unwrap_or_default().to_owned(),
         languages,
+        hash: None,
     })
+}
+
+/// Lets the provider find subtitles for exactly this file. Optional.
+async fn hash(pool: &PgPool, kind: &str, id: Uuid) -> Option<String> {
+    let read = async {
+        let (media, _) = Kind::video(kind).ok()?.lookup(pool, id).await.ok()?;
+        provider::fingerprint(media).await.ok()?
+    };
+    timeout(Duration::from_secs(5), read).await.ok()?
 }
 
 fn words(name: &str) -> Vec<String> {
@@ -317,9 +327,10 @@ async fn search(
         None if preferred.is_empty() => return Err(problem(INVALID, "Choose a language.")),
         None => preferred.clone(),
     };
-    let wanted = wanted(&pool, &kind, id, languages).await.map_err(failed)?;
+    let mut wanted = wanted(&pool, &kind, id, languages).await.map_err(failed)?;
     let refused = |r: Refusal| r.error(service.name);
     provider::permitted(service.id, false).map_err(refused)?;
+    wanted.hash = hash(&pool, &kind, id).await;
     let answer = (service.open)(&config.credentials).search(&wanted).await;
     provider::note(service.id, &answer);
     let found = tidy(answer.map_err(refused)?, &wanted);
@@ -345,7 +356,7 @@ async fn search(
         .iter()
         .map(|(f, quality)| {
             json!({"id":f.id,"language":f.language,"release":f.release,"match":quality,
-                "hearingImpaired":f.hearing_impaired,"forced":f.forced,
+                "hearingImpaired":f.hearing_impaired,"forced":f.forced,"translated":f.translated,
                 "track":had.get(&f.id).map(|id| format!("added:{id}"))})
         })
         .collect();
@@ -377,6 +388,7 @@ fn tidy(found: Vec<Found>, wanted: &Wanted) -> Vec<(Found, &'static str)> {
             language::rank(&wanted.languages, &f.language),
             f.forced,
             quality_rank(quality),
+            f.translated,
             f.hearing_impaired,
         )
     });

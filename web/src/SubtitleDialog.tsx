@@ -243,6 +243,7 @@ function FindSubtitles({
                 <span data-match={result.match}>{matchText[result.match]}</span>
                 {result.hearingImpaired && ' · Hearing impaired'}
                 {result.forced && ' · Forced'}
+                {result.translated && ' · Machine translated'}
               </small>
               {result.release && <code>{result.release}</code>}
             </div>
@@ -273,17 +274,20 @@ export function SubtitlesButton({
   src,
   title,
   missing,
+  wide,
 }: {
   src: string
   title: string
   missing: string[]
+  /** Show the text as well. */
+  wide?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const text = missingText(missing)
   return (
     <>
       <button
-        className="icon subtitles-button"
+        className={wide ? 'subtitles-button' : 'icon subtitles-button'}
         aria-haspopup="dialog"
         aria-label={'Subtitles for ' + title + (text && '. ' + text)}
         title={text || 'Subtitles'}
@@ -291,6 +295,7 @@ export function SubtitlesButton({
         onClick={() => setOpen(true)}
       >
         <Captions />
+        {wide && (text || 'Subtitles')}
       </button>
       {open && <SubtitleDialog src={src} title={title} close={() => setOpen(false)} />}
     </>
@@ -302,16 +307,7 @@ function useMissing(src: string) {
   const preferred = useSubtitleOptions()?.preferred ?? []
   return data ? missingLanguages(preferred, fullLanguages(data)) : []
 }
+/** Says which preferred languages a movie lacks, and opens its subtitles. */
 export function MovieSubtitles({ src, title }: { src: string; title: string }) {
-  return <SubtitlesButton src={src} title={title} missing={useMissing(src)} />
-}
-/** Says which preferred languages a movie lacks. */
-export function MissingSubtitles({ src }: { src: string }) {
-  const text = missingText(useMissing(src))
-  return text ? (
-    <p className="subtitle-missing">
-      <Captions aria-hidden="true" />
-      {text}
-    </p>
-  ) : null
+  return <SubtitlesButton wide src={src} title={title} missing={useMissing(src)} />
 }

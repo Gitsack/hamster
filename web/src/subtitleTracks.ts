@@ -30,6 +30,8 @@ export type SubtitleResult = {
   match: 'file' | 'release' | 'source' | 'title'
   hearingImpaired: boolean
   forced: boolean
+  /** By a machine, not a person. */
+  translated: boolean
   /** Set when this file already has it. */
   track: string | null
 }
@@ -91,6 +93,14 @@ export function shifted(offset: number, by: number) {
 export function timingText(offset: number) {
   if (!offset) return 'In time'
   return (Math.abs(offset) / 1000).toFixed(1) + ' s ' + (offset > 0 ? 'later' : 'earlier')
+}
+type Box = { top: number; bottom: number; width: number; height: number }
+/** Highest line of the captions, in percent of the video, that keeps them above a menu. */
+export function captionLine(video: Box, menu: { top: number }) {
+  if (!video.height || menu.top >= video.bottom) return
+  // Room for three lines. Browsers draw captions at 5% of the shorter side.
+  const text = Math.min(video.width, video.height) * 0.19
+  return Math.max(0, ((menu.top - 8 - text - video.top) / video.height) * 100)
 }
 /** Where a cue belongs, in seconds, or nothing when it is over before the stream starts. */
 export function cueTimes(start: number, end: number, by: number) {
