@@ -1,24 +1,13 @@
 import { useId, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowDownToLine, ChevronRight } from 'lucide-react'
+import { ArrowDownToLine, ChevronRight, CircleAlert } from 'lucide-react'
 import type { Api } from './api'
 import type { User } from './types'
 import type { Context } from './Tools'
 import { CatalogCover } from './CatalogCover'
+import { downloadProblems, movingImportsPath, tally, type Counts } from './activityCounts'
 import { mediaTarget, transferCover, type Entry } from './queue'
 import './download-summary.css'
-
-export type Counts = {
-  active: number
-  failed: number
-  stalled?: number
-  failedRoutine: number
-  archived: number
-  importing: number
-  stuckImporting: number
-  unmatchedPending: number
-  unreachable?: { name: string; type: string }[]
-}
 
 export function useActivityCounts(request: Api, user: User) {
   return useQuery({
@@ -39,12 +28,14 @@ export function DownloadSummary({
   const { request, user } = context
   const counts = useActivityCounts(context.request, context.user)
   const activity = counts.data
+  const { transfers, imports, moving } = tally(activity)
   const queue = useQuery({
     queryKey: ['dashboard-queue', user.id],
     queryFn: ({ signal }) => request<Entry[]>('queue', undefined, signal),
-    enabled: !!activity?.active,
+    enabled: transfers > 0,
     refetchInterval: 10000,
-    select: (rows) => rows.slice(0, 3),
+    // Stalled transfers are listed with the problems.
+    select: (rows) => rows.filter((row) => !row.stalled).slice(0, 3),
   })
   return (
     <section className="download-summary">
@@ -56,8 +47,8 @@ export function DownloadSummary({
       </div>
       {activity ? (
         <>
-          {!activity.active && !activity.importing && <p>Nothing downloading.</p>}
-          {activity.active > 0 &&
+          {!moving && <p>Nothing downloading.</p>}
+          {transfers > 0 &&
             (queue.data?.length ? (
               <>
                 {queue.data.map((row) => {
@@ -86,14 +77,14 @@ export function DownloadSummary({
                     </a>
                   )
                 })}
-                {activity.active > queue.data.length && (
+                {transfers > queue.data.length && (
                   <a href="#/tools/activity">
-                    +{activity.active - queue.data.length} more in the queue
+                    +{transfers - queue.data.length} more in the queue
                   </a>
                 )}
               </>
             ) : (
-              <p>{activity.active} active</p>
+              <p>{transfers} active</p>
             ))}
           {queue.isError && (
             <p role="alert">
@@ -101,24 +92,16 @@ export function DownloadSummary({
               <button onClick={() => void queue.refetch()}>Retry</button>
             </p>
           )}
-          {activity.importing > 0 && (
-            <a href="#/tools/activity/importing">{activity.importing} importing</a>
-          )}
-          {alerts && activity.failed > 0 && (
-            <a className="attention" href="#/tools/activity/failed?severity=attention">
-              {activity.failed} failed download{activity.failed === 1 ? '' : 's'}
-            </a>
-          )}
-          {alerts && !!activity.stalled && (
-            <a className="attention" href="#/tools/activity">
-              {activity.stalled} stalled download{activity.stalled === 1 ? '' : 's'}
-            </a>
-          )}
-          {alerts && activity.stuckImporting > 0 && (
-            <a className="attention" href="#/tools/activity/importing">
-              {activity.stuckImporting} stuck importing
-            </a>
-          )}
+          {imports > 0 && <a href={movingImportsPath}>{imports} importing</a>}
+          {alerts &&
+            downloadProblems(activity).map(
+              ({ id, count, one, many, href, detail }) =>
+                count > 0 && (
+                  <a key={id} className="attention" href={href} title={detail}>
+                    {count} {count === 1 ? one : many}
+                  </a>
+                )
+            )}
         </>
       ) : (
         <p>{counts.error ? 'Activity unavailable' : 'Checking activity…'}</p>
@@ -127,27 +110,45 @@ export function DownloadSummary({
   )
 }
 
-export function DownloadIndicator({ context }: { context: Context }) {
+/**
+ * The header's downloads button. What is moving and what needs someone are separate
+ * figures, and only the second is red.
+ */
+export function DownloadIndicator({
+  context,
+  alerts = true,
+}: {
+  context: Context
+  /** False where the page itself already lists the same problems. */
+  alerts?: boolean
+}) {
   const { data } = useActivityCounts(context.request, context.user)
   const id = useId()
   const ref = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
-  const count = data ? data.active + data.importing : 0
-  const problems = data ? data.failed + (data.stalled ?? 0) + data.stuckImporting : 0
-  if (!count && !problems && !open) return null
+  const { moving, problems: all } = tally(data)
+  const problems = alerts ? all : 0
+  if (!moving && !problems && !open) return null
   const label =
-    count + ' active downloads and imports' + (problems ? ', ' + problems + ' need attention' : '')
+    'Downloads: ' +
+    moving +
+    ' in progress' +
+    (problems ? ', ' + problems + (problems === 1 ? ' needs' : ' need') + ' attention' : '')
   return (
     <>
-      <button
-        className="download-trigger"
-        popoverTarget={id}
-        title={label}
-        aria-label={label}
-        data-warning={problems > 0}
-      >
-        <ArrowDownToLine />
-        {count || problems}
+      <button className="download-trigger" popoverTarget={id} title={label} aria-label={label}>
+        {(moving > 0 || !problems) && (
+          <span>
+            <ArrowDownToLine />
+            {moving}
+          </span>
+        )}
+        {problems > 0 && (
+          <span data-alert>
+            <CircleAlert />
+            {problems}
+          </span>
+        )}
       </button>
       <div
         popover="auto"
@@ -159,7 +160,7 @@ export function DownloadIndicator({ context }: { context: Context }) {
           if ((event.target as Element).closest('a')) ref.current?.hidePopover()
         }}
       >
-        {open && <DownloadSummary context={context} />}
+        {open && <DownloadSummary context={context} alerts={alerts} />}
       </div>
     </>
   )

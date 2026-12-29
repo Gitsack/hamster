@@ -1728,8 +1728,13 @@ export default function App({
                 {context && page !== 'Settings' && (
                   <SettingsFinder context={context} variant="header" />
                 )}
-                {context && page !== 'Activity' && (
-                  <DownloadIndicator key={page ?? section} context={context} />
+                {context && page !== 'Activity' && page !== 'Imports' && page !== 'Review' && (
+                  <DownloadIndicator
+                    key={page ?? section}
+                    context={context}
+                    // The dashboard lists the problems itself.
+                    alerts={page !== 'Overview'}
+                  />
                 )}
                 {!page && section === 'movies' && user.isAdmin && (
                   <button

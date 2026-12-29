@@ -6,7 +6,15 @@
   font-variant-numeric: tabular-nums;
   color: light-dark(#086981, #74dbfa);
 }
-.download-trigger[data-warning='true'] {
+.download-trigger > span {
+  display: inline-flex;
+  align-items: center;
+  gap: inherit;
+}
+.download-trigger > span + span {
+  margin-left: 4px;
+}
+.download-trigger > [data-alert] {
   color: var(--red);
 }
 .download-flyout {

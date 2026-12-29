@@ -692,6 +692,33 @@ async fn members_see_only_their_requests_without_internals() {
             assert!(!body.contains(secret), "{path} leaked {secret}: {body}");
         }
     }
+
+    // Each import count opens a list of exactly that many rows, for whoever may see them.
+    sqlx::raw_sql(
+        "INSERT INTO downloads(title,status,movie_id,created_at,updated_at)
+         SELECT 'Private.Eyes.Fresh-GRP','importing',movie_id,now(),now()
+         FROM downloads WHERE title='Private.Eyes.Stuck-GRP'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (user, stuck, moving) in [(3, 1, 1), (2, 1, 1), (1, 0, 0)] {
+        let stats = get(user, "/activity/counts").await;
+        assert_eq!(stats["stuckImporting"], stuck, "user {user}");
+        assert_eq!(stats["importing"], stuck + moving, "user {user}");
+        for (severity, count) in [
+            ("attention", stuck),
+            ("routine", moving),
+            ("all", stuck + moving),
+        ] {
+            let path = format!("/queue/history?status=importing&severity={severity}");
+            let list = get(user, &path).await;
+            assert_eq!(list["meta"]["total"], count, "user {user} {severity}");
+            for row in list["data"].as_array().unwrap() {
+                assert!(severity == "all" || row["stuck"] == (severity == "attention"));
+            }
+        }
+    }
 }
 
 #[tokio::test]

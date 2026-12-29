@@ -31,7 +31,8 @@ import {
   Repeat2,
 } from 'lucide-react'
 import type { Api } from './api'
-import { useActivityCounts, type Counts } from './DownloadSummary'
+import { tally, type Counts } from './activityCounts'
+import { useActivityCounts } from './DownloadSummary'
 import { formatDate } from './formatDate'
 import { CatalogCover } from './CatalogCover'
 import {
@@ -95,16 +96,25 @@ export function ActivityNavigation({
 }) {
   const review = location.hash.startsWith('#/tools/review')
   const reports = useOpenReports(request, user)
-  const outages = counts?.unreachable?.length ?? 0
-  const alert = counts && counts.failed + (counts.stalled ?? 0) + counts.stuckImporting + outages
-  const queue = counts && counts.active + counts.importing + counts.failed + outages
+  const { moving, problems } = tally(counts)
   return (
     <>
       <nav className="section-tabs activity-nav" aria-label="Activity">
         <a href={activityPath} aria-current={tab === 'Queue' ? 'page' : undefined}>
           <ListVideo />
           Queue
-          {!!queue && <span data-alert={!!alert}>{queue}</span>}
+          {moving > 0 && (
+            <span>
+              {moving}
+              <span className="sr"> in progress</span>
+            </span>
+          )}
+          {problems > 0 && (
+            <span data-alert>
+              {problems}
+              <span className="sr"> need attention</span>
+            </span>
+          )}
         </a>
         {user.isAdmin && (
           <a href="#/tools/imports" aria-current={tab === 'Imports' ? 'page' : undefined}>
@@ -161,7 +171,8 @@ function size(value?: string) {
 function path(tab: Tab, page: number, severity: string) {
   if (tab === 'Queue') return 'queue'
   const base = tab === 'History' ? 'history?' : 'queue/history?status=' + tab.toLowerCase() + '&'
-  return base + 'limit=40&page=' + page + (tab === 'Failed' ? '&severity=' + severity : '')
+  const filtered = tab === 'Failed' || tab === 'Importing'
+  return base + 'limit=40&page=' + page + (filtered ? '&severity=' + severity : '')
 }
 const states: Record<string, [string, LucideIcon, string]> = {
   grabbed: ['Grabbed', ArrowDownToLine, 'accent'],
@@ -450,6 +461,7 @@ export function EntryRow({
 function Transfers({
   entries,
   selected,
+  stalledOnly,
   manage,
   busy,
   admin,
@@ -459,6 +471,7 @@ function Transfers({
   admin: boolean
   entries: Entry[]
   selected: string | null
+  stalledOnly: boolean
   manage: boolean
   busy: boolean
   batch: (rows: Entry[], action: 'pause' | 'resume') => void
@@ -477,7 +490,7 @@ function Transfers({
     <section className="activity-group">
       <div className="activity-heading">
         <h2>
-          {selected ? 'Selected transfer' : 'Transfers'}
+          {selected ? 'Selected transfer' : stalledOnly ? 'Stalled downloads' : 'Transfers'}
           {!selected && (
             <span aria-live="polite">
               {filtered && visible.length + ' of '}
@@ -485,7 +498,7 @@ function Transfers({
             </span>
           )}
         </h2>
-        {selected ? (
+        {selected || stalledOnly ? (
           <a href={activityPath}>
             <X /> Show all transfers
           </a>
@@ -576,10 +589,12 @@ export default function Activity({ request, writable, user }: Props) {
   const query = new URLSearchParams(params)
   const scope = history ? historyScope(query) : undefined
   const selected = overview ? query.get('download') : null
-  const fullQueue = overview && !selected
   const filter = eventFilters.find((f) => f.id === query.get('event')) ?? eventFilters[0]
   const severity =
     ['all', 'attention', 'routine', 'archived'].find((s) => s === query.get('severity')) ?? 'all'
+  // On the queue itself, what needs attention is a stalled transfer.
+  const stalledOnly = overview && !selected && severity === 'attention'
+  const fullQueue = overview && !selected && !stalledOnly
   const archived = severity === 'archived' && tab === 'Failed'
   const term = history || tab === 'Failed' ? query.get('q')?.trim().slice(0, 120) || '' : ''
   const page = Math.max(1, Math.min(100000, Number.parseInt(query.get('page') ?? '', 10) || 1))
@@ -809,7 +824,8 @@ export default function Activity({ request, writable, user }: Props) {
       search={setSearch}
     />
   )
-  const entries = rows.data?.data ?? []
+  const loaded = rows.data?.data ?? []
+  const entries = stalledOnly ? loaded.filter((row) => row.stalled) : loaded
   const searchForm = (
     <form
       className="activity-query"
@@ -878,7 +894,8 @@ export default function Activity({ request, writable, user }: Props) {
     Completed: CircleCheck,
   }
   const queueBadges = {
-    Queue: stats?.active,
+    // The Queue tab above already counts what this page lists.
+    Queue: undefined,
     Importing: stats?.importing,
     // Only failures that need a decision. Routine ones stay one select away.
     Failed: stats?.failed,
@@ -893,8 +910,10 @@ export default function Activity({ request, writable, user }: Props) {
   function emptyLabel() {
     if (history)
       return filter.id === 'all' && !term && !scope ? 'No events yet' : 'No matching events'
+    if (stalledOnly) return 'No stalled downloads'
     if (overview) return 'No active downloads'
-    if (tab === 'Importing') return 'No imports running'
+    if (tab === 'Importing')
+      return severity === 'attention' ? 'No stuck imports' : 'No imports running'
     if (tab === 'Completed') return 'No completed downloads'
     if (term) return 'No matching failures'
     if (archived) return 'No archived failures'
@@ -1001,7 +1020,15 @@ export default function Activity({ request, writable, user }: Props) {
           {queueViews.map((view) => {
             const Icon = queueIcons[view]
             return (
-              <a key={view} href={queueHref(view)} aria-current={tab === view ? 'page' : undefined}>
+              <a
+                key={view}
+                // The badge leaves out routine failures, so its link does too.
+                href={
+                  queueHref(view) +
+                  (view === 'Failed' && stats?.failed ? '?severity=attention' : '')
+                }
+                aria-current={tab === view ? 'page' : undefined}
+              >
                 <Icon />
                 {view === 'Queue' ? 'Overview' : view}
                 {!!queueBadges[view] && (
@@ -1087,8 +1114,12 @@ export default function Activity({ request, writable, user }: Props) {
                 {stalled.map(render)}
                 {stuck.slice(0, 3).map(render)}
                 {stats.stuckImporting > 3 || stats.stuckImporting > stuck.length ? (
-                  <a className="activity-note" href={queueHref('Importing')}>
-                    {stats.stuckImporting} stalled imports <ArrowRight />
+                  <a
+                    className="activity-note"
+                    href={queueHref('Importing') + '?severity=attention'}
+                  >
+                    {stats.stuckImporting} stuck{' '}
+                    {stats.stuckImporting === 1 ? 'import' : 'imports'} <ArrowRight />
                   </a>
                 ) : null}
                 {attention.isFetching && !attention.data && <p role="status">Checking errors…</p>}
@@ -1106,9 +1137,9 @@ export default function Activity({ request, writable, user }: Props) {
       )}
       {overview && rows.data && (!!transfers.length || !!selected) && (
         <Transfers
-          key={selected}
+          key={selected ?? String(stalledOnly)}
           entries={transfers}
-          {...{ selected, manage, busy, batch, render }}
+          {...{ selected, manage, busy, batch, render, stalledOnly }}
           admin={user.isAdmin}
         />
       )}
@@ -1122,6 +1153,23 @@ export default function Activity({ request, writable, user }: Props) {
           </div>
           <div className="activity-list">{moving.slice(0, 4).map(render)}</div>
         </section>
+      )}
+      {tab === 'Importing' && (!!stats?.importing || severity !== 'all') && (
+        <div className="activity-controls">
+          <select
+            aria-label="Import state"
+            value={severity}
+            onChange={(e) => update('severity', e.target.value)}
+          >
+            <option value="all">All imports ({stats?.importing.toLocaleString() ?? '…'})</option>
+            <option value="attention">
+              Stuck ({stats?.stuckImporting.toLocaleString() ?? '…'})
+            </option>
+            <option value="routine">
+              In progress ({stats ? tally(stats).imports.toLocaleString() : '…'})
+            </option>
+          </select>
+        </div>
       )}
       {tab === 'Failed' && (
         <div className="activity-controls failure-controls">
@@ -1188,6 +1236,8 @@ export default function Activity({ request, writable, user }: Props) {
               <button onClick={() => update('q', '')}>Clear filter</button>
             ) : history && (filter.id !== 'all' || term) ? (
               <a href={historyPath + (scope ? '?' + scope.param : '')}>Clear filters</a>
+            ) : stalledOnly ? (
+              <a href={activityPath}>Show all transfers</a>
             ) : overview && setup.missing('clients') ? (
               <>
                 <p>Downloads appear here once Hamster can hand releases to a download client.</p>

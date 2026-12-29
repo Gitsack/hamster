@@ -11,6 +11,7 @@
         OR EXISTS(SELECT FROM tv_shows s WHERE s.id=coalesce(d.tv_show_id,(SELECT tv_show_id FROM episodes WHERE id=d.episode_id))
           AND strpos(lower(s.title), lower($6)) > 0))
       AND archived = ($2 = 'archived')
-      AND ($2 IN ('all','archived') OR ($2 = 'attention' AND severity = 'error')
-        OR ($2 = 'routine' AND severity IN ('warning','info')))
+      -- Stuck imports need attention like failures do. The others finish on their own.
+      AND ($2 IN ('all','archived') OR ($2 = 'attention' AND (severity = 'error' OR stuck))
+        OR ($2 = 'routine' AND (severity IN ('warning','info') OR (status = 'importing' AND NOT stuck))))
 )

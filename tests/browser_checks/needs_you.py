@@ -63,8 +63,8 @@ def check_needs_you(page):
     expected = [
         ('2 requests to approve', '#/tools/watchlist/pending'),
         ('3 failed downloads', '#/tools/activity/failed?severity=attention'),
-        ('1 stalled download', '#/tools/activity'),
-        ('1 stuck import', '#/tools/activity/importing'),
+        ('1 stalled download', '#/tools/activity?severity=attention'),
+        ('1 stuck import', '#/tools/activity/importing?severity=attention'),
         ('2 unreachable folders', '#/tools/system'),
         ('2 open reports', '#/tools/activity/reports'),
     ]
