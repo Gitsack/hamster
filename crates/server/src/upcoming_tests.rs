@@ -1,6 +1,7 @@
-//! One release date rule decides Movies, Missing, the dashboard, search and automation.
+//! One release date rule decides Movies, Missing, the dashboard, search, Calendar, Explore
+//! and automation.
 use serde_json::{Value, json};
-use sqlx::postgres::PgPoolOptions;
+use sqlx::{Row, postgres::PgPoolOptions};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -35,6 +36,8 @@ async fn unreleased_films_are_upcoming_everywhere_and_never_missing() -> Result<
         "app_settings",
         "quality_profiles",
         "root_folders",
+        "recommendation_feedback",
+        "users",
     ] {
         sqlx::query(&format!(
             "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS)"
@@ -44,8 +47,8 @@ async fn unreleased_films_are_upcoming_everywhere_and_never_missing() -> Result<
     }
     // Years follow the current date, so the test holds on New Year's Eve too.
     sqlx::raw_sql(
-        "INSERT INTO movies(title,release_date,year,requested,monitored,has_file,created_at)
-        SELECT 'Film '||name,day,year,requested,monitored,has_file,now() FROM (VALUES
+        "INSERT INTO movies(title,tmdb_id,release_date,year,requested,monitored,has_file,created_at)
+        SELECT 'Film '||name,'Film '||name,day,year,requested,monitored,has_file,now() FROM (VALUES
             ('yesterday',current_date-1,extract(year FROM current_date-1)::int,true,false,false),
             ('today',current_date,extract(year FROM current_date)::int,true,false,false),
             ('tomorrow',current_date+1,extract(year FROM current_date+1)::int,true,false,false),
@@ -128,6 +131,54 @@ async fn unreleased_films_are_upcoming_everywhere_and_never_missing() -> Result<
         json!({"owned":1,"wanted":5,"upcoming":4,"creators":0})
     );
     assert_eq!(dashboard["shelves"]["tvshows"]["upcoming"], 0);
+
+    // The Calendar holds the films with a date. One due today is out, not upcoming.
+    let today: chrono::NaiveDate = sqlx::query_scalar("SELECT current_date")
+        .fetch_one(&pool)
+        .await?;
+    let releases: Vec<Value> = sqlx::query_scalar(include_str!("calendar.sql"))
+        .bind(today - chrono::Duration::days(1))
+        .bind(today + chrono::Duration::days(400))
+        .bind(true)
+        .fetch_all(&pool)
+        .await?;
+    let on_calendar = |wanted: fn(&Value) -> bool| -> BTreeSet<String> {
+        releases
+            .iter()
+            .filter(|row| wanted(row))
+            .map(|row| {
+                let title = row["title"].as_str().unwrap();
+                title.split(" (").next().unwrap().to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(
+        on_calendar(|row| row["upcoming"] == true),
+        set(&["tomorrow", "followed", "unwanted", "rerelease"])
+    );
+    assert_eq!(
+        on_calendar(|row| row["upcoming"] == false),
+        set(&["yesterday", "today", "on disk early", "out, later year"])
+    );
+    // Explore keys the same films by their provider ID.
+    let keys: Vec<&str> = library
+        .iter()
+        .map(|film| film["title"].as_str().unwrap())
+        .collect();
+    let explored = sqlx::query(include_str!("../../watchlist/src/status.sql"))
+        .bind("movies")
+        .bind(&keys)
+        .bind(Uuid::nil())
+        .bind(false)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(explored.len(), 11);
+    let explored: BTreeSet<String> = explored
+        .iter()
+        .filter(|row| row.get::<Option<Value>, _>(7).is_some())
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(explored, upcoming);
 
     // Automation already skips every film shown as upcoming.
     let searched: Vec<String> = sqlx::query_scalar(concat!(

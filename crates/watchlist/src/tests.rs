@@ -475,6 +475,37 @@ async fn members_only_see_their_own_requests(pool: &PgPool) -> Result<(), sqlx::
     assert_eq!(state(&theirs, "4"), is("downloading", "-"));
     assert_eq!(theirs["4"]["downloadId"], Value::Null);
     assert!(theirs.get("7").is_none(), "{theirs}");
+    // A film that is not out yet keeps the request of each member to themselves.
+    sqlx::raw_sql(
+        "INSERT INTO movies(tmdb_id,title,release_date,year,requested,has_file,created_at) VALUES
+            ('20','Tomorrow',current_date+1,NULL,false,false,now()),
+            ('21','Year only',NULL,extract(year FROM current_date)::int+1,true,false,now()),
+            ('22','Today',current_date,NULL,false,false,now()),
+            ('23','Early copy',current_date+1,NULL,true,true,now())",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,title,created_at) VALUES
+        ($1,'movie','20','requested','Tomorrow',now()),($1,'movie','22','requested','Today',now()),
+        ($1,'movie','23','requested','Early copy',now())")
+        .bind(a).execute(pool).await?;
+    let soon = ["20", "21", "22", "23"];
+    let mine = lookup(pool, a, "movies", &soon).await["items"].clone();
+    let theirs = lookup(pool, b, "movies", &soon).await["items"].clone();
+    assert_eq!(state(&mine, "20"), is("requested", "pending"));
+    assert_eq!(state(&theirs, "20"), is("missing", "-"));
+    assert_eq!(state(&mine, "22"), is("requested", "pending"));
+    assert_eq!(state(&theirs, "22"), is("missing", "-"));
+    assert_eq!(state(&mine, "23"), is("available", "approved"));
+    assert_eq!(state(&theirs, "23"), is("available", "-"));
+    for items in [&mine, &theirs] {
+        assert!(items["20"]["upcoming"]["releaseDate"].is_string());
+        assert_eq!(state(items, "21"), is("requested", "-"));
+        assert_eq!(items["21"]["upcoming"]["releaseDate"], Value::Null);
+        assert!(items["21"]["upcoming"]["year"].is_number());
+        assert!(items["22"].get("upcoming").is_none(), "{items}");
+        assert!(items["23"].get("upcoming").is_none(), "{items}");
+    }
     // Administrators keep seeing every request, without the personal field.
     let admin = lookup(pool, Uuid::nil(), "movies", &ids).await["items"].clone();
     assert_eq!(admin["7"]["status"], "requested");

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   ArrowUpRight,
+  CalendarClock,
   Check,
   CircleDashed,
   Clock,
@@ -15,12 +16,15 @@ import type { Api } from './api'
 import type { Section } from './types'
 import {
   askedLabels,
+  isUpcoming,
   mediaTypes,
   openRequest,
+  requestLabel,
   statusLabel,
   type Entry,
   type RequestSection,
 } from './requestState'
+import { releaseLabel } from './releaseDay'
 import './library-status.css'
 
 type Defaults = { rootFolderId: string | null; qualityProfileId: string | null } | null
@@ -100,11 +104,14 @@ export function StatusBadge({
 }) {
   if (!entry) return null
   const label = statusLabel(entry)!
+  const upcoming = isUpcoming(entry)
   const declined = label === askedLabels.declined
-  const Icon = declined ? X : icons[entry.status]
-  const status = declined ? 'declined' : entry.status
-  const detail =
-    entry.status === 'partial' && entry.total > 0 ? ' · ' + entry.files + '/' + entry.total : ''
+  const Icon = declined ? X : upcoming ? CalendarClock : icons[entry.status]
+  const status = declined ? 'declined' : upcoming ? 'upcoming' : entry.status
+  const due = upcoming && releaseLabel(entry.upcoming!)
+  const detail = due
+    ? ' · ' + due
+    : entry.status === 'partial' && entry.total > 0 ? ' · ' + entry.files + '/' + entry.total : ''
   const face = (
     <>
       <Icon aria-hidden />
@@ -134,15 +141,19 @@ export function StatusBadge({
   )
 }
 
-/** The member's open request, shown beside the badge when some files are already here. */
+/** The open request, beside the badge of a title that is partly here or not released yet. */
 export function RequestBadge({ entry }: { entry?: Entry }) {
   const asked = openRequest(entry)
   if (!asked) return null
   const Icon = asked === 'declined' ? X : asked === 'approved' ? Check : Clock
   return (
-    <span className="library-status" data-status={asked === 'declined' ? asked : 'requested'}>
+    <span
+      className="library-status"
+      data-status={asked === 'declined' ? asked : 'requested'}
+      title={requestLabel(asked)}
+    >
       <Icon aria-hidden />
-      {askedLabels[asked]}
+      {requestLabel(asked)}
     </span>
   )
 }

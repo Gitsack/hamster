@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canRequest, openRequest, statusLabel } from './src/requestState.ts'
+import { canRequest, openRequest, statusLabel, statusText } from './src/requestState.ts'
 
 const entry = (status, request = null, more = {}) => ({
   status,
@@ -38,4 +38,24 @@ test('a request shows its own state without hiding files or transfers', () => {
   assert.equal(statusLabel(entry('partial', 'pending')), 'Partially available')
   assert.equal(openRequest(entry('partial', 'pending')), 'pending')
   assert.equal(openRequest(entry('requested', 'pending')), undefined)
+})
+
+test('an unreleased film keeps its request beside Upcoming', () => {
+  const soon = (status, request) =>
+    entry(status, request, { upcoming: { releaseDate: '2999-03-02', year: 2999 } })
+  for (const [status, request, text] of [
+    ['missing', null, 'Upcoming'],
+    ['requested', null, 'Upcoming · Requested'],
+    ['requested', 'pending', 'Upcoming · Awaiting approval'],
+    ['requested', 'approved', 'Upcoming · Approved'],
+    ['missing', 'declined', 'Upcoming · Declined'],
+    // A transfer or a file says more than the date.
+    ['downloading', 'approved', 'Downloading'],
+    ['available', 'approved', 'In library'],
+  ])
+    assert.equal(statusText(soon(status, request)), text)
+  assert.equal(canRequest('movies', soon('missing')), true)
+  assert.equal(canRequest('movies', soon('requested')), false)
+  assert.equal(canRequest('movies', soon('missing', 'declined')), false)
+  assert.equal(statusText(entry('requested', 'pending')), 'Awaiting approval')
 })

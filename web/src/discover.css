@@ -373,17 +373,15 @@ dialog.discover-add {
   .discover-state {
     flex: 1 0 100%;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
+    min-width: 0;
   }
   .discover-state .library-status {
     margin-right: auto;
   }
-  .title-lookup .discover-state {
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-  .title-lookup .discover-state .library-status:has(+ .library-status) {
+  .discover-state .library-status:has(+ .library-status) {
     margin-right: 0;
   }
   .discover-caption strong {
