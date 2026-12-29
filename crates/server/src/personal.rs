@@ -197,14 +197,27 @@ pub(crate) async fn resume(State(pool): State<PgPool>, Extension(user): Extensio
         .map_err(problem)
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Next {
+    /// Only this show, even after it was removed from the dashboard.
+    pub(crate) show: Option<Uuid>,
+}
+
 /// What to start after the last watched episode of each show.
-pub(crate) async fn next(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
-    sqlx::query_scalar(include_str!("next-episodes.sql"))
+pub(crate) async fn next(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Query(query): Query<Next>,
+) -> Reply {
+    let rows = sqlx::query_scalar(include_str!("next-episodes.sql"))
         .bind(user.id)
+        .bind(query.show)
         .fetch_all(&pool)
-        .await
-        .map(Json)
-        .map_err(problem)
+        .await;
+    match rows {
+        Err(e) if watched::missing_table(&e) => Ok(Json(vec![])),
+        rows => rows.map(Json).map_err(problem),
+    }
 }
 
 #[cfg(test)]

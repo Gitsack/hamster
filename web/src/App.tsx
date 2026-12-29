@@ -67,6 +67,7 @@ import { useSetup } from './SetupChecklist'
 import './sidebar.css'
 import './tabs.css'
 import { Playback, MediaActions, PlayCollection, ReadButton } from './Player'
+import { ShowActions } from './ShowPlayback'
 import { asDetail, type RecordData } from './catalog'
 import './tab-bar.css'
 
@@ -704,7 +705,12 @@ function Details({
           }
           controls={(trailer) => (
             <>
-              {item && <MediaActions item={item} />}
+              {item &&
+                (section === 'tvshows' ? (
+                  <ShowActions item={item} context={context} />
+                ) : (
+                  <MediaActions item={item} />
+                ))}
               {item && request && section === 'artists' && item.rows?.some((r) => r.available) && (
                 <PlayCollection
                   title={item.title}
