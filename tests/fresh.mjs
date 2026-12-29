@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
+import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -43,6 +44,7 @@ const env = {
   HAMSTER_JOBS: 'false',
   HAMSTER_NOTIFICATIONS: 'false',
   TMDB_API_KEY: '',
+  ...(await startProviders()),
   HAMSTER_MEDIA_ROOT: join(dir, 'media'),
   HAMSTER_DOWNLOAD_ROOT: join(dir, 'downloads'),
   BIND_ADDR: '127.0.0.1:43338',
@@ -442,6 +444,7 @@ try {
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
+    await checkRequests(api, base, fixtures, viewer, password)
   } finally {
     await fixtures.end()
   }

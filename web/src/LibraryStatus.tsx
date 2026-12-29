@@ -9,19 +9,20 @@ import {
   Plus,
   Send,
   TriangleAlert,
+  X,
 } from 'lucide-react'
 import type { Api } from './api'
 import type { Section } from './types'
+import {
+  askedLabels,
+  mediaTypes,
+  openRequest,
+  statusLabel,
+  type Entry,
+  type RequestSection,
+} from './requestState'
 import './library-status.css'
 
-export type Status = 'available' | 'partial' | 'requested' | 'downloading' | 'missing'
-export type Entry = {
-  status: Status
-  libraryId: string | null
-  downloadId: string | null
-  files: number
-  total: number
-}
 type Defaults = { rootFolderId: string | null; qualityProfileId: string | null } | null
 type Lookup = { items: Record<string, Entry>; defaults: Defaults }
 export type Candidate = {
@@ -35,13 +36,6 @@ export type Candidate = {
   genres?: string[]
 }
 
-const labels: Record<Status, string> = {
-  available: 'In library',
-  partial: 'Partially available',
-  requested: 'Requested',
-  downloading: 'Downloading',
-  missing: 'Missing',
-}
 const icons = {
   available: Check,
   partial: CircleDashed,
@@ -64,7 +58,11 @@ export function useLibraryStatus(request: Api, section: Section, ids: (string | 
         signal
       ),
   })
-  return { items: query.data?.items ?? {}, defaults: query.data?.defaults ?? null }
+  return {
+    items: query.data?.items ?? {},
+    defaults: query.data?.defaults ?? null,
+    checking: query.isLoading,
+  }
 }
 
 /** Where a library state leads: the transfer while it runs, otherwise the entry. */
@@ -83,6 +81,13 @@ export function statusTarget(section: Section, title: string, entry?: Entry) {
       text: 'Open',
       Icon: ArrowUpRight,
     }
+  if (entry?.request)
+    return {
+      href: '#/requests',
+      label: 'View your request for ' + title,
+      text: 'View request',
+      Icon: Send,
+    }
 }
 
 /** A plain statement of state, or with `link` the shortcut to the entry or transfer. */
@@ -94,23 +99,26 @@ export function StatusBadge({
   link?: { section: Section; title: string }
 }) {
   if (!entry) return null
-  const Icon = icons[entry.status]
+  const label = statusLabel(entry)!
+  const declined = label === askedLabels.declined
+  const Icon = declined ? X : icons[entry.status]
+  const status = declined ? 'declined' : entry.status
   const detail =
     entry.status === 'partial' && entry.total > 0 ? ' · ' + entry.files + '/' + entry.total : ''
   const face = (
     <>
       <Icon aria-hidden />
-      {labels[entry.status] + detail}
+      {label + detail}
     </>
   )
   const target = link && statusTarget(link.section, link.title, entry)
   return target ? (
     <a
       className="library-status"
-      data-status={entry.status}
+      data-status={status}
       href={target.href}
-      aria-label={labels[entry.status] + detail + ' · ' + target.label}
-      title={labels[entry.status] + detail + ' · ' + target.text}
+      aria-label={label + detail + ' · ' + target.label}
+      title={label + detail + ' · ' + target.text}
       onClick={(event) => event.stopPropagation()}
     >
       {face}
@@ -118,16 +126,25 @@ export function StatusBadge({
   ) : (
     <span
       className="library-status"
-      data-status={entry.status}
-      title={labels[entry.status] + detail}
+      data-status={status}
+      title={label + detail}
     >
       {face}
     </span>
   )
 }
 
-export function statusLabel(entry?: Entry) {
-  return entry && labels[entry.status]
+/** The member's open request, shown beside the badge when some files are already here. */
+export function RequestBadge({ entry }: { entry?: Entry }) {
+  const asked = openRequest(entry)
+  if (!asked) return null
+  const Icon = asked === 'declined' ? X : asked === 'approved' ? Check : Clock
+  return (
+    <span className="library-status" data-status={asked === 'declined' ? asked : 'requested'}>
+      <Icon aria-hidden />
+      {askedLabels[asked]}
+    </span>
+  )
 }
 
 /** Adds a provider result with the admin's default folder and quality profile. */
@@ -185,11 +202,12 @@ export function useQuickAdd(
  */
 export function useQuickRequest(
   request: Api,
-  section: 'movies' | 'tvshows',
-  onError?: (item: Candidate, message: string) => void
+  section: RequestSection,
+  onError?: (item: Candidate, message: string) => void,
+  onRequested?: (item: Candidate) => void
 ) {
   const cache = useQueryClient()
-  const media = section === 'movies' ? 'movie' : 'tv'
+  const media = mediaTypes[section]
   return useMutation({
     mutationFn: async (item: Candidate) => {
       const target = media + '/' + encodeURIComponent(item.providerId!)
@@ -222,8 +240,10 @@ export function useQuickRequest(
         throw saved ?? error
       }
     },
-    onSuccess: () => {
-      void cache.invalidateQueries({ queryKey: ['library-status', section] })
+    // After a failure too: another tab may already have asked for this title.
+    onSettled: () => void cache.invalidateQueries({ queryKey: ['library-status', section] }),
+    onSuccess: (_, item) => {
+      onRequested?.(item)
       for (const queryKey of [['explore'], ['recommendations'], ['similar']])
         void cache.invalidateQueries({ queryKey, refetchType: 'none' })
     },
@@ -237,6 +257,7 @@ export function StatusAction({
   entry,
   add,
   busy,
+  busyLabel,
   compact,
   verb = 'Add',
 }: {
@@ -245,6 +266,7 @@ export function StatusAction({
   entry?: Entry
   add?: () => void
   busy?: boolean
+  busyLabel?: string
   compact?: boolean
   /** Request for household members, who go through approval. */
   verb?: 'Add' | 'Request'
@@ -263,7 +285,11 @@ export function StatusAction({
       className={'status-action primary' + (compact ? ' compact' : '')}
       aria-label={verb + ' ' + title}
       title={
-        verb === 'Add' ? 'Add with the default quality profile' : 'Ask an administrator to add this'
+        verb === 'Add'
+          ? 'Add with the default quality profile'
+          : section === 'tvshows'
+            ? 'Ask an administrator to add all regular seasons'
+            : 'Ask an administrator to add this'
       }
       disabled={busy}
       onClick={(event) => {
@@ -272,7 +298,7 @@ export function StatusAction({
       }}
     >
       {verb === 'Add' ? <Plus aria-hidden /> : <Send aria-hidden />}
-      {!compact && <span>{busy ? (verb === 'Add' ? 'Adding…' : 'Requesting…') : verb}</span>}
+      {!compact && <span>{busy ? (busyLabel ?? (verb === 'Add' ? 'Adding…' : 'Requesting…')) : verb}</span>}
     </button>
   )
 }

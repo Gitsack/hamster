@@ -131,7 +131,7 @@ dialog.workspace[open] {
   }
 }
 @container (max-width: 450px) {
-  .detail-controls .catalog-actions > :is(button:not(.primary), a) {
+  .detail-controls .catalog-actions > :is(button:not(.primary), a):not(.status-action) {
     display: inline-flex;
     padding: 0;
     height: 36px;
@@ -144,13 +144,17 @@ dialog.workspace[open] {
   }
 }
 @container (max-width: 310px) {
-  .detail-controls .catalog-actions > button.primary {
+  .detail-controls .catalog-actions > button.primary:not(.status-action) {
     width: 36px;
     flex: none;
     padding: 0;
     gap: 0;
     font-size: 0;
   }
+}
+/* Request keeps its label on phones, so the other actions wrap when space runs out. */
+.detail-controls .catalog-actions:has(> .status-action) {
+  flex-wrap: wrap;
 }
 .item-actions button[aria-pressed='true'] {
   color: var(--accent);

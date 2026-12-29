@@ -362,9 +362,20 @@
 .settings-view > section + section {
   margin-top: 32px;
 }
-.library-search > input {
-  width: 100%;
-  margin: 12px auto 16px;
+.library-search > .discover-search {
+  margin: 12px 0 16px;
+}
+.library-search > h2,
+.title-lookup > h2 {
+  margin-block: 20px 8px;
+  font-size: 16px;
+}
+.library-search > a > .availability {
+  flex: none;
+  margin-left: auto;
+}
+.library-search > button {
+  margin-top: 8px;
 }
 .library-search > a > .catalog-cover {
   width: 36px;

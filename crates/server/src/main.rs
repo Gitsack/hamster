@@ -103,6 +103,7 @@ fn app(
         .merge(hamster_artwork::router())
         .merge(hamster_editions::router())
         .merge(hamster_jobs::router())
+        .merge(hamster_discovery::search_router())
         .merge(
             hamster_admin::router()
                 .merge(hamster_imports::router())

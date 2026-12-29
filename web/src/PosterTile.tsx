@@ -3,7 +3,8 @@ import type { Api } from './api'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
 import { CoverPreview } from './TrailerButton'
-import { StatusAction, StatusBadge, statusLabel, type Entry } from './LibraryStatus'
+import { StatusAction, StatusBadge } from './LibraryStatus'
+import { statusLabel, type Entry } from './requestState'
 import './poster-tile.css'
 
 type Props = {
