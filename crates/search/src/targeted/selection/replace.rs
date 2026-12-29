@@ -31,6 +31,11 @@ impl Subject {
             episode,
         }
     }
+    fn item(self) -> Uuid {
+        match self {
+            Self::Movie(id) | Self::Album(id) | Self::Book(id) | Self::Episode { id, .. } => id,
+        }
+    }
     fn of(claim: &Claim) -> Option<Self> {
         claim
             .movie_id
@@ -137,6 +142,7 @@ async fn find_and_send(pool: &PgPool, user: &User, subject: Subject) -> Result<N
         let req = Request {
             automation: None,
             unattended: true,
+            skip_paused: false,
             download_client_id: None,
             quality_profile_id: None,
             confirm_token,
@@ -222,6 +228,14 @@ pub async fn replace_download(
     automatic: bool,
 ) -> Result<Value, Error> {
     let mut claim = recovery::claim(pool, id).await?;
+    // The same order as in a scheduled check: claim first, then look for a pause.
+    if automatic && let Some(item) = Subject::of(&claim).map(Subject::item) {
+        let paused = automation::pause::active(pool, item).await;
+        if !matches!(paused, Ok(false)) {
+            recovery::release(pool, id).await;
+            return paused.map(|_| json!({"outcome":"paused"}));
+        }
+    }
     let result = attempt(pool, user, &mut claim, automatic).await;
     if let Err((_, Json(body))) = &result {
         // Nobody sees the error of an automatic attempt, so leave it on the row.

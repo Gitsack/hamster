@@ -1309,3 +1309,100 @@ async fn stalls_are_flagged_from_watched_time_and_cleared_when_unsure() {
     assert_eq!(row["severity"], "warning");
     server.abort();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
+async fn rows_say_whether_automatic_retries_run() {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    for table in [
+        "downloads",
+        "movies",
+        "tv_shows",
+        "episodes",
+        "app_settings",
+        "download_clients",
+        "history",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS INCLUDING INDEXES)"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::raw_sql(
+        "INSERT INTO movies(title,requested,has_file,created_at) VALUES('River',true,false,now()),('Arrived',true,true,now()),('Unasked',false,false,now());
+        INSERT INTO tv_shows(title,created_at) VALUES('Skyline',now());
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,requested,created_at)
+          SELECT id,id,1,1,'Pilot',true,now() FROM tv_shows;
+        INSERT INTO downloads(title,status,error_message,movie_id,created_at,completed_at)
+          SELECT title,'failed','Repair failed',id,now(),now() FROM movies;
+        INSERT INTO downloads(title,status,nzb_info,episode_id,created_at)
+          SELECT 'Skyline','downloading','{\"stalled\":true,\"idle\":{\"seconds\":7260,\"at\":0}}',id,now() FROM episodes;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rows = async |user: Extension<User>| {
+        let mut found = HashMap::new();
+        for page in [
+            queue(State(pool.clone()), user.clone()).await.unwrap().0,
+            failed(State(pool.clone()), user).await.unwrap().0,
+        ] {
+            for row in page.as_array().unwrap() {
+                found.insert(row["title"].as_str().unwrap().to_owned(), row.clone());
+            }
+        }
+        found
+    };
+    let set = async |sql: &str| {
+        sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    };
+    // Nothing retries by itself in Manual or Assisted, so there is nothing to pause.
+    let mode = |mode: &str| {
+        format!(
+            "DELETE FROM app_settings WHERE key='searchAutomation';
+             INSERT INTO app_settings(key,value,created_at) VALUES('searchAutomation','{{\"rules\":{{\"movies\":{{\"mode\":\"{mode}\"}},\"tvshows\":{{\"mode\":\"{mode}\"}}}}}}',now())"
+        )
+    };
+    set(&mode("assisted")).await;
+    assert!(
+        rows(operator())
+            .await
+            .values()
+            .all(|r| r["retries"].is_null())
+    );
+    // The schedule acts on failures of requested titles without a file, not on a running job.
+    set(&mode("automatic")).await;
+    let now = rows(operator()).await;
+    assert_eq!(now.len(), 4);
+    assert_eq!(now["River"]["retries"], json!({"paused":false}));
+    for title in ["Arrived", "Unasked", "Skyline"] {
+        assert!(now[title]["retries"].is_null(), "{title}");
+    }
+    // Automatic replacement also covers stalled and unrequested ones.
+    set("INSERT INTO app_settings(key,value,created_at) VALUES('downloadRecovery','{\"autoRetry\":true}',now())").await;
+    let now = rows(operator()).await;
+    for title in ["River", "Unasked", "Skyline"] {
+        assert_eq!(now[title]["retries"], json!({"paused":false}), "{title}");
+    }
+    assert!(now["Arrived"]["retries"].is_null());
+    // A pause shows until it is resumed, also when nothing would retry right now.
+    set("DELETE FROM app_settings;
+        INSERT INTO app_settings(key,value,created_at) SELECT 'retryPause:'||id,'{\"by\":\"Sam\"}'::jsonb,now() FROM movies WHERE title='River'
+          UNION ALL SELECT 'retryPause:'||id,'{\"by\":\"Sam\"}'::jsonb,now() FROM episodes").await;
+    let now = rows(operator()).await;
+    assert_eq!(now["River"]["retries"]["paused"], true);
+    assert_eq!(now["River"]["retries"]["by"], "Sam");
+    assert!(now["River"]["retries"]["running"].is_null());
+    // The paused title's own job keeps running, and says so.
+    assert_eq!(now["Skyline"]["retries"]["running"], "the download client");
+    assert!(now["Unasked"]["retries"].is_null());
+    // Members do not learn who paused what.
+    let member = json!([{"title":"River","retries":{"paused":true,"by":"Sam"}}]);
+    assert_eq!(for_member(member), json!([{"title":"River"}]));
+}

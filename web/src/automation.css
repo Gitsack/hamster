@@ -152,3 +152,27 @@
     flex-wrap: wrap;
   }
 }
+.automation-paused {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.automation-paused h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.automation-paused h2 svg {
+  color: var(--amber);
+}
+.automation-paused h2 span {
+  font-size: 13px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.automation-paused .automation-decision {
+  padding-bottom: 14px;
+}
+.automation-paused .automation-decision + .automation-decision {
+  margin-top: -10px;
+}

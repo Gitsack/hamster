@@ -136,7 +136,13 @@ pub fn scoped(sql: &str, user: &User, position: u8) -> String {
 fn for_member(mut rows: Value) -> Value {
     for row in rows.as_array_mut().into_iter().flatten() {
         if let Some(row) = row.as_object_mut() {
-            for key in ["downloadClient", "stallHint", "recovery", "replacing"] {
+            for key in [
+                "downloadClient",
+                "stallHint",
+                "recovery",
+                "replacing",
+                "retries",
+            ] {
                 row.remove(key);
             }
         }

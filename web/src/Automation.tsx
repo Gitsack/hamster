@@ -4,6 +4,7 @@ import { BookOpen, Disc3, Film, Tv, RefreshCw, Search, ArrowRight } from 'lucide
 import type { Context } from './Tools'
 import { formatDate } from './formatDate'
 import Recovery from './Recovery'
+import PausedRetries from './PausedRetries'
 import './automation.css'
 
 const libraries = [
@@ -270,14 +271,16 @@ export default function Automation({ context }: { context: Context }) {
         </p>
         <p>
           A paused download waits until you resume it, even if it fails in the meantime. Only
-          qBittorrent shows when someone pauses a torrent that has already failed. With other torrent
-          clients, switch the library to Assisted to stop retries.
+          qBittorrent shows when someone pauses a torrent that has already failed. In every other
+          case, choose Pause retries on the failed download in{' '}
+          <a href="#/tools/activity/failed">Activity</a>. It stops one title and nothing else.
         </p>
         <p>
           Pausing the <a href="#/tools/system/tasks">download monitor</a> pauses scheduled searches.
           Manually previewing checks one item without sending it.
         </p>
       </details>
+      <PausedRetries context={context} />
       <Recovery context={context} />
       <div className="automation-heading">
         <h2>Recent checks</h2>

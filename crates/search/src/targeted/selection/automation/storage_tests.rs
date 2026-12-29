@@ -7,12 +7,12 @@ use std::sync::{
 };
 
 const DISK: &str = "Unpacking failed, write error or disk is full?";
-const ONE: &str = "River.2024.1080p.WEB-ONE";
+pub(super) const ONE: &str = "River.2024.1080p.WEB-ONE";
 
-const KINDS: [&str; 5] = ["sabnzbd", "nzbget", "transmission", "deluge", "qbittorrent"];
+pub(super) const KINDS: [&str; 5] = ["sabnzbd", "nzbget", "transmission", "deluge", "qbittorrent"];
 
 #[derive(Clone, Debug, PartialEq)]
-struct Job {
+pub(super) struct Job {
     id: String,
     /// What was sent: the same for the same release.
     content: String,
@@ -25,7 +25,7 @@ struct Job {
 
 /// Follows the source code of each client where it decides about duplicates.
 #[derive(Default)]
-struct Client {
+pub(super) struct Client {
     jobs: Mutex<Vec<Job>>,
     /// Downloads that really started.
     sent: Mutex<usize>,
@@ -36,9 +36,13 @@ struct Client {
     /// qBittorrent before 5.0 says "paused" instead of "stopped".
     old: AtomicBool,
     /// The indexer no longer lists the best release.
-    gone: AtomicBool,
+    pub(super) gone: AtomicBool,
 }
 impl Client {
+    /// A client without any job.
+    pub(super) fn clear(&self) {
+        self.jobs.lock().unwrap().clear();
+    }
     /// Someone presses pause or resume. A failed torrent stays failed when it is paused.
     fn press(&self, pause: bool) {
         let mut jobs = self.jobs.lock().unwrap();
@@ -50,7 +54,7 @@ impl Client {
             (false, _) => "Downloading",
         };
     }
-    fn jobs(&self) -> Vec<Job> {
+    pub(super) fn jobs(&self) -> Vec<Job> {
         self.jobs.lock().unwrap().clone()
     }
     fn add(&self, id: &str, content: &str, name: &str, state: &'static str) {
@@ -256,14 +260,14 @@ impl Client {
     }
 }
 
-struct Lab {
-    pool: PgPool,
-    client: Arc<Client>,
-    server: tokio::task::JoinHandle<()>,
+pub(super) struct Lab {
+    pub(super) pool: PgPool,
+    pub(super) client: Arc<Client>,
+    pub(super) server: tokio::task::JoinHandle<()>,
 }
 
 /// One wanted movie, four usable releases and one download client.
-async fn lab(pool: &PgPool, kind: &str) -> Result<Lab, sqlx::Error> {
+pub(super) async fn lab(pool: &PgPool, kind: &str) -> Result<Lab, sqlx::Error> {
     let torrent = !matches!(kind, "sabnzbd" | "nzbget");
     let client = Arc::new(Client::default());
     let seen = client.clone();
@@ -355,7 +359,7 @@ async fn lab(pool: &PgPool, kind: &str) -> Result<Lab, sqlx::Error> {
 
 impl Lab {
     /// One scheduled check, long after the last one. Returns the release it sent.
-    async fn check(&self) -> Option<String> {
+    pub(super) async fn check(&self) -> Option<String> {
         sqlx::query("UPDATE app_settings SET updated_at=now()-interval '2 days' WHERE key LIKE 'searchAttempt:%'")
             .execute(&self.pool).await.unwrap();
         let before = self.sent();
@@ -366,11 +370,11 @@ impl Lab {
         assert!(self.sent() > before);
         title
     }
-    fn sent(&self) -> usize {
+    pub(super) fn sent(&self) -> usize {
         *self.client.sent.lock().unwrap()
     }
     /// The client ran out of storage, and the monitor saw it this long ago.
-    async fn lose_disk(&self, kind: &str, minutes: i32) {
+    pub(super) async fn lose_disk(&self, kind: &str, minutes: i32) {
         self.client.set("Failed");
         if kind == "qbittorrent" {
             self.client.log("River", 0, "No space left on device");
@@ -392,7 +396,7 @@ impl Lab {
         assert_eq!(changed.rows_affected(), 1);
     }
     /// The latest failure was this long ago, and all others before it.
-    async fn wait(&self, minutes: i32) {
+    pub(super) async fn wait(&self, minutes: i32) {
         sqlx::query(
             "UPDATE downloads SET updated_at=least(updated_at,now()-make_interval(mins=>$1+1))",
         )
@@ -458,7 +462,7 @@ impl Lab {
         assert_eq!(self.check().await.as_deref(), Some(ONE), "{kind}");
         assert_eq!(self.sent(), sent + 1);
     }
-    async fn attempt(&self) -> (String, Option<String>) {
+    pub(super) async fn attempt(&self) -> (String, Option<String>) {
         sqlx::query_as("SELECT value->>'phase',value->>'message' FROM app_settings WHERE key LIKE 'searchAttempt:%'")
             .fetch_one(&self.pool).await.unwrap()
     }

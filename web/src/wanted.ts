@@ -25,6 +25,8 @@ export type Wanted = {
   seasonTotal: number
   downloading: boolean
   search: Check | null
+  /** An administrator paused its automatic retries. */
+  paused?: boolean | null
   quality?: string
   cutoff?: string
 }

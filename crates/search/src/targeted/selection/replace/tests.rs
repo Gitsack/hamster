@@ -446,3 +446,72 @@ async fn nothing_is_started_until_the_client_confirms_the_stop() -> Result<(), s
     f.server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn pause_stops_automatic_replacement_only() -> Result<(), sqlx::Error> {
+    let (pool, _serial) = automation::temporary_library().await?;
+    let f = fixture(&pool).await?;
+    sqlx::query("INSERT INTO app_settings(key,value,created_at) VALUES($1,$2,now())")
+        .bind(recovery::CONFIG)
+        .bind(json!({"autoRetry":true,"maxAttempts":3,"delayMinutes":30,"stallMinutes":120,"owner":f.user.id,"enabledAt":0}))
+        .execute(&pool).await?;
+    let id = f
+        .download(
+            "River.2024.1080p.WEB-ONE",
+            "failed",
+            "Repair failed",
+            json!({}),
+        )
+        .await;
+    let config = Recovery::load(&pool).await?;
+    assert_eq!(recovery::due(&pool, &config).await?, Some(id));
+    sqlx::query(
+        "INSERT INTO app_settings(key,value,created_at) VALUES('retryPause:'||$1::text,'{}',now())",
+    )
+    .bind(f.movie)
+    .execute(&pool)
+    .await?;
+    assert_eq!(retry_next(&pool).await.unwrap(), None);
+    // Paused after the schedule picked it.
+    assert_eq!(
+        replace_download(&pool, &f.user, id, true).await.unwrap()["outcome"],
+        "paused"
+    );
+    assert_eq!(
+        (
+            f.count("blacklisted_releases").await,
+            f.count("downloads WHERE nzb_info ? 'replacing'").await
+        ),
+        (0, 0)
+    );
+    // Neither is a stalled download replaced. Its job stays in the client.
+    sqlx::query("UPDATE downloads SET status='downloading',completed_at=NULL,nzb_info='{\"stalled\":true,\"idle\":{\"seconds\":7260,\"at\":0}}'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(retry_next(&pool).await.unwrap(), None);
+    assert_eq!(
+        replace_download(&pool, &f.user, id, true).await.unwrap()["outcome"],
+        "paused"
+    );
+    assert_eq!(f.calls(), Vec::<String>::new());
+    assert_eq!(f.count("downloads WHERE status='downloading' AND nzb_info @> '{\"stalled\":true}' AND NOT nzb_info ? 'replacing'").await, 1);
+    // The button in Activity still works.
+    assert_eq!(f.go(id).await.unwrap()["outcome"], "grabbed");
+    assert_eq!(f.calls().len(), 1);
+    // Without the pause, the same stall is replaced.
+    sqlx::raw_sql("DELETE FROM downloads; DELETE FROM history; DELETE FROM blacklisted_releases; DELETE FROM app_settings WHERE key LIKE 'retryPause:%'").execute(&pool).await?;
+    f.download(
+        "River.2024.1080p.WEB-TWO",
+        "downloading",
+        "",
+        json!({"stalled":true,"idle":{"seconds":7260,"at":0}}),
+    )
+    .await;
+    assert_eq!(
+        retry_next(&pool).await.unwrap().unwrap()["outcome"],
+        "grabbed"
+    );
+    f.server.abort();
+    Ok(())
+}

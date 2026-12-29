@@ -833,3 +833,52 @@ a.activity-note:hover {
     padding-inline: 10px;
   }
 }
+
+/* A paused title says so on every failure it has. */
+.activity-retries {
+  display: flex;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--dim);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.activity-retries > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--amber);
+}
+.activity-retries p {
+  flex: 1;
+  min-width: 0;
+}
+.activity-retries strong {
+  font-size: inherit;
+  color: var(--ink);
+}
+.activity-retries button {
+  flex-shrink: 0;
+  height: 32px;
+  font-size: 12px;
+}
+@container (max-width:620px) {
+  .activity-retries {
+    align-items: start;
+    flex-wrap: wrap;
+  }
+  .activity-retries > svg {
+    margin-top: 2px;
+  }
+  .activity-retries p {
+    flex-basis: calc(100% - 30px);
+  }
+  .activity-retries button {
+    min-height: 40px;
+    margin-left: 22px;
+  }
+}

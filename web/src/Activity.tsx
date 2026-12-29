@@ -29,6 +29,7 @@ import {
   FolderSearch,
   Download,
   Repeat2,
+  TimerOff,
 } from 'lucide-react'
 import type { Api } from './api'
 import { useActivityCounts, type Counts } from './DownloadSummary'
@@ -47,6 +48,10 @@ import {
   historyScope,
   transferCover,
   runBatch,
+  retryItem,
+  pausedMessage,
+  resumedMessage,
+  type PauseReply,
 } from './queue'
 import { ReleaseDialog } from './ReleaseDialog'
 import { useSetup } from './SetupChecklist'
@@ -209,6 +214,7 @@ export function EntryRow({
   search,
   replace,
   replacing,
+  retries,
 }: {
   row: Entry
   admin: boolean
@@ -221,6 +227,8 @@ export function EntryRow({
   search: (item: { target?: Target; title: string }) => void
   replace?: (row: Entry) => void
   replacing?: boolean
+  /** Pauses or resumes automatic retries of the row's title. */
+  retries?: (row: Entry, title: string, pause: boolean) => void
 }) {
   const media = mediaTarget(row.media)
   const source = row.title || row.sourceTitle
@@ -367,6 +375,35 @@ export function EntryRow({
                 Choose a release
               </button>
             )}
+            {retries && row.retries?.paused === false && (
+              <button
+                className="activity-find"
+                disabled={busy || looking}
+                aria-label={'Pause retries · ' + title}
+                onClick={() => retries(row, title, true)}
+              >
+                <TimerOff />
+                Pause retries
+              </button>
+            )}
+          </div>
+        )}
+        {retries && manage && row.retries?.paused && (
+          <div className="activity-retries">
+            <TimerOff />
+            <p>
+              <strong>Automatic retries paused</strong> by {row.retries.by},{' '}
+              {formatDate(row.retries.at, 'relative')}. Hamster sends no other release of this{' '}
+              {row.episodeId ? 'episode' : 'title'} until you resume or choose one.
+              {row.retries.running && ' Its download in ' + row.retries.running + ' keeps running.'}
+            </p>
+            <button
+              disabled={busy}
+              aria-label={'Resume retries · ' + title}
+              onClick={() => retries(row, title, false)}
+            >
+              Resume retries
+            </button>
           </div>
         )}
         {admin && importIssue && (
@@ -710,6 +747,23 @@ export default function Activity({ request, writable, user }: Props) {
       requestAnimationFrame(() => outcome.current?.focus())
     })
   }
+  function retries(row: Entry, title: string, pause: boolean) {
+    const id = retryItem(row)
+    if (!manage || !id) return
+    void run(async () => {
+      const reply = await request<PauseReply>(
+        'automation/pauses/' + id,
+        undefined,
+        undefined,
+        pause ? 'PUT' : 'DELETE'
+      )
+      void cache.invalidateQueries({ queryKey: ['retry-pauses', user.id] })
+      setResult(pause ? pausedMessage(title, !!row.episodeId, reply) : resumedMessage(title))
+    }).finally(() =>
+      // The pressed button is replaced by its counterpart.
+      requestAnimationFrame(() => outcome.current?.focus())
+    )
+  }
   function batch(jobs: Entry[], action: 'pause' | 'resume') {
     const verb = action === 'pause' ? 'Pause' : 'Resume'
     if (!manage || !confirm(verb + ' ' + jobs.length + ' matching downloads?')) return
@@ -740,6 +794,8 @@ export default function Activity({ request, writable, user }: Props) {
     )
       return
     const group = undoing || restore ? 'all' : overview ? 'attention' : severity
+    const shown = [...(rows.data?.data ?? []), ...(attention.data?.data ?? [])]
+    const paused = !restore && shown.some((row) => ids.includes(row.id) && row.retries?.paused)
     void run(async () => {
       const { count } = await request<{ count: number }>('queue/clear-failed?severity=' + group, {
         ids,
@@ -751,7 +807,8 @@ export default function Activity({ request, writable, user }: Props) {
         verb +
           count +
           (ids.length === 1 ? ' failure.' : ' of ' + ids.length + ' failures.') +
-          (count < ids.length ? ' The queue changed. Check the refreshed list.' : '')
+          (count < ids.length ? ' The queue changed. Check the refreshed list.' : '') +
+          (paused ? ' Automatic retries stay paused. Resume them in Automation.' : '')
       )
     })
   }
@@ -802,7 +859,7 @@ export default function Activity({ request, writable, user }: Props) {
   const render = (row: Entry) => (
     <EntryRow
       key={row.id}
-      {...{ row, manage, busy, archived, change, archive, replace }}
+      {...{ row, manage, busy, archived, change, archive, replace, retries }}
       replacing={replacing === row.id}
       admin={user.isAdmin}
       scoped={!!scope || (history && !!term && !mediaTarget(row.media))}

@@ -11,6 +11,9 @@ import {
   canReplace,
   replaceLabel,
   duration,
+  retryItem,
+  pausedMessage,
+  resumedMessage,
 } from './src/queue.ts'
 
 const episode = {
@@ -196,4 +199,21 @@ test('failed and stalled transfers offer a replacement, others do not', () => {
 test('durations read naturally', () => {
   const texts = [0, 1800, 3600, 7300, 86400, 200000].map(duration)
   assert.deepEqual(texts, ['1 minute', '30 minutes', '1 hour', '2 hours', '1 day', '2 days'])
+})
+
+test('a retry pause names one title and what it leaves running', () => {
+  assert.equal(retryItem({ ...episode, episodeId: 'e3' }), 'e3')
+  // Without its episode, a row must not offer to pause the whole show.
+  assert.equal(retryItem(episode), undefined)
+  assert.equal(retryItem({ ...movie, media: { movieId: 'm1' } }), 'm1')
+  assert.equal(
+    pausedMessage('Blue', false, { sending: false, running: null }),
+    'Automatic retries paused for Blue. Other titles continue.'
+  )
+  assert.equal(
+    pausedMessage('The Harbor', true, { running: 'Office' }),
+    'Automatic retries paused for The Harbor. Its download in Office keeps running. Other episodes and titles continue.'
+  )
+  assert.match(pausedMessage('Blue', false, { sending: true, running: 'Office' }), /already being sent/)
+  assert.match(resumedMessage('Blue'), /resumed for Blue/)
 })

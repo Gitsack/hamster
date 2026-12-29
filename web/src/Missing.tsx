@@ -29,6 +29,8 @@ type Run = {
   done: number
   found: number
   sent: number
+  /** Left out because their automatic retries are paused. */
+  paused: number
   current: string | null
   message: string | null
 }
@@ -107,11 +109,15 @@ function Row({
               ? 'Searching…'
               : row.downloading
                 ? 'Downloading'
-                : check
-                  ? ['Last searched ' + formatDate(check.checkedAt, 'relative'), !match && result]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : 'Not searched yet'}
+                : [
+                    row.paused && !upgrade && 'Automatic retries paused',
+                    check
+                      ? 'Last searched ' + formatDate(check.checkedAt, 'relative')
+                      : 'Not searched yet',
+                    !match && result,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
           </small>
         )}
       </div>
@@ -351,6 +357,12 @@ export default function Missing({ context }: { context: Context }) {
                   : 'Searched ' + progress.done + ' of ' + progress.total}
                 {' · ' + (progress.found - progress.sent) + ' to review'}
                 {!!progress.sent && ' · ' + progress.sent + ' sent'}
+                {!!progress.paused && (
+                  <>
+                    {' · ' + progress.paused + ' skipped, '}
+                    <a href="#/tools/automation">retries paused</a>
+                  </>
+                )}
               </span>
               {running && <progress max={progress.total} value={progress.done} />}
               {progress.message && <span role="alert">Stopped. {progress.message}</span>}
@@ -360,7 +372,8 @@ export default function Missing({ context }: { context: Context }) {
             <p className="wanted-hint">
               A run checks up to {RUN_LIMIT} titles, longest unchecked first. Libraries set to{' '}
               <a href="#/tools/automation">Automatic</a> send matches to your client. Others wait
-              for your review.
+              for your review. Titles with paused retries are skipped, but you can search each one by
+              itself.
             </p>
           )}
           <div className="wanted-groups">

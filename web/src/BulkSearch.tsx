@@ -11,6 +11,8 @@ const PAUSE = 1000
 
 type Match = {
   found: boolean
+  /** Left out, because an administrator paused its automatic retries. */
+  paused?: boolean
   message?: string
   confirmToken?: string
   client?: { name: string }
@@ -25,6 +27,7 @@ type Row =
   | { state: 'checking' | 'sending' | 'queued' }
   | { state: 'match'; match: Match }
   | { state: 'none'; text: string }
+  | { state: 'paused' }
   | { state: 'failed'; text: string }
 
 /** Finds one release per title. Nothing is downloaded until the match is confirmed. */
@@ -50,15 +53,18 @@ export function BulkSearch({
   const path = (id: string) => section + '/' + id + '/search'
   const reason = (e: unknown) => (e instanceof Error ? e.message : 'Check the server connection.')
 
-  async function check(id: string, signal?: AbortSignal) {
+  /** The run leaves out paused titles. Checking one by itself does not. */
+  async function check(id: string, skipPaused: boolean, signal?: AbortSignal) {
     set(id, { state: 'checking' })
     try {
-      const match = await request<Match>(path(id), {}, signal)
+      const match = await request<Match>(path(id), skipPaused ? { skipPaused } : {}, signal)
       set(
         id,
         match.found && match.release
           ? { state: 'match', match }
-          : { state: 'none', text: match.message || 'No eligible release.' }
+          : match.paused
+            ? { state: 'paused' }
+            : { state: 'none', text: match.message || 'No eligible release.' }
       )
     } catch (e) {
       if (!signal?.aborted) set(id, { state: 'failed', text: reason(e) })
@@ -71,7 +77,7 @@ export function BulkSearch({
       for (const [index, item] of batch.entries()) {
         if (index) await new Promise((resolve) => setTimeout(resolve, PAUSE))
         if (abort.signal.aborted) return
-        await check(item.id, abort.signal)
+        await check(item.id, true, abort.signal)
       }
       if (!abort.signal.aborted) setFinished(true)
     })()
@@ -87,7 +93,9 @@ export function BulkSearch({
     return row?.state === 'match' ? [{ id, match: row.match }] : []
   })
   const sending = Object.values(rows).some((row) => row.state === 'sending')
-  const checked = Object.values(rows).filter((row) => row.state !== 'checking').length
+  const paused = Object.values(rows).filter((row) => row.state === 'paused').length
+  const checked = Object.values(rows).filter((row) => row.state !== 'checking').length - paused
+  const left = paused ? ' Skipped ' + paused + ' with paused retries.' : ''
   async function download(chosen: typeof matches) {
     let failed = false
     for (const { id, match } of chosen) {
@@ -123,12 +131,14 @@ export function BulkSearch({
           {closing
             ? 'Closing after this download. The remaining matches are not sent.'
             : finished
-              ? 'Checked ' + batch.length + '. Review the matches before downloading.'
+              ? 'Checked ' + checked + '.' + left + ' Review the matches before downloading.'
               : 'Checked ' +
                 checked +
                 ' of ' +
-                batch.length +
-                '. Keep this open until it finishes.'}
+                (batch.length - paused) +
+                '.' +
+                left +
+                ' Keep this open until it finishes.'}
         </p>
         {items.length > batch.length && (
           <p>
@@ -137,7 +147,9 @@ export function BulkSearch({
           </p>
         )}
         {section === 'tvshows' && (
-          <p>Each show is checked for its first missing requested episode.</p>
+          <p>
+            Each show is checked for its first missing requested episode whose retries are not paused.
+          </p>
         )}
         {finished && matches.length > 1 && (
           <button className="primary" disabled={sending} onClick={() => void download(matches)}>
@@ -175,6 +187,8 @@ export function BulkSearch({
                         ? 'Waiting'
                         : row.state === 'none'
                           ? row.text
+                          : row.state === 'paused'
+                            ? 'Skipped, automatic retries paused'
                           : row.state === 'queued'
                             ? 'Added to queue'
                             : row.state === 'sending'
@@ -197,12 +211,20 @@ export function BulkSearch({
                   <LoaderCircle className="spin" />
                 )}
                 {row?.state === 'queued' && <CheckCircle2 className="complete" />}
+                {finished && row?.state === 'paused' && (
+                  <button
+                    aria-label={'Check ' + item.title + ' anyway'}
+                    onClick={() => void check(item.id, false)}
+                  >
+                    Check anyway
+                  </button>
+                )}
                 {finished && row?.state === 'failed' && (
                   <button
                     className="icon"
                     aria-label={'Check ' + item.title + ' again'}
                     title="Check again"
-                    onClick={() => void check(item.id)}
+                    onClick={() => void check(item.id, false)}
                   >
                     <RefreshCw />
                   </button>

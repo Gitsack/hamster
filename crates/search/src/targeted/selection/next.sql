@@ -10,6 +10,9 @@ WHERE c.section=ANY($1) AND c.profile_id IS NOT NULL
            WHEN c.file_id IS NOT NULL THEN interval '1 day'
            WHEN a.value->>'phase'='suggested' THEN interval '6 hours'
            ELSE interval '30 minutes' END)))
+    -- An administrator paused retries of this title. Upgrades keep their own schedule.
+    AND ($3 IS NOT NULL OR c.file_id IS NOT NULL
+         OR NOT EXISTS (SELECT FROM app_settings p WHERE p.key='retryPause:'||c.item_id))
     -- The client's storage failed ($5), not the release. Wait 30 minutes, then 1, 2, 4 and at
     -- most 6 hours, because every try during an outage can cost a whole download.
     AND ($3 IS NOT NULL OR NOT EXISTS (SELECT FROM (

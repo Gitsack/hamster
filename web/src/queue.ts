@@ -16,6 +16,8 @@ export type Entry = {
   stallHint?: string
   replacing?: boolean
   recovery?: { outcome: string; message: string }
+  /** Set where Hamster retries the title by itself, or would if that were not paused. */
+  retries?: { paused: boolean; at?: string; by?: string; running?: string | null }
   severity?: string
   errorMessage?: string
   sourceTitle?: string
@@ -168,6 +170,29 @@ export function replaceLabel(row: Entry) {
   if (!linked) return 'Block release'
   // 'kept' means an automatic attempt changed nothing yet.
   return row.recovery && row.recovery.outcome !== 'kept' ? 'Look again' : 'Block and try another'
+}
+
+/** What a retry pause applies to: one episode, never its show. */
+export function retryItem(row: Entry) {
+  const media = row.media
+  return row.episodeId || media?.movieId || media?.albumId || media?.bookId
+}
+
+export type PauseReply = { sending?: boolean; running?: string | null }
+/** Says what stopped, and what did not. */
+export function pausedMessage(title: string, episode: boolean, reply: PauseReply) {
+  return [
+    'Automatic retries paused for ' + title + '.',
+    reply.sending
+      ? 'One release was already being sent and can still arrive.'
+      : reply.running && 'Its download in ' + reply.running + ' keeps running.',
+    episode ? 'Other episodes and titles continue.' : 'Other titles continue.',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+export function resumedMessage(title: string) {
+  return 'Automatic retries resumed for ' + title + '. The next one can start within minutes.'
 }
 
 export function duration(seconds: number) {

@@ -90,10 +90,12 @@ async fn combined(
         .fetch_one(&pool)
         .await
         .map_err(db)?;
-    // Search results name releases, indexers and clients. Only administrators see those.
+    // Search results name releases, indexers and clients. Only administrators see those, and
+    // what one of them paused.
     if !user.is_admin {
         for row in page["items"].as_array_mut().into_iter().flatten() {
             row["search"] = Value::Null;
+            row["paused"] = Value::Null;
         }
     }
     Ok(Json(page))
