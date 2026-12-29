@@ -28,7 +28,14 @@ export function useActivityCounts(request: Api, user: User) {
   })
 }
 
-export function DownloadSummary({ context, stuck }: { context: Context; stuck?: string[] }) {
+export function DownloadSummary({
+  context,
+  alerts = true,
+}: {
+  context: Context
+  /** False where the same problems are already listed next to it. */
+  alerts?: boolean
+}) {
   const { request, user } = context
   const counts = useActivityCounts(context.request, context.user)
   const activity = counts.data
@@ -97,22 +104,21 @@ export function DownloadSummary({ context, stuck }: { context: Context; stuck?: 
           {activity.importing > 0 && (
             <a href="#/tools/activity/importing">{activity.importing} importing</a>
           )}
-          {activity.failed > 0 && (
+          {alerts && activity.failed > 0 && (
             <a className="attention" href="#/tools/activity/failed?severity=attention">
               {activity.failed} failed download{activity.failed === 1 ? '' : 's'}
             </a>
           )}
-          {!!activity.stalled && (
+          {alerts && !!activity.stalled && (
             <a className="attention" href="#/tools/activity">
               {activity.stalled} stalled download{activity.stalled === 1 ? '' : 's'}
             </a>
           )}
-          {activity.stuckImporting > 0 && (
+          {alerts && activity.stuckImporting > 0 && (
             <a className="attention" href="#/tools/activity/importing">
               {activity.stuckImporting} stuck importing
             </a>
           )}
-          {activity.stuckImporting > 0 && stuck?.map((name, i) => <small key={i}>{name}</small>)}
         </>
       ) : (
         <p>{counts.error ? 'Activity unavailable' : 'Checking activity…'}</p>

@@ -162,12 +162,11 @@ function Upcoming({ context: { request, enabled } }: { context: Context }) {
     </DetailStrip>
   )
 }
-function useRequests({ user, request }: Context, path: string, enabled = true) {
+function useRequests({ user, request }: Context, path: string) {
   return (
     useQuery({
       queryKey: ['recommendations', user.id, 'watchlist', path],
       queryFn: ({ signal }) => request<{ items: Wanted[] }>(path, undefined, signal),
-      enabled,
       refetchInterval: 60000,
     }).data?.items ?? []
   )
@@ -206,9 +205,6 @@ export function HomeRows({
   const [visible, update] = useState(() => readLayout(key))
   const [customize, edit] = useState(false)
   const ready = useRequests(context, 'me/requests').filter((i) => isNewRequest(context.user.id, i))
-  const pending = useRequests(context, 'requests/pending', context.user.isAdmin).filter(
-    (i) => i.status === 'pending'
-  )
   function save(order: Row[]) {
     update(order)
     preference(key, JSON.stringify(order))
@@ -235,12 +231,6 @@ export function HomeRows({
               ? ready[0].title
               : ready.length + ' requests'}{' '}
             ready
-          </a>
-        )}
-        {pending.length > 0 && (
-          <a href="#/tools/watchlist/pending">
-            {pending.length} awaiting approval
-            <ChevronRight />
           </a>
         )}
         <button aria-label="Customize" title="Customize overview" onClick={() => edit(true)}>
