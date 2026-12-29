@@ -35,6 +35,7 @@ type Episode = {
   hasFile: boolean
 }
 type Track = {
+  id?: string
   title: string
   trackNumber: number
   discNumber: number
@@ -228,6 +229,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     const files = new Map(data.trackFiles?.map((f) => [f.id, f]))
     for (const track of data.tracks ?? []) {
       rows.push({
+        trackId: track.id,
         title: pad(track.trackNumber) + '  ' + track.title,
         group: 'Disc ' + (track.discNumber || 1),
         meta: join(lengthLabel(track.durationMs), files.get(track.trackFileId ?? '')?.format),

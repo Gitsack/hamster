@@ -786,3 +786,50 @@ a.activity-note:hover {
     font-size: 18px;
   }
 }
+
+.activity-outcome {
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.activity-fix {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.activity-fix button {
+  font-size: 13px;
+}
+/* Tinted, not solid: a list of failures repeats this button on every row. */
+.activity-panel .activity-swap {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--bg));
+  font-weight: 600;
+}
+.activity-panel .activity-swap:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 17%, var(--bg));
+}
+.activity-panel .activity-find {
+  color: var(--dim);
+  background: none;
+  border-color: transparent;
+}
+.activity-panel .activity-find:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--tray);
+}
+.activity-heading[tabindex='-1']:focus {
+  outline: none;
+}
+@container (max-width:620px) {
+  .activity-fix {
+    gap: 2px;
+  }
+  .activity-fix button {
+    min-height: 40px;
+    padding-inline: 10px;
+  }
+}

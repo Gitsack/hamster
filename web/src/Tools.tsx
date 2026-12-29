@@ -1,9 +1,10 @@
 import { useActivityCounts } from './DownloadSummary'
 import { fileSize } from './FileRow'
 import { useQueryClient } from '@tanstack/react-query'
-import { lazy, Suspense, useId, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ReleaseDialog } from './ReleaseDialog'
 import { PlayAll } from './Player'
+import { reportsPath } from './ReportProblem'
 import { TvRemoval } from './TvRemoval'
 import {
   Search as Lens,
@@ -56,6 +57,7 @@ const ImportNavigation = lazy(() =>
   import('./Activity').then((m) => ({ default: m.ImportNavigation }))
 )
 const Activity = lazy(() => import('./Activity'))
+const Reports = lazy(() => import('./Reports'))
 const Admin = lazy(() => import('./Admin'))
 const Search = lazy(() => import('./Search'))
 const Imports = lazy(() => import('./Imports'))
@@ -135,7 +137,12 @@ export function ToolPage({ context, page }: { context: Context; page: Route }) {
           {page === 'Prowlarr' && user.isAdmin && (
             <Prowlarr request={request} writable={writable} />
           )}
-          {page === 'Activity' && <Activity request={request} writable={writable} user={user} />}
+          {page === 'Activity' &&
+            (location.hash.startsWith(reportsPath) ? (
+              <Reports context={context} />
+            ) : (
+              <Activity request={request} writable={writable} user={user} />
+            ))}
           {page === 'Account' && <Account request={request} writable={writable} user={user} />}
           {page === 'Discover' && user.isAdmin && (
             <Discover
@@ -207,7 +214,13 @@ type ItemProps = { context: Context; item: ItemDetail; section: Section }
 
 export function ItemFiles({ context, item, section }: ItemProps) {
   const { request, writable, refresh, user } = context
-  const [open, setOpen] = useState(false)
+  // A link such as #/movies/{id}?files opens the title at its files.
+  const [linked] = useState(() => location.hash.endsWith('?files'))
+  const [open, setOpen] = useState(linked)
+  const panel = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (linked) panel.current?.scrollIntoView()
+  }, [linked])
   const file = item.movieFile ?? item.file
   const creator = section === 'artists' || section === 'authors'
   const rename =
@@ -218,7 +231,12 @@ export function ItemFiles({ context, item, section }: ItemProps) {
   if (creator ? !rename : !user.isAdmin && !file) return null
   const size = fileSize(file?.size)
   return (
-    <details className="file-section" onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details
+      ref={panel}
+      open={open}
+      className="file-section"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary>
         <Files />
         Files

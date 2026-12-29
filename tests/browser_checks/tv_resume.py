@@ -106,6 +106,7 @@ def check_tv_resume(page):
         in_player(page, f"m.src.endsWith('/{file_id(*episode)}') && m.currentTime > {start} && m.currentTime < {start + 8}")
         # One episode, as from the dashboard. The server says what follows.
         assert not player.get_by_label('Play queue').get_by_role('option').count()
+        assert player.get_by_role('button', name='Report a problem').is_visible()
         player.get_by_role('button', name='Close player').click()
         player.wait_for(state='detached')
     def agree(episode, start, code, title):

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { passwordHash } from './password.mjs'
+import { freePort } from './ports.mjs'
 import pg from 'pg'
 
 const url = new URL(process.env.DATABASE_URL)
@@ -342,6 +343,7 @@ let server
 let seeded = false
 let services
 const browserTest = process.env.HAMSTER_BROWSER_TEST === '1'
+const tmdbUrl = 'http://127.0.0.1:' + (await freePort()) + '/3'
 try {
   await db.connect()
   assert.equal((await db.query('SELECT current_database() AS name')).rows[0].name, 'hamster_smoke')
@@ -371,7 +373,7 @@ try {
       BIND_ADDR: bind,
       // The browser pass serves a slow TMDB mock; debug builds accept its URL.
       ...(browserTest
-        ? { TMDB_API_KEY: 'smoke', HAMSTER_TMDB_URL: 'http://127.0.0.1:43338/3' }
+        ? { TMDB_API_KEY: 'smoke', HAMSTER_TMDB_URL: tmdbUrl }
         : { TMDB_API_KEY: '' }),
     },
   })
@@ -391,7 +393,12 @@ try {
   }
   if (browserTest) {
     execFileSync('python3', [fileURLToPath(new URL('browser.py', import.meta.url))], {
-      env: { ...process.env, TEST_EMAIL: email, TEST_PASSWORD: password },
+      env: {
+        ...process.env,
+        TEST_EMAIL: email,
+        TEST_PASSWORD: password,
+        HAMSTER_TMDB_URL: tmdbUrl,
+      },
       stdio: 'inherit',
       timeout: 300000,
     })

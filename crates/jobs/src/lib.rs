@@ -2,6 +2,8 @@
 pub mod client;
 mod maintenance;
 mod monitor;
+mod reason;
+pub mod recovery;
 
 use axum::{
     Extension, Json, Router,
@@ -106,13 +108,16 @@ SELECT json_build_object(
  'archived',count(*) FILTER(WHERE archived),
  'failedRoutine',count(*) FILTER(WHERE severity IN ('info','warning') AND NOT archived),
  'importing',count(*) FILTER(WHERE status='importing'),
+ 'stalled',count(*) FILTER(WHERE stalled),
  'stuckImporting',count(*) FILTER(WHERE stuck),
  'unmatchedPending',(SELECT count(*) FROM unmatched_files WHERE status='pending')
 -- The fence classifies each download once instead of once per FILTER.
-) FROM (SELECT status,severity,archived,stuck FROM classified OFFSET 0) c"
+) FROM (SELECT status,severity,archived,stuck,stalled FROM classified OFFSET 0) c"
 );
 const SUMMARY: &str = "WITH recent AS (SELECT event_type,count(*) n FROM history
- WHERE created_at>=now()-make_interval(days=>$1) GROUP BY event_type)
+ WHERE created_at>=now()-make_interval(days=>$1)
+ -- A fruitless search for a replacement is not another failed download.
+ AND NOT (event_type='download_failed' AND coalesce(data @> '{\"retry\":true}'::jsonb,false)) GROUP BY event_type)
  SELECT coalesce(json_object_agg(event_type,n),'{}'::json) FROM recent";
 
 /// Limits a query to the transfers of titles a member requested, without client
@@ -126,11 +131,14 @@ pub fn scoped(sql: &str, user: &User, position: u8) -> String {
     sql.replacen("WITH ", &member, 1)
         .replace("d.error_message", "NULL::text")
 }
-/// The scoped query knows no clients. Drop the "Unknown" placeholder it falls back to.
+/// The scoped query knows no clients. Drop the "Unknown" placeholder it falls back to and
+/// what the client or a recovery attempt said.
 fn for_member(mut rows: Value) -> Value {
     for row in rows.as_array_mut().into_iter().flatten() {
         if let Some(row) = row.as_object_mut() {
-            row.remove("downloadClient");
+            for key in ["downloadClient", "stallHint", "recovery", "replacing"] {
+                row.remove(key);
+            }
         }
     }
     rows

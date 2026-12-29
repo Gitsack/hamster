@@ -11,7 +11,7 @@ import './enrich.css'
 type Props = {
   request: Api
   writable: boolean
-  item: ItemDetail
+  item: Pick<ItemDetail, 'id' | 'title'>
   section: Section
   refresh: () => void
 }
@@ -39,14 +39,14 @@ const provider = {
   books: 'Open Library',
 }
 
-export default function Enrich(props: Props) {
+export default function Enrich({ label = 'Metadata', ...props }: Props & { label?: string }) {
   const [open, setOpen] = useState(false)
   if (!props.writable) return null
   return (
     <>
       <button aria-haspopup="dialog" onClick={() => setOpen(true)}>
         <RefreshCw />
-        Metadata
+        {label}
       </button>
       {open &&
         createPortal(

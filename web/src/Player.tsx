@@ -16,6 +16,7 @@ import { isEpisode, PlayerUpNext, useAutoplay, useFollowing } from './PlayerUpNe
 import { useMediaSession } from './mediaSession'
 import { pickerOpen, usePlayerKeys } from './playerKeys'
 import { PlayerFullscreen, useFullscreen } from './PlayerFullscreen'
+import { ReportPlaying } from './ReportProblem'
 import { PlayerQuality } from './PlayerQuality'
 import { PlayerSleep, type Sleep } from './PlayerSleep'
 import { PlayerSpeed, useSpeed } from './PlayerSpeed'
@@ -348,6 +349,7 @@ export function Playback({
           minimized={minimized}
           setMinimized={setMinimized}
           close={dismiss}
+          report={sync}
           sleep={sleep}
           setSleep={setSleep}
           follow={follow}
@@ -621,8 +623,15 @@ type Session = {
   sleep?: Sleep
   setSleep: (sleep?: Sleep) => void
 }
-function Player(props: Session & { minimized: boolean; setMinimized: (value: boolean) => void }) {
-  const { queue, select, close, minimized, setMinimized } = props
+function Player(
+  props: Session & {
+    minimized: boolean
+    setMinimized: (value: boolean) => void
+    /** Set when problems can be reported. */
+    report?: Api
+  }
+) {
+  const { queue, select, close, minimized, setMinimized, report } = props
   const container = useRef<HTMLElement>(null)
   usePlayerHeight(container)
   const [volume, setVolume] = useState(1)
@@ -714,6 +723,7 @@ function Player(props: Session & { minimized: boolean; setMinimized: (value: boo
               setMuted(false)
             }}
           />
+          {report && <ReportPlaying request={report} src={track.src} title={track.title} />}
           {expanded && <PlayerFullscreen active={fullscreen.active} toggle={toggleFullscreen} />}
           {video && (
             <button

@@ -139,7 +139,10 @@ async fn qbit(
         65536,
     )
     .await?;
-    if !body.starts_with(b"Ok.") {
+    // Since 5.2 the answer is JSON with counts instead of "Ok.".
+    let added = serde_json::from_slice::<Value>(&body)
+        .is_ok_and(|v| v["success_count"].as_u64() == Some(1));
+    if !added && !body.starts_with(b"Ok.") {
         return Err(());
     }
     let mut hash = None;

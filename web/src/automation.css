@@ -105,7 +105,25 @@
 .automation > select {
   justify-self: start;
 }
+.automation-recovery {
+  display: grid;
+  gap: 0;
+  margin-bottom: 20px;
+}
+.automation-recovery h2 {
+  margin-bottom: 12px;
+}
+.automation-recovery .automation-rule label {
+  color: var(--ink);
+}
+.automation-recovery .automation-save {
+  margin-top: 12px;
+}
 @media (max-width: 600px) {
+  .automation-recovery .automation-rule label {
+    grid-column: 1;
+    justify-self: start;
+  }
   .automation-rule {
     grid-template-columns: minmax(0, 1fr) auto;
   }

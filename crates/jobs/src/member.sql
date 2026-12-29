@@ -42,6 +42,6 @@ WITH asked AS MATERIALIZED (
 ), history AS (
     SELECT r.* FROM history h
     CROSS JOIN LATERAL jsonb_populate_record(h,jsonb_build_object('source_title',NULL,
-        'data',jsonb_strip_nulls(jsonb_build_object('filesImported',h.data->'filesImported')))) r
+        'data',jsonb_strip_nulls(jsonb_build_object('filesImported',h.data->'filesImported','retry',h.data->'retry')))) r
     WHERE h.download_id IN (SELECT id FROM downloads) AND h.event_type NOT IN ('deleted','renamed')
 ), 

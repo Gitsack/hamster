@@ -31,6 +31,7 @@ const events = [
   'delete',
   'health.issue',
   'health.restored',
+  'problem.reported',
 ]
 const providers: Record<string, string[]> = {
   discord: ['webhookUrl'],

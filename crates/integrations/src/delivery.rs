@@ -147,10 +147,15 @@ pub(super) async fn dispatch(
         notification(
             required(row, "type")?,
             &row["settings"],
-            &format!(
-                "Hamster · {event} · {}",
-                data["title"].as_str().unwrap_or("Library")
-            ),
+            &[
+                "Hamster",
+                event,
+                data["title"].as_str().unwrap_or("Library"),
+            ]
+            .into_iter()
+            .chain(data["detail"].as_str())
+            .collect::<Vec<_>>()
+            .join(" · "),
         )?
     } else {
         let method = match row["method"].as_str() {
@@ -174,6 +179,7 @@ pub(super) async fn dispatch(
                     ("timestamp", &timestamp),
                     ("media.title", data["title"].as_str().unwrap_or("")),
                     ("media.id", data["id"].as_str().unwrap_or("")),
+                    ("media.detail", data["detail"].as_str().unwrap_or("")),
                     ("mediaType", data["mediaType"].as_str().unwrap_or("")),
                 ] {
                     let encoded = serde_json::to_string(value).map_err(|_| ())?;

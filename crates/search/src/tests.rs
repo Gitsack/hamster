@@ -206,7 +206,13 @@ async fn client_receipts_from_local_servers() {
             (StatusCode::OK,[("x-transmission-session-id","123")],Json(json!({"result":"success","arguments":{"torrent-added":{"hashString":"transmission-id"}}})))
         }))
         .route("/api/v2/auth/login",post(||async{([("set-cookie","sid=test")],"Ok.")}))
-        .route("/api/v2/torrents/add",post(||async{"Ok."}))
+        .route("/api/v2/torrents/add",post(|body:axum::body::Bytes|async move{
+            // Version 5.2 and later answer with counts.
+            let has=|text:&str|String::from_utf8_lossy(&body).contains(text);
+            if has("new-accepts"){r#"{"added_torrent_ids":["qbit-id"],"failure_count":0,"pending_count":0,"success_count":1}"#}
+            else if has("new-refuses"){r#"{"added_torrent_ids":[],"failure_count":1,"pending_count":0,"success_count":0}"#}
+            else if has("old-refuses"){"Fails."}else{"Ok."}
+        }))
         .route("/api/v2/torrents/info",get(|Query(v):Query<std::collections::HashMap<String,String>>|async move{
             Json(json!([{"hash":"qbit-id","tags":v["tag"]}]))
         }))
@@ -224,6 +230,16 @@ async fn client_receipts_from_local_servers() {
             .await
             .unwrap();
         assert_eq!(receipt, expected);
+    }
+    for (answer, accepted) in [
+        ("new-accepts", true),
+        ("new-refuses", false),
+        ("old-refuses", false),
+    ] {
+        let mut config = config.clone();
+        config["category"] = json!(answer);
+        let receipt = handoff::send("qbittorrent", config, b"d1:ae".to_vec(), "Title").await;
+        assert_eq!(receipt.is_ok(), accepted, "{answer}");
     }
     task.abort();
 }
