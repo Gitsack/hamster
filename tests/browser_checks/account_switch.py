@@ -269,6 +269,8 @@ def sign_out_answered_late(page, other, state):
 
 def idle_tab(page, other, state):
     """Someone presses a button in a tab that still shows the first account."""
+    # A sleeping tab does not hear from the others.
+    page.add_init_script("addEventListener('storage', e => e.stopImmediatePropagation())")
     for name in ('Turn off', 'Show titles', 'Send a test', 'Sign out'):
         state.user = 'sam'
         turn_on(page, 'idle-' + name)
