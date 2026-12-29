@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { Api } from './api'
 import type { User } from './types'
 import './account.css'
+import { PushSettings } from './PushSettings'
 import { Services } from './Related'
 import { sortOptions } from './sort'
 
@@ -52,6 +53,7 @@ export default function Account({ request, writable, user }: Props) {
         profile={profile.data}
         refresh={() => profile.refetch()}
       />
+      <PushSettings request={request} user={user} writable={writable} />
       <Services request={request} writable={writable} />
       {user.localAccess ? (
         <p>Sign in with a password from the sidebar to manage account security.</p>

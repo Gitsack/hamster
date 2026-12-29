@@ -254,6 +254,9 @@
   .home-dashboard > .setup-checklist {
     order: -2;
   }
+  .home-dashboard > .request-notices {
+    order: -3;
+  }
   /* Two shelves a line keep the summary short enough to leave the first row in sight. */
   .home-status section:has(.home-shelf) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -320,12 +323,12 @@
 
 @media (min-width: 1111px), (min-width: 841px) and (max-width: 1000px) {
   .home-dashboard {
-    grid-template-rows: auto 1fr;
+    grid-template-rows: auto auto 1fr;
     row-gap: 22px;
   }
   .home-status {
     grid-column: 2;
-    grid-row: 1 / span 2;
+    grid-row: 1 / span 3;
   }
 }
 

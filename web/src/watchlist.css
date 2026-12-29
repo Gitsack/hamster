@@ -193,8 +193,7 @@
   padding-top: 16px;
 }
 .watch-options label,
-.watch-status-line,
-.watch-alert {
+.watch-status-line {
   display: flex;
   gap: 8px;
   align-items: center;
@@ -214,16 +213,6 @@
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-}
-.watch-alert {
-  color: var(--green);
-  padding: 10px 0;
-  margin-bottom: 12px;
-  border-block: 1px solid var(--line);
-}
-.watch-alert span {
-  overflow-wrap: anywhere;
-  flex: 1;
 }
 .watchlist li [data-available='true'] {
   color: var(--green);

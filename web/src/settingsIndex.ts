@@ -29,7 +29,7 @@ const destinations: Destination[] = [
   [
     'Integrations',
     'Notifications',
-    'integrations events telegram slack discord ntfy gotify pushover history',
+    'integrations events push browser requests telegram slack discord ntfy gotify pushover history',
     '/notifications',
   ],
   [
@@ -44,7 +44,7 @@ const destinations: Destination[] = [
   ['System', 'Server health', 'system database status folders'],
   ['System', 'Scheduled tasks', 'system background jobs monitor', '/tasks'],
   ['System', 'Backups', 'system restore archive database recovery', '/backups'],
-  ['Account', 'Profile', 'personal display mode theme dark light sorting password api keys'],
+  ['Account', 'Profile', 'personal display mode theme dark light sorting password api keys notifications push device'],
   ['Activity', 'Download queue', 'activity transfers pause resume'],
   ['Activity', 'Failed downloads', 'activity errors archive', '/failed'],
   ['Activity', 'Importing', 'activity stuck imports', '/importing'],

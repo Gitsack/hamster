@@ -8,6 +8,7 @@ import type { Context } from './Tools'
 import { DownloadSummary } from './DownloadSummary'
 import { DetailStrip } from './DetailStrip'
 import { SetupChecklist, useSetup } from './SetupChecklist'
+import { RequestNotices } from './RequestNotices'
 import { TimeAgo } from './TimeAgo'
 import './home.css'
 import { artworkBox, artworkUrl } from './artwork'
@@ -154,6 +155,7 @@ export default function Home({ context }: { context: Context }) {
   return (
     <section className="home" aria-label="Library overview">
       <div className="home-dashboard">
+        <RequestNotices context={context} heading="Your requests" />
         {user.isAdmin && <SetupChecklist request={request} user={user} />}
         <HomeRows
           context={context}

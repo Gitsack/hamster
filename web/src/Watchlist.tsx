@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bookmark, BookmarkCheck, ArrowUpRight, Send, X, Undo2 } from 'lucide-react'
 import type { Api } from './api'
+import type { Context } from './Tools'
 import type { ItemDetail, Section, User } from './types'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
@@ -9,8 +10,9 @@ import { CoverPreview } from './TrailerButton'
 import { Sheet } from './Sheet'
 import { countdown } from './releaseDay'
 import { DetailHero } from './DetailHero'
-import { isNewRequest, markRequestsSeen } from './requestAlerts'
-import { Bell, Check, Users, Clock3 } from 'lucide-react'
+import { DeclineRequest } from './DeclineRequest'
+import { PlayRequest, RequestNotices, useNotices } from './RequestNotices'
+import { Check, Users, Clock3 } from 'lucide-react'
 import './watchlist.css'
 
 type Props = {
@@ -19,6 +21,7 @@ type Props = {
   user: User
   open: (section: Section, id: string) => void
   mine?: boolean
+  context: Context
 }
 type Target = { mediaType: 'movie' | 'tv' | 'album' | 'book'; externalId: string }
 type Saved = Target & { saved: boolean; requested: boolean }
@@ -104,7 +107,7 @@ export function SaveItem({
   user,
   item,
   section,
-}: Omit<Props, 'user' | 'open' | 'mine'> & { item: ItemDetail; section: Section; user?: User }) {
+}: Omit<Props, 'user' | 'open' | 'mine' | 'context'> & { item: ItemDetail; section: Section; user?: User }) {
   const path = 'me/library/' + section + '/' + item.id
   const supported = section !== 'artists' && section !== 'authors'
   const { data, error, isFetching } = useQuery({
@@ -266,7 +269,7 @@ function RequestCard({
   )
 }
 
-export default function Watchlist({ request, writable, user, open, mine }: Props) {
+export default function Watchlist({ request, writable, user, open, mine, context }: Props) {
   const view = location.hash.split('?')[0].split('/')[3]
   // Bookmarks from before requests had their own page.
   const moved = !mine && view === 'requests'
@@ -280,7 +283,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
         ? 'requests/pending'
         : 'me/watchlist'
   const [dialog, setDialog] = useState<{ item: Item; options: boolean; video: boolean }>()
-  const [, refresh] = useState(0)
+  const [declining, setDeclining] = useState<Item>()
   const [feedback, message] = useState('')
   const [state, chooseState] = useState('')
   const [filter, setFilter] = useState('')
@@ -295,8 +298,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
     queryFn: ({ signal }) => request<{ items: Item[] }>(page, undefined, signal),
   })
   const { change, busy, error: notice, setError } = useChange(request, user)
-  const arrivals =
-    page === 'me/requests' ? (data?.items ?? []).filter((i) => isNewRequest(user.id, i)) : []
+  const answers = useNotices(page === 'me/requests' ? request : undefined, user).data?.requests
   const term = filter.trim().toLocaleLowerCase()
   const list = (data?.items ?? []).filter(
     (i) =>
@@ -356,27 +358,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
       </div>
       <p>{descriptions[page]}</p>
       {feedback && <p role="status">{feedback}</p>}
-      {!!arrivals.length && data && (
-        <div className="watch-alert" role="status">
-          <Bell />{' '}
-          <span>
-            Now available ·{' '}
-            {arrivals
-              .slice(0, 2)
-              .map((i) => i.title)
-              .join(', ')}
-            {arrivals.length > 2 ? ' +' + (arrivals.length - 2) : ''}
-          </span>
-          <button
-            onClick={() => {
-              markRequestsSeen(user.id, data.items)
-              refresh((n) => n + 1)
-            }}
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      {page === 'me/requests' && <RequestNotices context={context} heading="New" />}
       {!!data?.items?.length && (
         <div className="watch-filters">
           <input
@@ -436,7 +418,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
           <button onClick={() => void refetch()}>Retry</button>
         </p>
       )}
-      {notice && !dialog && <p role="alert">{notice}</p>}
+      {notice && !dialog && !declining && <p role="alert">{notice}</p>}
       {isLoading ? (
         <p role="status">Loading…</p>
       ) : data && !list.length ? (
@@ -489,6 +471,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
                   : item.inQueue
                     ? 'Requested'
                     : null
+            const answer = answers?.[item.mediaType + '/' + item.externalId]
             const date = countdown(item.releaseDate)
             const approve = item.id || verifiable[item.mediaType].test(item.externalId)
             const canRequest = (!item.available && !item.inQueue) || item.mediaType === 'tv'
@@ -601,6 +584,9 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
                         : ''}
                     </small>
                   )}
+                  {item.status === 'declined' && answer?.reason && (
+                    <q className="watch-reason">{answer.reason}</q>
+                  )}
                 </div>
                 {video && showing && (
                   <StreamingBadges
@@ -616,6 +602,14 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
                     <Send />
                     Request
                   </button>
+                )}
+                {answer?.play && (
+                  <PlayRequest
+                    play={answer.play}
+                    title={name}
+                    art={item.posterUrl}
+                    item={item.id}
+                  />
                 )}
                 {writable && !saved && !review && (
                   <button
@@ -652,16 +646,11 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
                 {review && writable && (
                   <button
                     disabled={busy}
-                    onClick={async () => {
+                    aria-haspopup="dialog"
+                    onClick={() => {
                       message('')
-                      if (
-                        await change('requests/decline', 'POST', {
-                          mediaType: item.mediaType,
-                          externalId: item.externalId,
-                          season: item.season,
-                        })
-                      )
-                        message(name + ' declined.')
+                      setError('')
+                      setDeclining(item)
                     }}
                   >
                     <X />
@@ -697,6 +686,26 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
             if (await change('me/requests/' + target(dialog.item), 'PUT', body)) {
               message((dialog.item.title || 'Title') + ' requested.')
               setDialog(undefined)
+            }
+          }}
+        />
+      )}
+      {declining && (
+        <DeclineRequest
+          title={declining.title || 'Untitled'}
+          people={declining.votes ?? 1}
+          busy={busy}
+          error={notice}
+          close={() => {
+            setDeclining(undefined)
+            setError('')
+          }}
+          decline={async (reason) => {
+            const { mediaType, externalId, season, title } = declining
+            const body = { mediaType, externalId, season, ...(reason && { reason }) }
+            if (await change('requests/decline', 'POST', body)) {
+              message((title || 'Untitled') + ' declined.')
+              setDeclining(undefined)
             }
           }}
         />

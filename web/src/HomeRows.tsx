@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, ArrowDown, Bell, SlidersHorizontal, ChevronRight } from 'lucide-react'
+import { ArrowUp, ArrowDown, SlidersHorizontal, ChevronRight } from 'lucide-react'
 import { ContinuePlaying } from './Player'
 import { formatDate } from './formatDate'
 import { countdown } from './releaseDay'
@@ -8,7 +8,6 @@ import { DetailStrip } from './DetailStrip'
 import { CatalogCover } from './CatalogCover'
 import { CoverPreview } from './TrailerButton'
 import { Sheet } from './Sheet'
-import { isNewRequest } from './requestAlerts'
 import { preference } from './preferences'
 import type { Context } from './Tools'
 import type { Section } from './types'
@@ -205,7 +204,6 @@ export function HomeRows({
   const key = 'hamster.home.' + context.user.id
   const [visible, update] = useState(() => readLayout(key))
   const [customize, edit] = useState(false)
-  const ready = useRequests(context, 'me/requests').filter((i) => isNewRequest(context.user.id, i))
   const pending = useRequests(context, 'requests/pending', context.user.isAdmin).filter(
     (i) => i.status === 'pending'
   )
@@ -228,15 +226,6 @@ export function HomeRows({
   return (
     <div className="home-rows">
       <div className="home-actions">
-        {ready.length > 0 && (
-          <a href="#/requests">
-            <Bell />
-            {ready.length === 1 && ready[0].title
-              ? ready[0].title
-              : ready.length + ' requests'}{' '}
-            ready
-          </a>
-        )}
         {pending.length > 0 && (
           <a href="#/tools/watchlist/pending">
             {pending.length} awaiting approval

@@ -326,3 +326,12 @@ POST /users
 PUT /users/:id
 DELETE /users/:id
 POST /users/:id/reset-password
+GET /me/notices
+POST /me/notices/read
+GET /me/push
+PUT /me/push
+DELETE /me/push
+POST /me/push/test
+POST /me/push/check
+GET /settings/push
+PUT /settings/push

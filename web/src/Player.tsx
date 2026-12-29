@@ -1262,7 +1262,11 @@ export type Position = {
 export function playbackPath(i: Position) {
   return '/api/v1/playback/' + i.kind + '/' + i.id
 }
-function newer(src: string, i: Position, local?: Bookmark) {
+function newer(
+  src: string,
+  i: Pick<Position, 'at' | 'start' | 'transcode' | 'place'>,
+  local?: Bookmark
+) {
   return local && local.updated > Date.parse(i.at)
     ? local
     : {
@@ -1319,6 +1323,42 @@ export function useEntryPlayer() {
     })
   }
   return { place, start, saved: journal.find }
+}
+
+type PlayFile = Pick<Position, 'id' | 'title'> &
+  Partial<Pick<Position, 'at' | 'start' | 'transcode' | 'duration'>> & {
+    subtitle?: string | null
+    artist?: string | null
+    album?: string | null
+  }
+/** Starts the files of a title in order, where this person left off. */
+export function usePlayFiles() {
+  const { play, journal } = useContext(Commands)!
+  return (kind: Position['kind'], files: PlayFile[], art?: string | null) => {
+    const audio = kind === 'stream' || kind === 'audiobook'
+    const tracks = files.map((file) => ({
+      src: '/api/v1/playback/' + kind + '/' + file.id,
+      title: file.title,
+      subtitle: file.subtitle || '',
+      artist: file.artist ?? undefined,
+      album: file.album ?? undefined,
+      kind: audio ? ('audio' as const) : ('video' as const),
+      duration: file.duration ?? undefined,
+      art: art ?? undefined,
+    }))
+    const marks = files.map((file, i) => {
+      const { at, start, transcode = false } = file
+      const local = journal.find(tracks[i].src)
+      return at && start ? newer(tracks[i].src, { at, start, transcode }, local) : local
+    })
+    // Albums start at the top. An audiobook goes on with the part heard last.
+    let index = 0
+    if (kind !== 'stream')
+      marks.forEach((mark, i) => {
+        if (mark && mark.updated > (marks[index]?.updated ?? 0)) index = i
+      })
+    play({ tracks, index, resume: kind === 'stream' ? undefined : marks[index] })
+  }
 }
 
 /** Every playable row in order, for the menu of a title with a main button of its own. */

@@ -3,6 +3,7 @@ import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
 import type { Api } from './api'
+import { checkPush, turnOffPush } from './push'
 import { apiError } from './apiError'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
@@ -68,6 +69,10 @@ function Library() {
       .finally(() => setLoading(false))
     return () => abort.abort()
   }, [request])
+  useEffect(() => {
+    // Another person may have turned notifications on in this browser. They end here.
+    if (user) void checkPush(request).catch(() => {})
+  }, [request, user])
   const capabilities = useQuery({
     queryKey: ['capabilities', user?.id],
     enabled: !!user,
@@ -156,6 +161,7 @@ function Library() {
           clearSession()
           return
         }
+        await turnOffPush(request).catch(() => {})
         await request('logout', {})
         // Re-evaluate the network policy and discard the previous account's cache.
         location.replace('/')

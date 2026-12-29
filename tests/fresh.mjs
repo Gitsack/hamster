@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
+import { checkNotices } from './notices.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -139,12 +140,21 @@ try {
           UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename=$1
           ORDER BY 1, 2`, [table])
       ).rows
-    const added = ['user_watched', 'problem_reports', 'webhooks', 'notification_providers']
+    const added = [
+      'user_watched',
+      'problem_reports',
+      'webhooks',
+      'notification_providers',
+      'request_answers',
+      'push_devices',
+      'seasons',
+    ]
     const addedSchema = async () => Promise.all(added.map(tableDefinition))
     const expectedSchema = await addedSchema()
-    assert.ok(expectedSchema.every((rows) => rows.length > 10))
+    assert.ok(expectedSchema.every((rows) => rows.length > 5))
     const dropAdded = () =>
-      fresh.query(`DROP TABLE user_watched, problem_reports;
+      fresh.query(`DROP TABLE user_watched, problem_reports, request_answers, push_devices;
+        ALTER TABLE seasons DROP COLUMN final_episode, DROP COLUMN guide_checked_at;
         ALTER TABLE webhooks DROP COLUMN on_problem_reported;
         ALTER TABLE notification_providers DROP COLUMN on_problem_reported`)
     await dropAdded()
@@ -478,6 +488,10 @@ try {
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkRequests(api, base, fixtures, viewer, password)
+    await checkNotices(api, base, fixtures, viewer, password, async (values) => {
+      Object.assign(env, values)
+      await restart()
+    })
   } finally {
     await fixtures.end()
   }
