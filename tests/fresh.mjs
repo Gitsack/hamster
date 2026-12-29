@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
-import { checkNotices } from './notices.mjs'
+import { checkNotices, checkPartialNotices } from './notices.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -109,10 +109,11 @@ try {
       [clientId, { localPath: env.HAMSTER_DOWNLOAD_ROOT }]
     )
     // Exercise a populated pre-versions schema in this disposable database only.
-    const run = (flag, expected, message) => {
-      const result = spawnSync(binary, [flag], { env, encoding: 'utf8', timeout: 15000 })
+    const run = (flag, expected, message, overrides = {}) => {
+      const result = spawnSync(binary, flag ? [flag] : [], { env: { ...env, ...overrides }, encoding: 'utf8', timeout: 15000 })
       assert.equal(result.status, expected, result.stderr)
       if (message) assert.match(result.stderr, message)
+      return result
     }
     const count = async () => (await fresh.query('SELECT count(*)::int AS n FROM adonis_schema')).rows[0].n
     run('--check', 0)
@@ -166,6 +167,7 @@ try {
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.equal(await fileIndexes(), 3)
     assert.deepEqual(await addedSchema(), expectedSchema)
+    await checkPartialNotices(fresh, run, async () => assert.deepEqual(await addedSchema(), expectedSchema))
     await fresh.query('DROP TABLE hamster_sessions')
     await dropAdded()
     await fresh.query('UPDATE hamster_schema SET version=67')

@@ -43,10 +43,44 @@ pub fn router() -> Router<PgPool> {
         .merge(devices::router())
 }
 
-pub async fn has_table(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT to_regclass('public.request_answers') IS NOT NULL")
-        .fetch_one(conn)
-        .await
+/// What this crate needs in the schema, with the SQL that adds it. Either column
+/// can be missing, and their SQL skips the one that is there.
+const SCHEMA: [(&str, &str); 4] = [
+    ("request_answers", include_str!("request-answers.sql")),
+    ("push_devices", include_str!("push-devices.sql")),
+    ("seasons.final_episode", include_str!("season-columns.sql")),
+    (
+        "seasons.guide_checked_at",
+        include_str!("season-columns.sql"),
+    ),
+];
+
+/// The tables and columns that a writable server still needs, for startup and `--check`.
+/// Each is looked up by itself: one being there says nothing about the others.
+pub async fn missing(conn: &mut PgConnection) -> Result<Vec<&'static str>, sqlx::Error> {
+    let found: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_class c WHERE c.oid IN
+             (to_regclass('public.request_answers'),to_regclass('public.push_devices'))
+         UNION ALL SELECT 'seasons.'||a.attname FROM pg_attribute a
+             WHERE a.attrelid=to_regclass('public.seasons') AND a.attnum>0 AND NOT a.attisdropped",
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(SCHEMA
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| !found.iter().any(|f| f == name))
+        .collect())
+}
+
+/// Adds only what is missing and keeps the rows of what is there. Then records requests
+/// that have no answer row, which needs the whole schema.
+pub async fn migrate(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    let missing = missing(&mut *conn).await?;
+    for (_, sql) in SCHEMA.iter().filter(|(name, _)| missing.contains(name)) {
+        sqlx::raw_sql(sql).execute(&mut *conn).await?;
+    }
+    adopt(conn).await
 }
 
 const FACTS: &str = concat!(
@@ -110,7 +144,7 @@ pub async fn asked(
 
 /// Requests that no version with notices recorded, such as those from before the upgrade.
 /// What is on disk or declined by then is old news. Runs with every migration.
-pub async fn adopt(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+async fn adopt(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
     adopt_some(conn, None).await
 }
 

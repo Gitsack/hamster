@@ -314,11 +314,13 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                     .into(),
             );
         }
-        if !hamster_notices::has_table(&mut conn).await? {
-            return Err(
-                "Missing request notice tables. Back up and run --migrate with HAMSTER_WRITABLE=true."
-                    .into(),
-            );
+        let missing = hamster_notices::missing(&mut conn).await?;
+        if !missing.is_empty() {
+            return Err(format!(
+                "Missing request notice tables or columns: {}. Back up and run --migrate with HAMSTER_WRITABLE=true.",
+                missing.join(", ")
+            )
+            .into());
         }
         hamster_auth::Sessions::Database
     } else {

@@ -7,6 +7,54 @@ import { startPushService } from './push.mjs'
 const second = 'second-member@example.test'
 const contact = 'mailto:push@example.test'
 
+/** Any part of the notice schema may be missing. Startup names it and --migrate adds only that. */
+export async function checkPartialNotices(db, run, checkSchema) {
+  const parts = {
+    'request_answers': 'DROP TABLE request_answers',
+    'push_devices': 'DROP TABLE push_devices',
+    'seasons.final_episode': 'ALTER TABLE seasons DROP COLUMN final_episode',
+    'seasons.guide_checked_at': 'ALTER TABLE seasons DROP COLUMN guide_checked_at',
+  }
+  const names = Object.keys(parts)
+  const seed = `
+    INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,title,created_at)
+      SELECT id,'movie','partial','requested','Partial',now()-interval '1 day' FROM users;
+    INSERT INTO request_answers(request_id,asked_at,had,reason,read,sent)
+      SELECT id,created_at,'{"all":1}','Why','{"declined":0}','{"ready":1}' FROM recommendation_feedback;
+    INSERT INTO push_devices(user_id,endpoint,p256dh,auth,password_fingerprint,show_titles)
+      SELECT id,'https://push.example.test/partial','key','auth','x',true FROM users;
+    WITH t AS (INSERT INTO tv_shows(title,created_at) VALUES('Partial',now()) RETURNING id)
+      INSERT INTO seasons(tv_show_id,season_number,final_episode,guide_checked_at,created_at)
+      SELECT id,1,8,now(),now() FROM t`
+  const clear = `DELETE FROM recommendation_feedback; DELETE FROM push_devices; DELETE FROM tv_shows`
+  const rows = async (table) => (await db.query('SELECT to_jsonb(t) AS r FROM ' + table + ' t')).rows.map((x) => x.r)
+  const tables = ['request_answers', 'push_devices', 'seasons', 'recommendation_feedback', 'users']
+  const state = async () => Object.fromEntries(await Promise.all(tables.map(async (t) => [t, await rows(t)])))
+  for (let mask = 1; mask < 1 << names.length; mask++) {
+    const missing = names.filter((_, i) => mask & (1 << i))
+    await db.query(seed)
+    const expected = await state()
+    for (const name of missing) await db.query(parts[name])
+    // Read-only checks still pass, a writable server says exactly what is missing.
+    run('--check', 0)
+    const { stderr } = run(null, 1, /--migrate with HAMSTER_WRITABLE=true/, { HAMSTER_MIGRATE: 'false' })
+    assert.ok(stderr.includes(`Missing request notice tables or columns: ${missing.join(', ')}.`), stderr)
+    run('--migrate', 0)
+    await checkSchema()
+    // Only what was gone is empty. A lost answer row is adopted again as nothing new.
+    const [season] = expected.seasons
+    if (missing.includes('request_answers'))
+      Object.assign(expected.request_answers[0], { had: {}, reason: null, read: {}, sent: {} })
+    if (missing.includes('push_devices')) expected.push_devices = []
+    if (missing.includes('seasons.final_episode')) season.final_episode = null
+    if (missing.includes('seasons.guide_checked_at')) season.guide_checked_at = null
+    assert.deepEqual(await state(), expected, missing.join(', '))
+    run('--migrate', 0)
+    assert.deepEqual(await state(), expected, 'Repeating the migration changes nothing')
+    await db.query(clear)
+  }
+}
+
 export async function checkNotices(api, base, db, viewer, password, serve) {
   const signIn = async (email) => {
     const { token } = await api('login', { email, password })
