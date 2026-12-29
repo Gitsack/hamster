@@ -15,15 +15,6 @@ import type { Section } from './types'
 type Pick = { title: string; id: string; art?: string | null; section: Section; tmdbId?: string }
 type Movie = Pick & { runtime?: number; year?: number; fit: boolean; rating?: number }
 type Release = Pick & { uid: string; startDate: string; hasFile: boolean }
-type Wanted = {
-  mediaType: string
-  externalId: string
-  createdAt: string
-  available: boolean
-  title?: string
-  status: string
-}
-
 export function Preview({ item, request }: { item: Pick; request: Context['request'] }) {
   return item.tmdbId && (item.section === 'movies' || item.section === 'tvshows') ? (
     <CoverPreview
@@ -161,16 +152,6 @@ function Upcoming({ context: { request, enabled } }: { context: Context }) {
     </DetailStrip>
   )
 }
-function useRequests({ user, request }: Context, path: string, enabled = true) {
-  return (
-    useQuery({
-      queryKey: ['recommendations', user.id, 'watchlist', path],
-      queryFn: ({ signal }) => request<{ items: Wanted[] }>(path, undefined, signal),
-      enabled,
-      refetchInterval: 60000,
-    }).data?.items ?? []
-  )
-}
 
 const labels = {
   resume: 'Continue playing',
@@ -204,9 +185,6 @@ export function HomeRows({
   const key = 'hamster.home.' + context.user.id
   const [visible, update] = useState(() => readLayout(key))
   const [customize, edit] = useState(false)
-  const pending = useRequests(context, 'requests/pending', context.user.isAdmin).filter(
-    (i) => i.status === 'pending'
-  )
   function save(order: Row[]) {
     update(order)
     preference(key, JSON.stringify(order))
@@ -226,12 +204,6 @@ export function HomeRows({
   return (
     <div className="home-rows">
       <div className="home-actions">
-        {pending.length > 0 && (
-          <a href="#/tools/watchlist/pending">
-            {pending.length} awaiting approval
-            <ChevronRight />
-          </a>
-        )}
         <button aria-label="Customize" title="Customize overview" onClick={() => edit(true)}>
           <SlidersHorizontal />
           Customize

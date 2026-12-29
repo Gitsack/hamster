@@ -132,6 +132,15 @@
 .home-dashboard > .request-notices {
   min-width: 0;
 }
+/* Beside the status panel, the rows take whatever height is left. */
+@media (min-width: 1111px), (min-width: 841px) and (max-width: 1000px) {
+  .home-dashboard:has(> .request-notices > section) {
+    grid-template-rows: repeat(3, auto) 1fr;
+  }
+  .home-dashboard:has(> .request-notices > section) > .home-status {
+    grid-row: 1 / span 4;
+  }
+}
 /* Personal, so it does not wear the red of things that need an administrator. */
 .notice-badge {
   display: inline-grid;
@@ -155,6 +164,9 @@
   font-size: 11px;
 }
 @media (max-width: 639px) {
+  .home-dashboard > .request-notices {
+    order: -2;
+  }
   .request-notices > section {
     padding-inline: 12px;
   }

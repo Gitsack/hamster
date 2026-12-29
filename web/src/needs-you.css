@@ -1,0 +1,88 @@
+.needs-you {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  font-variant-numeric: tabular-nums;
+}
+.needs-you h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.needs-you h2 span {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 99px;
+  background: var(--tray);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+}
+.needs-you ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  gap: 0 8px;
+  margin-top: 4px;
+  padding: 0;
+  list-style: none;
+}
+.needs-you a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  min-height: 36px;
+  padding: 4px;
+  border-radius: 7px;
+  font-size: 13px;
+  line-height: 18px;
+}
+.home .needs-you a:hover {
+  background: var(--tray);
+  color: var(--ink);
+  text-decoration: none;
+}
+.needs-you a:focus-visible {
+  outline-offset: -2px;
+}
+.needs-you a > svg {
+  color: var(--amber);
+}
+.needs-you a > span {
+  min-width: 0;
+}
+.needs-you small {
+  display: block;
+  overflow: hidden;
+  color: var(--dim);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Beside the status panel, the rows take whatever height is left. */
+@media (min-width: 1111px), (min-width: 841px) and (max-width: 1000px) {
+  .home-dashboard:has(> .needs-you) {
+    grid-template-rows: auto auto 1fr;
+  }
+  .home-dashboard:has(> .needs-you) > .home-status {
+    grid-row: 1 / span 3;
+  }
+}
+@media (max-width: 639px) {
+  .home-dashboard > .needs-you {
+    order: -2;
+    margin-bottom: -12px;
+  }
+  /* Two a line keep Continue playing close. */
+  .needs-you ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .needs-you a {
+    min-height: 44px;
+  }
+}

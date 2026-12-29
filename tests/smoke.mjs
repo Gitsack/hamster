@@ -246,6 +246,9 @@ async function check() {
     signal: AbortSignal.timeout(15000),
   })
   assert.equal(edit.status, 403, 'PUT /movies/{id}/settings returned ' + edit.status)
+  // The sources behind Needs you on the dashboard.
+  for (const path of ['/requests/pending', '/reports/count', '/system/health-summary'])
+    await request(path, 403, member.token)
   await request('/scan-roots', 403, member.token)
   await request('/scan-preview', 403, member.token, { rootFolderId: id })
   await request('/storage', 403, member.token)
