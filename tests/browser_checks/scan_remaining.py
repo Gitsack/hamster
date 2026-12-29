@@ -1,3 +1,8 @@
+import time
+
+EXPECTED_ERRORS = [('http://127.0.0.1:43337/api/v1/imports/candidates?rootId=00000000-0000-0000-0000-0000000000f1&kind=movie'
+                    '&after=Shelf%2003%2FInvented%200199.mkv', 503)]
+
 def check_scan_remaining(page):
     """Scan remaining: progress, Stop, Resume, errors, no progress, leaving, and a complete list."""
     from urllib.parse import parse_qs, urlsplit
@@ -6,7 +11,7 @@ def check_scan_remaining(page):
              for i, name in ((1, 'Long shelf'), (2, 'Other shelf'))]
     names = [f'Shelf {i // 50:02}/Invented {i:04}.mkv' for i in range(1050)]
     asked, held, posts, open_steps = [], [], [], [0]
-    mode = dict(hold=None, fail=None, still=None)
+    mode = dict(hold=None, fail=None, still=None, away=None, skip=None)
 
     def answer(route, params):
         after = params.get('after')
@@ -19,7 +24,8 @@ def check_scan_remaining(page):
         try:
             route.fulfill(json=dict(
                 files=[dict(path=p, matches=[dict(id='m', label='Invented · 2001')] if p == names[0] else []) for p in files],
-                registered=2, skipped=0, tooDeep=False, targetsLimited=False, truncated=True,
+                registered=2, skipped=int(mode['skip'] == len(asked)) * 7,
+                unreadable=['Shelf 02/Locked %d' % i for i in range(5)] if mode['skip'] == len(asked) else [], tooDeep=False, targetsLimited=False, truncated=True,
                 next=last if start + 100 < len(names) else None))
         except Exception:
             pass  # The page gave up on this step.
@@ -47,6 +53,9 @@ def check_scan_remaining(page):
             if mode['fail'] == len(asked):
                 open_steps[0] -= 1
                 return route.abort()
+            if mode['away'] == len(asked):
+                open_steps[0] -= 1
+                return route.fulfill(status=503, json=dict(error='“Shelf 04” could not be read. Reconnect the storage.'))
             if mode['hold'] == len(asked):
                 return held.append((route, params))
             return answer(route, params)
@@ -76,11 +85,11 @@ def check_scan_remaining(page):
     def button(name):
         return page.get_by_role('button', name=name, exact=True)
 
-    def start(tag, hold=None, fail=None, still=None):
+    def start(tag, hold=None, fail=None, still=None, away=None, skip=None):
         for item in (asked, held, posts):
             item.clear()
         open_steps[0] = 0
-        mode.update(hold=hold, fail=fail, still=still)
+        mode.update(hold=hold, fail=fail, still=still, away=away, skip=skip)
         page.goto('http://127.0.0.1:43337/?qa=remaining-' + tag + '#/tools/imports')
         page.get_by_label('Registered folder').select_option(roots[0]['id'])
         button('Scan folder').click()
@@ -114,7 +123,7 @@ def check_scan_remaining(page):
 
         # An error keeps the files. Resume asks for the same step again.
         button('Resume scan').click()
-        page.locator('.import-more [role=alert]').wait_for()
+        page.locator('.import-more [role=alert]').get_by_text('Hamster could not be reached.').wait_for()
         quiet(7)
         page.get_by_text('612 files checked in 6 steps, up to').wait_for()
         fits()
@@ -138,6 +147,47 @@ def check_scan_remaining(page):
         page.wait_for_function('document.querySelectorAll(".import-row").length === 1')
         assert page.locator('.import-row code').inner_text() == names[-1]
         fits()
+
+    # Slow storage: Stop does not wait for a step that hangs. Resume asks for it again.
+    start('slow', hold=3)
+    wait_held()
+    clicked = time.monotonic()
+    button('Stop').click()
+    status.get_by_text('Scan paused.').wait_for()
+    assert time.monotonic() - clicked < 3
+    page.get_by_text('204 files checked in 2 steps, up to').wait_for()
+    answer(*held.pop())
+    quiet(3)
+    button('Resume scan').click()
+    status.get_by_text('End of folder.').wait_for()
+    assert asked[2] == asked[3] and len(asked) == 12, asked
+    assert page.locator('.import-summary strong').first.inner_text() == '1050'
+
+    # The same when the very first automatic step hangs.
+    start('first', hold=2)
+    wait_held()
+    button('Stop').click()
+    status.get_by_text('Scan paused.').wait_for()
+    answer(*held.pop())
+    quiet(2)
+    button('Resume scan').wait_for()
+
+    # Storage that goes away pauses the scan with its reason. Resume finds every file once.
+    start('away', away=3)
+    page.locator('.import-more [role=alert]').get_by_text('“Shelf 04” could not be read.').wait_for()
+    status.get_by_text('Scan paused.').wait_for()
+    assert not page.get_by_text('End of folder').count()
+    quiet(3)
+    button('Resume scan').click()
+    status.get_by_text('End of folder.').wait_for()
+    assert page.locator('.import-summary strong').first.inner_text() == '1050'
+
+    # Unreadable entries are named, and the end does not pass for a complete scan.
+    start('skipped', skip=2)
+    status.get_by_text('End of folder, but not everything could be read.').wait_for()
+    page.get_by_text('7 entries could not be read. Files may be missing here.').wait_for()
+    assert page.locator('.import-skipped li').count() == 6
+    fits()
 
     # A step that returns the same position ends the run.
     start('still', still=3)

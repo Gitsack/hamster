@@ -491,7 +491,14 @@ function FolderScan({
   const [auto, setAuto] = useState<'' | 'running' | 'stopping'>('')
   const job = useRef<AbortController>(undefined)
   const stopping = useRef(false)
-  useEffect(() => () => job.current?.abort(), [])
+  const giveUp = useRef(0)
+  useEffect(
+    () => () => {
+      clearTimeout(giveUp.current)
+      job.current?.abort()
+    },
+    []
+  )
   const list = useRef<HTMLDivElement>(null)
   const [jump, setJump] = useState<{ row: number }>()
   useEffect(() => {
@@ -536,6 +543,7 @@ function FolderScan({
   }
   const folder = roots.data?.find((row) => row.id === selected)
   function halt() {
+    clearTimeout(giveUp.current)
     job.current?.abort()
     job.current = undefined
     setAuto('')
@@ -572,8 +580,10 @@ function FolderScan({
     setError('')
     setErrorAt(from ? 'continue' : '')
     setSuccess('')
-    if (all) setAuto('running')
-    else setBusy(true)
+    if (all) {
+      setAuto('running')
+      setScan((scan) => ({ ...scan, paused: true }))
+    } else setBusy(true)
     try {
       await scanSteps(
         from,
@@ -596,7 +606,6 @@ function FolderScan({
             ...scan,
             report,
             steps: (scan.steps ?? 0) + 1,
-            paused: all || scan.paused,
             page: show ? Math.floor(row / pageSize) : scan.page,
           }))
           if (show) setJump({ row: row % pageSize })
@@ -604,9 +613,17 @@ function FolderScan({
         }
       )
     } catch (e) {
-      if (!signal.aborted) setError((e as Error).message)
+      // fetch reports a lost connection as a TypeError with a different text per browser.
+      const offline = e instanceof TypeError
+      if (!signal.aborted)
+        setError(
+          offline
+            ? 'Hamster could not be reached. Check your connection, then try again. Files found so far are kept.'
+            : (e as Error).message
+        )
     } finally {
       if (job.current === controller) {
+        clearTimeout(giveUp.current)
         job.current = undefined
         setAuto('')
         setBusy(false)
@@ -750,6 +767,30 @@ function FolderScan({
                 {writable && ' Link their files with Choose a file.'}
               </small>
             )}
+            {!!report.skipped && (
+              <div className="import-skipped">
+                <strong>
+                  {report.skipped === 1
+                    ? '1 entry could not be read. Files may be missing here.'
+                    : report.skipped.toLocaleString('en') +
+                      ' entries could not be read. Files may be missing here.'}
+                </strong>
+                {!!report.unreadable?.length && (
+                  <ul>
+                    {report.unreadable.map((path, i) => (
+                      <li key={i}>
+                        <code>{path}</code>
+                      </li>
+                    ))}
+                    {report.skipped > report.unreadable.length && <li>and more</li>}
+                  </ul>
+                )}
+                <small>
+                  Check that they still exist, have valid names and can be read by Hamster. Then
+                  scan the folder again.
+                </small>
+              </div>
+            )}
             {report.targetsLimited && (
               <small>
                 Suggestions cover only the first 2,000 missing entries.
@@ -758,7 +799,11 @@ function FolderScan({
             )}
             {!report.files.length && (
               <ImportEmpty>
-                {report.next ? 'No unregistered files so far.' : 'No unregistered files found.'}
+                {report.next
+                  ? 'No unregistered files so far.'
+                  : report.registered
+                    ? 'No unregistered files found.'
+                    : 'No files found. If this folder should have some, check that its storage is connected.'}
               </ImportEmpty>
             )}
             {report.files.length > pageSize && (
@@ -848,11 +893,13 @@ function FolderScan({
             <div className="import-more" data-open={!!report.next}>
               <p role="status">
                 {auto === 'stopping'
-                  ? 'Stopping after this step…'
+                  ? 'Stopping…'
                   : auto
                     ? 'Scanning the rest of this folder…'
                     : !report.next
-                      ? 'End of folder. Scan again to pick up files added since.'
+                      ? report.skipped
+                        ? 'End of folder, but not everything could be read.'
+                        : 'End of folder. Scan again to pick up files added since.'
                       : state.paused
                         ? 'Scan paused.'
                         : 'More of this folder is left to scan.'}
@@ -874,6 +921,8 @@ function FolderScan({
                         if (!auto) return void walk(report, true)
                         stopping.current = true
                         setAuto('stopping')
+                        // Slow storage: drop the step. Resume asks for it again.
+                        giveUp.current = window.setTimeout(halt, 1000)
                       }}
                     >
                       {auto ? <Square /> : <FolderSearch />}

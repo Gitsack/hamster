@@ -1,6 +1,6 @@
 // Called only by fresh.mjs. Walks invented nested folders that exceed the limits of one scan.
 import assert from 'node:assert/strict'
-import { mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { chmod, mkdir, writeFile, rename, rm, rmdir, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const two = (n) => String(n).padStart(2, '0')
@@ -37,10 +37,9 @@ export async function checkFolderScan(api, db, env, viewer) {
         expected,
         session
       )
-    async function walk() {
+    async function walk(after) {
       const seen = []
       const total = { requests: 0, registered: 0 }
-      let after
       do {
         const report = await page(after)
         total.requests++
@@ -92,6 +91,37 @@ export async function checkFolderScan(api, db, env, viewer) {
     // A position whose file is gone continues with the next name.
     assert.equal((await page('Shelf 00/Box 00/Invented 0000.mkv.gone')).files[0].path, paths[1])
 
+    // A share that goes away during a scan is an error, never the end of the folder.
+    // After it is back, the same position finds exactly the remaining files.
+    const position = paths[299]
+    const away = folder + '.away'
+    const rest300 = async () => (await walk(position)).seen.map((file) => file.path)
+    await rename(folder, away)
+    await page(position, undefined, 503)
+    await mkdir(folder)
+    await page(position, undefined, 503)
+    await rmdir(folder)
+    await rename(away, folder)
+    assert.deepEqual(await rest300(), paths.slice(300))
+    // The same for a share mounted inside the library folder.
+    const shelf = join(folder, position.split('/')[0])
+    await rename(shelf, away)
+    await mkdir(shelf)
+    await page(position, undefined, 503)
+    await rmdir(shelf)
+    const gone = await page(position)
+    assert.deepEqual([gone.skipped, gone.unreadable], [1, [position.split('/')[0]]])
+    await rename(away, shelf)
+    // A folder without permission is named. The others are still scanned.
+    if (process.getuid() !== 0) {
+      await chmod(shelf, 0)
+      const denied = await page(position)
+      assert.deepEqual([denied.skipped, denied.unreadable], [1, [position.split('/')[0]]])
+      assert.equal(denied.files.length, 100)
+      await chmod(shelf, 0o755)
+    }
+    assert.deepEqual(await rest300(), paths.slice(300))
+
     // More than 2,000 registered files in front must not hide the rest.
     await db.query(
       `INSERT INTO movies(id,title,root_folder_id,has_file,created_at)
@@ -120,6 +150,12 @@ export async function checkFolderScan(api, db, env, viewer) {
       linkInPlace: true,
     })
     await api('imports/confirm', { token: plan.token })
+    // With registered files, an empty folder is suspicious on the first step already.
+    await rename(folder, away)
+    await mkdir(folder)
+    await page(undefined, undefined, 503)
+    await rmdir(folder)
+    await rename(away, folder)
     const linked = await walk()
     assert.deepEqual(
       linked.seen.map((file) => file.path),

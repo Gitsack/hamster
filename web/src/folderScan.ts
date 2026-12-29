@@ -4,6 +4,8 @@ export type Report = {
   files: Candidate[]
   registered: number
   skipped: number
+  /** The first few of the skipped entries. */
+  unreadable?: string[]
   /** Where the next step continues. Missing once the whole folder was scanned. */
   next?: string | null
   tooDeep?: boolean
@@ -37,6 +39,7 @@ export function addStep(report: Report | undefined, step: Report): Report {
     files: [...report.files, ...step.files.filter((file) => !known.has(file.path))],
     registered: report.registered + step.registered,
     skipped: report.skipped + step.skipped,
+    unreadable: [...(report.unreadable ?? []), ...(step.unreadable ?? [])].slice(0, 5),
     next: step.next,
     tooDeep: report.tooDeep || step.tooDeep,
     targetsLimited: report.targetsLimited || step.targetsLimited,
