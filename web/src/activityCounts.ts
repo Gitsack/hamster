@@ -7,7 +7,7 @@ export type Counts = {
   importing: number
   stuckImporting: number
   unmatchedPending: number
-  unreachable?: { name: string; type: string }[]
+  unreachable?: { id: string; name: string; type: string }[]
 }
 
 /**

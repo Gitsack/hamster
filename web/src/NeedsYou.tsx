@@ -52,6 +52,8 @@ export function NeedsYou({ context, stuck = [] }: { context: Context; stuck?: st
     href: string
     icon: ReactNode
     detail?: string
+    /** Show the whole detail instead of cutting it off. */
+    wrap?: boolean
   }[] = [
     {
       count: pending,
@@ -63,6 +65,7 @@ export function NeedsYou({ context, stuck = [] }: { context: Context; stuck?: st
     ...downloadProblems(activity).map((problem) => ({
       ...problem,
       icon: problemIcons[problem.id],
+      wrap: problem.id === 'unreachable',
       detail: problem.id === 'stuck' ? stuck.join(', ') : problem.detail,
     })),
     {
@@ -90,13 +93,17 @@ export function NeedsYou({ context, stuck = [] }: { context: Context; stuck?: st
         Needs you <span>{total.toLocaleString()}</span>
       </h2>
       <ul>
-        {items.map(({ count, one, many, href, icon, detail }) => (
+        {items.map(({ count, one, many, href, icon, detail, wrap }) => (
           <li key={one}>
             <a href={href}>
               {icon}
               <span>
                 <strong>{count.toLocaleString()}</strong> {count === 1 ? one : many}
-                {detail && <small title={detail}>{detail}</small>}
+                {detail && (
+                  <small title={detail} data-wrap={wrap}>
+                    {detail}
+                  </small>
+                )}
               </span>
             </a>
           </li>

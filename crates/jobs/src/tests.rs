@@ -89,7 +89,7 @@ async fn poll_and_change_tracked_downloads() {
     assert!(monitor::refresh(&pool).await.is_err());
     assert_eq!(
         counts(State(pool.clone()), operator()).await.unwrap().0["unreachable"],
-        json!([{"name":"example","type":"sabnzbd"}])
+        json!([{"id":client,"name":"example","type":"sabnzbd"}])
     );
     sqlx::query("UPDATE download_clients SET settings=$1 WHERE id=$2")
         .bind(json!({"host":"127.0.0.1","port":port,"apiKey":"secret","remotePath":"/incoming","localPath":"/local"})).bind(client).execute(&pool).await.unwrap();

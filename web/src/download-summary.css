@@ -54,6 +54,11 @@
 .download-summary .attention {
   color: var(--red);
 }
+.download-summary .attention small {
+  display: block;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
 .download-line {
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr) auto;

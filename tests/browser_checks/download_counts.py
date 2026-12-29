@@ -19,6 +19,10 @@ def check_download_counts(page):
     ]
     active = ('queued', 'downloading', 'paused')
     needs = lambda r: bool(r.get('stalled') or r.get('stuck') or r.get('severity') == 'error')
+    # Two of the four share a name, so only the ID tells which one is down.
+    configured = [dict(id=key, name=name, type=kind, enabled=enabled, priority=1, settings={}) for key, name, kind, enabled in (
+        ('c1', 'Basement', 'sabnzbd', True), ('c2', 'Basement', 'transmission', True),
+        ('c3', 'A torrent client with quite a long name', 'qbittorrent', True), ('c4', 'Old box', 'nzbget', False))]
     state = dict(rows=mixed, admin=True, clients=[])
 
     def mock(route):
@@ -46,6 +50,8 @@ def check_download_counts(page):
             found = [r for r in rows if r['status'] == params['status'][0]
                      and (severity == 'all' or needs(r) == (severity == 'attention'))]
             return route.fulfill(json=dict(data=found, meta=dict(lastPage=1, currentPage=1, total=len(found))))
+        if path == 'downloadclients':
+            return route.fulfill(json=configured)
         if path == 'requests/pending':
             return route.fulfill(json=dict(items=[]))
         if path == 'reports/count':
@@ -146,16 +152,37 @@ def check_download_counts(page):
             tab.click()
             page.wait_for_function("document.querySelectorAll('.activity-transfer').length === 3")
 
-            # The dashboard names each problem once, so its header only counts what is moving.
+            # Needs you opens an administrator's dashboard, so the header leaves its problems out.
+            # Members have no such section: their header always counts them.
             opened('', '.home-shelf')
             trigger.wait_for()
-            assert figures() == [('4', False)], figures()
+            assert figures() == [('4', False)] + ([] if admin else [('5', True)]), figures()
             home = page.locator('.home').inner_text()
             for label, _, _ in problems:
                 assert home.count(label) == 1, (label, home)
             assert panel.count() == (1 if admin else 0)
             if admin:
                 assert panel.get_by_role('heading').text_content() == 'Needs you 5'
+
+            # However the rows are arranged, a problem shows before any scrolling.
+            for layout in (None, ['upcoming'], ['picks', 'tonight', 'recent', 'resume', 'upcoming']):
+                page.evaluate('''([key, layout]) => layout ? localStorage.setItem(key, JSON.stringify(layout))
+                    : localStorage.removeItem(key)''', ['hamster.home.' + ('u1' if admin else 'u2'), layout])
+                for rows, moving in ((mixed, 4), (mixed[6:], 0)):
+                    state.update(rows=rows)
+                    for width in (320, 390, 768, 1050, 1280):
+                        page.set_viewport_size(dict(width=width, height=844))
+                        opened('', '.needs-you' if admin else '.download-trigger')
+                        total = 5 if moving else 3
+                        expected = ([(str(moving), False)] if moving else []) + ([] if admin else [(str(total), True)])
+                        page.wait_for_function(
+                            "n => document.querySelectorAll('.download-trigger > span').length === n", arg=len(expected))
+                        assert figures() == expected, (admin, layout, width, figures())
+                        seen = panel.get_by_role('heading') if admin else trigger.locator('[data-alert]')
+                        assert seen.inner_text().split()[-1] == str(total)
+                        box = seen.bounding_box()
+                        assert 0 <= box['y'] and box['y'] + box['height'] <= 844, (admin, layout, width, box)
+            state.update(rows=mixed)
 
         # Only moving: nothing is red. Only problems: no neutral zero beside them.
         state.update(admin=True, rows=mixed[:3])
@@ -172,12 +199,28 @@ def check_download_counts(page):
         assert panel.get_by_role('heading').text_content() == 'Needs you 1' and not trigger.count()
 
         # An unreachable client counts the same everywhere.
-        state.update(rows=[], clients=[dict(name='Backup client', type='sabnzbd')])
+        state.update(rows=[], clients=[configured[1], configured[2]])
         opened('', '.needs-you')
-        link = panel.get_by_role('link', name='1 unreachable download client')
-        assert link.get_attribute('href') == '#/tools/download-clients' and 'Backup client' in link.inner_text()
-        opened('movies', '.download-trigger')
-        assert figures() == [('1', True)]
+        names = 'Basement, A torrent client with quite a long name'
+        for width in (320, 1280):
+            page.set_viewport_size(dict(width=width, height=844))
+            opened('', '.needs-you')
+            link = panel.get_by_role('link', name='2 unreachable download clients')
+            assert link.get_attribute('href') == '#/tools/download-clients' and names in link.inner_text()
+            assert link.locator('small').evaluate('e => e.scrollWidth <= e.clientWidth + 1'), width
+            opened('movies', '.download-trigger')
+            assert figures() == [('2', True)]
+            trigger.click()
+            flyout.get_by_text(names, exact=True).wait_for()
+            # The settings page marks the affected clients themselves.
+            flyout.get_by_role('link', name='2 unreachable download clients').click()
+            rows = page.locator('.setting-row')
+            rows.filter(has_text='Unreachable').first.wait_for()
+            badges = rows.locator('> [data-enabled]')
+            assert badges.all_inner_texts() == ['Enabled', 'Unreachable', 'Unreachable', 'Disabled']
+            assert [is_red(e) for e in badges.all()] == [False, True, True, False]
+            page.get_by_text('Unreachable at last sync · ' + names, exact=True).wait_for()
+            assert page.evaluate('document.body.scrollWidth <= innerWidth'), width
 
         # Nothing, or only routine failures: no figure at all, and the filtered views say so.
         state.update(clients=[], rows=mixed[9:])

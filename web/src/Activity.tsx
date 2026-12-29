@@ -1101,7 +1101,7 @@ export default function Activity({ request, writable, user }: Props) {
               </div>
               <div className="activity-list">
                 {stats.unreachable?.map((c) => (
-                  <div key={c.name} className="activity-note" data-tone="red">
+                  <div key={c.id} className="activity-note" data-tone="red">
                     <WifiOff />
                     <div>
                       <strong>{c.name} unreachable</strong>

@@ -64,6 +64,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.needs-you small[data-wrap='true'] {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 /* Beside the status panel, the rows take whatever height is left. */
 @media (min-width: 1111px), (min-width: 841px) and (max-width: 1000px) {
   .home-dashboard:has(> .needs-you) {

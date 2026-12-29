@@ -16,7 +16,7 @@ def check_activity(page):
             # A retry loop of routine failures must not raise the Failed badge.
             data = dict(active=1, importing=0, failed=0, failedRoutine=13442, archived=0,
                         stuckImporting=0, unmatchedPending=2,
-                        unreachable=[dict(name='Backup client', type='sabnzbd')])
+                        unreachable=[dict(id='backup', name='Backup client', type='sabnzbd')])
         elif path == 'queue':
             data = [dict(id='job', title=source, media=dict(movieId='movie', movieTitle=title),
                          status='downloading', progress=42, eta=120, clientType='transmission',

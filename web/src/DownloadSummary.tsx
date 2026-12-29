@@ -97,8 +97,9 @@ export function DownloadSummary({
             downloadProblems(activity).map(
               ({ id, count, one, many, href, detail }) =>
                 count > 0 && (
-                  <a key={id} className="attention" href={href} title={detail}>
+                  <a key={id} className="attention" href={href}>
                     {count} {count === 1 ? one : many}
+                    {detail && <small>{detail}</small>}
                   </a>
                 )
             )}

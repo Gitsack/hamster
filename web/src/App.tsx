@@ -1732,8 +1732,9 @@ export default function App({
                   <DownloadIndicator
                     key={page ?? section}
                     context={context}
-                    // The dashboard lists the problems itself.
-                    alerts={page !== 'Overview'}
+                    // Needs you opens the dashboard with the same problems, for administrators
+                    // only. A member's are in a panel that can be far below the rows.
+                    alerts={page !== 'Overview' || !user.isAdmin}
                   />
                 )}
                 {!page && section === 'movies' && user.isAdmin && (

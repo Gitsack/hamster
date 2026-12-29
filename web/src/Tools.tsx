@@ -84,7 +84,12 @@ function ClientSettings({ context }: { context: Context }) {
           Unreachable at last sync · {unreachable.map((client) => client.name).join(', ')}
         </p>
       )}
-      <Admin request={request} writable={writable} sections={['downloadclients']} />
+      <Admin
+        request={request}
+        writable={writable}
+        sections={['downloadclients']}
+        unreachable={unreachable?.map((client) => client.id)}
+      />
     </>
   )
 }

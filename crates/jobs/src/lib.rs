@@ -101,7 +101,7 @@ const COUNTS: &str = concat!(
     include_str!("classified.sql"),
     "
 SELECT json_build_object(
- 'unreachable',(SELECT coalesce(json_agg(json_build_object('name',name,'type',type) ORDER BY priority,name),'[]'::json)
+ 'unreachable',(SELECT coalesce(json_agg(json_build_object('id',id,'name',name,'type',type) ORDER BY priority,name),'[]'::json)
     FROM download_clients WHERE enabled AND id=ANY($1::uuid[])),
  'active',count(*) FILTER(WHERE status IN ('queued','downloading','paused')),
  'failed',count(*) FILTER(WHERE severity='error' AND NOT archived),

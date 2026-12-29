@@ -113,12 +113,21 @@ function summary(row: Data) {
         : row.type)
   )
 }
-export default function Admin({ request, writable, sections }: Props & { sections: Page[] }) {
+export default function Admin({
+  request,
+  writable,
+  sections,
+  unreachable,
+}: Props & {
+  sections: Page[]
+  /** Download clients that did not answer at the last sync, by ID. */
+  unreachable?: string[]
+}) {
   return (
     <div className="settings-view">
       {sections.map((page) => (
         <section key={page}>
-          <Panel page={page} request={request} writable={writable} />
+          <Panel page={page} request={request} writable={writable} unreachable={unreachable} />
         </section>
       ))}
     </div>
@@ -151,7 +160,12 @@ function ConnectionTest({ page, row, request }: { page: Page; row: Data; request
   )
 }
 
-function Panel({ page, request, writable }: Props & { page: Page }) {
+function Panel({
+  page,
+  request,
+  writable,
+  unreachable,
+}: Props & { page: Page; unreachable?: string[] }) {
   const cache = useQueryClient()
   const [search, setSearch] = useState('')
   const [state, setState] = useState('')
@@ -254,6 +268,7 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
                 .filter(Boolean)
                 .join(' · ')
             : note
+          const offline = !!row.enabled && !!row.id && !!unreachable?.includes(row.id)
           const badge =
             page === 'users'
               ? row.isAdmin
@@ -264,7 +279,9 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
                 : row.enabled == null
                   ? ''
                   : row.enabled
-                    ? 'Enabled'
+                    ? offline
+                      ? 'Unreachable'
+                      : 'Enabled'
                     : 'Disabled'
           const line = (
             <>
@@ -272,7 +289,9 @@ function Panel({ page, request, writable }: Props & { page: Page }) {
                 <strong>{title}</strong>
                 {title !== detail && <small>{detail}</small>}
               </span>
-              <span data-enabled={row.enabled}>{badge}</span>
+              <span data-enabled={row.enabled} data-offline={offline}>
+                {badge}
+              </span>
               {editable && <ChevronRight />}
             </>
           )
