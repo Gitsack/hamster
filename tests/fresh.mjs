@@ -148,6 +148,14 @@ try {
       fresh.query(`DROP TABLE user_watched, problem_reports;
         ALTER TABLE webhooks DROP COLUMN on_problem_reported;
         ALTER TABLE notification_providers DROP COLUMN on_problem_reported`)
+    await dropAdded()
+    run('--check', 0)
+    await fresh.query('DROP TABLE hamster_sessions')
+    await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
+    assert.equal(await fileIndexes(), 1)
+    run('--migrate', 0)
+    assert.equal(await sessionTable(), 'hamster_sessions')
+    assert.equal(await fileIndexes(), 3)
     // Paths have no length limit. Upgrades widen the old columns and keep every stored path.
     const pathTables = ['movie_files', 'episode_files', 'book_files', 'media_versions']
     const pathSchema = async () => Promise.all(pathTables.map(tableDefinition))
@@ -193,20 +201,15 @@ try {
     assert.deepEqual(await pathSchema(), expectedPaths)
     assert.deepEqual(await links(), before)
     assert.equal(await storage(), node)
-    await dropAdded()
-    run('--check', 0)
-    await fresh.query('DROP TABLE hamster_sessions')
-    await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
-    assert.equal(await fileIndexes(), 1)
-    run('--migrate', 0)
-    assert.equal(await sessionTable(), 'hamster_sessions')
-    assert.equal(await fileIndexes(), 3)
     assert.deepEqual(await addedSchema(), expectedSchema)
     await fresh.query('DROP TABLE hamster_sessions')
     await dropAdded()
     await fresh.query('UPDATE hamster_schema SET version=67')
     run('--migrate', 1, /Unsupported/)
     await fresh.query('UPDATE hamster_schema SET version=66')
+    await fresh.query('DELETE FROM media_versions')
+    const films = await links()
+    await narrowPaths()
     // Simulate the migration history of an existing installation.
     const history = await readFile(new URL('../crates/server/src/previous-migrations.txt', import.meta.url), 'utf8')
     await fresh.query('CREATE TABLE adonis_schema (id serial PRIMARY KEY, name text NOT NULL, batch integer NOT NULL, migration_time timestamptz)')
@@ -214,9 +217,6 @@ try {
     await fresh.query('DROP TABLE hamster_schema')
     await fresh.query('INSERT INTO adonis_schema(name,batch) SELECT unnest($1::text[]), 1', [history.trim().split(/\r?\n/)])
     run('--check', 0)
-    await fresh.query('DELETE FROM media_versions')
-    const films = await links()
-    await narrowPaths()
     await fresh.query(`
       DROP TABLE media_versions, version_profiles;
       ALTER TABLE movie_files DROP COLUMN version_label;
