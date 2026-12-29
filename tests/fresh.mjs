@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { passwordHash } from './password.mjs'
+import { checkPathLimits } from './path-limits.mjs'
 import { freePort } from './ports.mjs'
 import { setupSteps } from '../web/src/settingsStatus.ts'
 
@@ -230,6 +231,7 @@ try {
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
     await checkReady()
+    await checkPathLimits(fresh, run)
     const { rows } = await fresh.query('SELECT password FROM users WHERE is_admin')
     const salt = Buffer.from(rows[0].password.split('$')[3], 'base64')
     assert.equal(salt.length, 16)
