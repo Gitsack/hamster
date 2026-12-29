@@ -21,6 +21,7 @@ SELECT CASE
     WHEN released>current_date THEN 'Not released yet.'
     WHEN (SELECT count(*) FROM downloads d WHERE d.status='failed'
         AND coalesce(d.episode_id,d.movie_id,d.album_id,d.book_id)=$1
+        AND coalesce(d.error_message,'') !~* $2
         AND coalesce(d.updated_at,d.created_at)>now()-interval '24 hours')>=3
         THEN 'Three downloads failed today. Choose a release yourself or try again tomorrow.'
     ELSE 'Check the release date and match on its page.'

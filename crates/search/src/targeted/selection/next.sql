@@ -10,8 +10,17 @@ WHERE c.section=ANY($1) AND c.profile_id IS NOT NULL
            WHEN c.file_id IS NOT NULL THEN interval '1 day'
            WHEN a.value->>'phase'='suggested' THEN interval '6 hours'
            ELSE interval '30 minutes' END)))
+    -- The client's storage failed ($5), not the release. Wait 30 minutes, then 1, 2, 4 and at
+    -- most 6 hours, because every try during an outage can cost a whole download.
+    AND ($3 IS NOT NULL OR NOT EXISTS (SELECT FROM (
+         SELECT max(coalesce(d.updated_at,d.created_at)) AS last, count(*) AS tries
+         FROM downloads d WHERE d.status='failed' AND d.error_message ~* $5
+         AND coalesce(d.episode_id,d.movie_id,d.album_id,d.book_id)=c.item_id
+         AND coalesce(d.updated_at,d.created_at)>now()-interval '24 hours') s
+         WHERE s.last > now()-least(interval '6 hours',interval '30 minutes'*power(2,least(s.tries,5)-1))))
     AND (SELECT count(*) FROM downloads d WHERE d.status='failed'
          AND coalesce(d.episode_id,d.movie_id,d.album_id,d.book_id)=c.item_id
+         AND coalesce(d.error_message,'') !~* $5
          AND coalesce(d.updated_at,d.created_at)>now()-interval '24 hours') < 3
 ORDER BY c.file_id IS NOT NULL, a.updated_at NULLS FIRST, c.created_at, c.item_id
 LIMIT 1

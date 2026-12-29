@@ -307,6 +307,7 @@ async fn automatic_retries_wait_stop_and_ignore_client_problems() -> Result<(), 
     // Another release does not empty a disk or fix a connection.
     for text in [
         "Unpacking failed, write error or disk is full?",
+        "Unpacking failed, input/output error",
         "Download timed out",
         "SABnzbd marked this download as failed without giving a reason.",
     ] {

@@ -57,6 +57,11 @@ impl Recovery {
     }
 }
 
+/// Client messages about its own storage. They say nothing about the release, so it stays
+/// usable. Only wording that names storage belongs here: anything vaguer could make
+/// Hamster repeat a bad release.
+pub const STORAGE: &str = "^(?!stalled).*(disk (is )?full|disk space|disk quota|no space left|out of space|write error|permission denied|read-only file ?system|input/output error|i/o error|could not move the files|drives are connected|files are missing from the client)";
+
 /// A failed or stalled download held by one replacement attempt.
 #[derive(Deserialize)]
 pub struct Claim {
@@ -159,7 +164,7 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
                 "Another download is using the same job, so nothing was changed.",
             )),
             Some(false) => Ok(Removal::Nothing),
-            None => discard(claim, automatic).await,
+            None => discard(claim, automatic, false).await,
         };
     }
     // The monitor may have seen it move while this waited.
@@ -176,7 +181,7 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
             "This download is moving again, so nothing was changed.",
         ));
     }
-    let removal = discard(claim, automatic).await?;
+    let removal = discard(claim, automatic, false).await?;
     let mut text = format!(
         "Stalled: no progress for {}.",
         reason::duration(claim.idle.unwrap_or_default())
@@ -202,8 +207,34 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
     Ok(removal)
 }
 
+/// Makes way for sending the release of a failed download to the same client again. An
+/// error means that nothing may be sent, usually because the client is working on it.
+pub async fn make_way(pool: &PgPool, id: Uuid) -> Result<(), Error> {
+    let _guard = tokio::time::timeout(Duration::from_secs(30), BUSY.lock())
+        .await
+        .map_err(|_| occupied())?;
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(job) FROM (SELECT d.id,d.title,false AS stalled,d.external_id,
+           c.name AS client,c.type AS kind,c.enabled,c.settings
+         FROM downloads d JOIN download_clients c ON c.id=d.download_client_id WHERE d.id=$1 AND d.status='failed') job",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(database)?;
+    let job: Claim = row
+        .and_then(|row| serde_json::from_value(row).ok())
+        .ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "The failed download changed, so nothing was sent.",
+            )
+        })?;
+    discard(&job, true, true).await.map(|_| ())
+}
+
 /// Looks before and after, because clients accept commands that do nothing.
-async fn discard(claim: &Claim, automatic: bool) -> Result<Removal, Error> {
+async fn discard(claim: &Claim, automatic: bool, again: bool) -> Result<Removal, Error> {
     let Some(external) = &claim.external_id else {
         return Ok(Removal::Nothing);
     };
@@ -247,6 +278,14 @@ async fn discard(claim: &Claim, automatic: bool) -> Result<Removal, Error> {
         }
         (Place::Missing, false) => return Ok(Removal::Missing),
         (Place::Ended, false) if remote.keeps_jobs() => return Ok(Removal::Kept),
+        // Usenet clients take the same release twice. Torrent clients refuse a second copy,
+        // but find the data again after the old job is gone.
+        (Place::Ended, false) if again && kind == "sabnzbd" => return Ok(Removal::Kept),
+        (Place::Held, false) if again => {
+            return Err(conflict(format!(
+                "Someone paused this release in {client}, so nothing was changed."
+            )));
+        }
         (Place::Held, _) if remote.keeps_jobs() => return Ok(Removal::Paused),
         _ => {}
     }
@@ -309,7 +348,8 @@ WHERE NOT d.archived AND NOT coalesce(d.nzb_info ? 'replacing',false)
   AND (d.stalled OR (d.status='failed' AND d.severity<>'info'
     AND d.completed_at>=to_timestamp($1) AND d.completed_at<now()-make_interval(mins=>$2)
     AND d.error_message ~* '^stalled|crc|par2|repair|unpack|extract|damaged|corrupt|password|encrypt|not-complete|cannot be completed|incomplete|missing articles|not on your server|out of retention|no valid duration|no (video|audio|book) files'
-    AND d.error_message !~* 'disk|space|write error|permission|denied|read-only|script|filesystem|could not move|timed out|timeout|connection|fetch'))
+    AND d.error_message !~* 'disk|space|write error|permission|denied|read-only|script|filesystem|could not move|timed out|timeout|connection|fetch'
+    AND d.error_message !~* $4))
   -- Upgrades have their own schedule, and a present file needs no rescue.
   AND NOT EXISTS (SELECT 1 FROM movie_files WHERE movie_id=d.movie_id)
   AND NOT EXISTS (SELECT 1 FROM episode_files WHERE episode_id=d.episode_id)
@@ -335,6 +375,7 @@ pub async fn due(pool: &PgPool, config: &Recovery) -> Result<Option<Uuid>, sqlx:
         .bind(since)
         .bind(config.delay_minutes as i32)
         .bind(i64::from(config.max_attempts))
+        .bind(STORAGE)
         .fetch_optional(pool)
         .await
 }
@@ -404,7 +445,7 @@ mod tests {
             "settings":{"host":"127.0.0.1","port":port,"apiKey":"k","username":"u","password":"p"}
         }))
         .unwrap();
-        let result = discard(&claim, false).await;
+        let result = discard(&claim, false, false).await;
         server.abort();
         let label = format!(
             "{} stalled={} {} -> {:?} {}",
@@ -641,7 +682,9 @@ mod tests {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             let claim = serde_json::from_value(claim).unwrap();
-            discard(&claim, automatic).await.map_err(|(code, _)| code)
+            discard(&claim, automatic, false)
+                .await
+                .map_err(|(code, _)| code)
         };
         let off = json!({"kind":"sabnzbd","enabled":false,"settings":{}});
         let down =

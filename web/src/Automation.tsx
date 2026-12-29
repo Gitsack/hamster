@@ -264,6 +264,11 @@ export default function Automation({ context }: { context: Context }) {
           until the count drops.
         </p>
         <p>
+          Storage errors in the download client, such as a full or missing disk, do not count
+          against a release. The same one is tried again after 30 minutes, then after one, two, four
+          and at most six hours.
+        </p>
+        <p>
           Pausing the <a href="#/tools/system/tasks">download monitor</a> pauses scheduled searches.
           Manually previewing checks one item without sending it.
         </p>

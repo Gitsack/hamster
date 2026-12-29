@@ -1,7 +1,10 @@
 //! Opt-in background search. Settings, leases and one latest decision per title
 //! survive server restarts. Only opaque, short-lived tickets can be dispatched.
 use super::*;
+use hamster_jobs::recovery::{self, STORAGE};
 use serde::Serialize;
+#[cfg(test)]
+mod storage_tests;
 mod wanted;
 
 const CONFIG: &str = "searchAutomation";
@@ -233,22 +236,53 @@ async fn candidate(
         .bind(upgrades)
         .bind(id)
         .bind(attempt.map(|a| a.to_string()))
+        .bind(STORAGE)
         .fetch_optional(conn)
         .await
         .map_err(db)
 }
 
+/// Releases that failed by themselves. After a storage error the same release is still
+/// the best one.
 async fn failed_titles(conn: &mut PgConnection, scope: Scope) -> Result<HashSet<String>, Error> {
     let (field, id) = target_column(scope);
     let rows = sqlx::query_scalar::<_, String>(&format!(
         "SELECT DISTINCT title FROM downloads WHERE status='failed' AND {field}=$1
+    AND coalesce(error_message,'') !~* $2
     AND coalesce(updated_at,created_at)>now()-interval '30 days'"
     ))
     .bind(id)
+    .bind(STORAGE)
     .fetch_all(conn)
     .await
     .map_err(db)?;
     Ok(rows.iter().map(|s| normalize(s)).collect())
+}
+
+/// Before a release goes to the same client again after a storage error, makes sure that
+/// its old job neither runs nor blocks the new one.
+async fn make_way(pool: &PgPool, item: Uuid, client: Uuid, title: &str) -> Result<(), Error> {
+    let failed = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id,title FROM downloads WHERE status='failed' AND download_client_id=$2 AND external_id IS NOT NULL
+    AND coalesce(episode_id,movie_id,album_id,book_id)=$1 AND error_message ~* $3
+    ORDER BY coalesce(updated_at,created_at) DESC",
+    )
+    .bind(item)
+    .bind(client)
+    .bind(STORAGE)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    let Some((id, _)) = failed
+        .into_iter()
+        .find(|(_, name)| normalize(name) == normalize(title))
+    else {
+        return Ok(());
+    };
+    // Nothing was sent yet, so no error here is an uncertain handoff.
+    recovery::make_way(pool, id)
+        .await
+        .map_err(|(_, body)| (StatusCode::CONFLICT, body))
 }
 
 impl Check {
@@ -676,12 +710,15 @@ async fn confirm(
 }
 
 async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
-    let check = CACHE
+    let (check, client, title) = CACHE
         .lock()
         .map_err(|_| stale())?
         .iter()
         .find(|t| t.token == token && t.user == user.id && t.live())
-        .and_then(|t| t.plan.as_ref()?.automation.clone())
+        .and_then(|t| {
+            let plan = t.plan.as_ref()?;
+            Some((plan.automation.clone()?, plan.client, t.title.clone()))
+        })
         .ok_or_else(stale)?;
     // Persist intent before network I/O. A crash or uncertain handoff must never
     // trigger another automatic send. Only an administrator can release the hold.
@@ -706,15 +743,14 @@ async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
         unattended: false,
         automation: Some(check.clone()),
     };
-    let result = run(
-        pool.clone(),
-        user,
-        check.section()?,
-        check.route(),
-        req,
-        check.upgrade(),
-    )
-    .await;
+    let section = check.section()?;
+    let result = match make_way(pool, check.item_id(), client, &title).await {
+        Ok(()) => {
+            let upgrade = check.upgrade();
+            run(pool.clone(), user, section, check.route(), req, upgrade).await
+        }
+        Err(e) => Err(e),
+    };
     let (phase, msg) = match &result {
         Ok(_) => ("queued", Value::Null),
         Err((code, Json(reason))) if code.is_client_error() => ("skipped", reason["error"].clone()),
