@@ -382,7 +382,7 @@ fn inspect(
     let mut items = Vec::new();
     let mut groups = HashMap::<Uuid, usize>::new();
     let mut paths = HashMap::<String, usize>::new();
-    batch.complete = !walk.truncated && walk.skipped == 0 && walk.paths.len() <= max;
+    batch.complete = !walk.truncated() && walk.skipped() == 0 && walk.paths.len() <= max;
     for (index, relative) in walk.paths.into_iter().take(max).enumerate() {
         let path = format!("{}/{}", batch.input.folder, relative);
         let source = batch.downloads.join(&path);
@@ -534,7 +534,7 @@ async fn prepare(
         let _slot = slot;
         let walk =
             scan::walk_formats(&folder, batch.input.kind.spec().extensions).map_err(file_error)?;
-        let mut response = json!({"partial":walk.truncated||walk.skipped>0||walk.paths.len()>limit(batch.input.kind),"files":[]});
+        let mut response = json!({"partial":walk.truncated()||walk.skipped()>0||walk.paths.len()>limit(batch.input.kind),"files":[]});
         response["files"] = Value::Array(inspect(&mut batch, rows, identities, walk)?);
         Ok::<_, Error>((batch, response))
     });
@@ -708,8 +708,8 @@ async fn commit(pool: &PgPool, mut batch: Batch, input: Confirm) -> Reply {
 async fn folder_unchanged(folder: PathBuf, kind: Kind, expected: HashSet<PathBuf>) -> bool {
     tokio::task::spawn_blocking(move || {
         scan::walk_formats(&folder, kind.spec().extensions).is_ok_and(|walk| {
-            walk.skipped == 0
-                && !walk.truncated
+            walk.skipped() == 0
+                && !walk.truncated()
                 && walk.paths.len() == expected.len()
                 && walk
                     .paths

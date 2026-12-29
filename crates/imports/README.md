@@ -40,7 +40,13 @@ This mode adds a database association only. It never writes a file or creates a 
 
 Open **Imports → Scan a folder**, choose a registered folder under `HAMSTER_MEDIA_ROOT` and start a scan. Administrators can scan with database writes disabled. The scan lists unregistered files and suggests up to three missing entries per file from that same folder. It compares title words, movie years, author or artist names and episode numbers such as `S01E02`. Suggestions are heuristic. Review the title and path before selecting **Confirm link**. For a missed match, choose **Choose a file → Link in place** to enter a path manually.
 
-Each scan visits at most 4,096 entries, descends up to 12 directory levels, collects at most 2,000 files, compares up to 2,000 missing entries and returns the first 100 unregistered files from those results. It stops walking after six seconds and marks limited results as partial. It skips hidden entries, empty files and symlinks. No changes are made during the scan.
+Each step visits at most 4,096 entries, collects at most 2,000 files, returns up to 100 unregistered ones and stops walking after six seconds. When more of the folder is left, the page says how far it got. **Continue scanning** adds the next files to the list, so every file within the depth limit can be reached, however many come before it. Files appear in name order, folder by folder. Files added behind the current position show up on the next scan.
+
+Folders more than 12 levels deep are not scanned, and suggestions cover up to 2,000 missing entries. The page says so when either limit applies. The scan skips hidden entries, empty files and symlinks. No changes are made during the scan.
+
+**Match manually** keeps the list. **Back to scan results** returns to it. The background scan runs one step per folder and marks its count as partial when more is left.
+
+`GET /imports/candidates` takes `rootId`, `kind` and optionally `after`, the `next` value of the previous response. `next` is null at the end of the folder. The server keeps no scan state.
 
 ## Optional automatic imports
 

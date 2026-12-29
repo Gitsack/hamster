@@ -1,6 +1,10 @@
 use super::*;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, statat};
-use std::{collections::HashSet, fs::File, io};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs::File,
+    io,
+};
 
 fn scope(user: &User) -> Result<PathBuf, Error> {
     if !user.is_admin {
@@ -33,6 +37,8 @@ pub(super) async fn roots(State(pool): State<PgPool>, Extension(user): Extension
 pub(super) struct Scan {
     pub(super) kind: Kind,
     pub(super) root_id: Uuid,
+    /// Continue behind this path, the `next` of the previous report.
+    pub(super) after: Option<String>,
 }
 
 pub(super) async fn candidates(
@@ -64,7 +70,10 @@ pub(super) async fn candidates(
         )
     })?;
     // Keep the permit in the worker if a NAS call stalls after the request times out.
-    let task = tokio::task::spawn_blocking(move || (walk(Path::new(&path), scan.kind), permit));
+    let after = scan.after.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        (walk(Path::new(&path), scan.kind, after.as_deref()), permit)
+    });
     let (result, _permit) = tokio::time::timeout(Duration::from_secs(8), task)
         .await
         .map_err(|_| {
@@ -74,77 +83,169 @@ pub(super) async fn candidates(
             )
         })?
         .map_err(internal)?;
-    suggestions(&pool, scan, result.map_err(file_error)?).await
+    let walk = result.map_err(file_error)?;
+    if walk.stopped && walk.last.is_none() {
+        // Without a new position, continuing would repeat this step forever.
+        return Err(fail(
+            StatusCode::GATEWAY_TIMEOUT,
+            "The next folder took too long to read. Try again.",
+        ));
+    }
+    suggestions(&pool, scan, walk).await
 }
+
+const MAX_VISITED: usize = 4096;
+const MAX_FILES: usize = 2000;
+const MAX_DEPTH: usize = 12;
+const PAGE: usize = 100;
 
 pub(super) struct Walk {
     pub(super) paths: Vec<String>,
     visited: usize,
-    pub(super) skipped: usize,
-    pub(super) truncated: bool,
+    // Unreadable entries and folders below the depth limit, each stored as the number
+    // of paths found before it. A page that ends early leaves the rest to the next one.
+    skips: Vec<usize>,
+    deep: Vec<usize>,
+    /// More entries follow `last`, the newest entry visited.
+    stopped: bool,
+    last: Option<String>,
     deadline: Instant,
 }
-fn walk(root: &Path, kind: Kind) -> io::Result<Walk> {
-    walk_formats(root, kind.spec().extensions)
+fn walk(root: &Path, kind: Kind, after: Option<&str>) -> io::Result<Walk> {
+    walk_from(root, kind.spec().extensions, after)
 }
 
 pub(super) fn walk_formats(root: &Path, extensions: &str) -> io::Result<Walk> {
-    let mut walk = Walk {
-        paths: vec![],
-        visited: 0,
-        skipped: 0,
-        truncated: false,
-        deadline: Instant::now() + Duration::from_secs(6),
-    };
-    walk.visit(files::directory(root)?, "", 0, extensions)?;
+    let mut walk = walk_from(root, extensions, None)?;
     walk.paths.sort();
     Ok(walk)
 }
 
+/// Visit entries in name order, folder by folder, so that `after` marks one position.
+/// It is only compared with names read from disk and never opened.
+fn walk_from(root: &Path, extensions: &str, after: Option<&str>) -> io::Result<Walk> {
+    let mut walk = Walk {
+        paths: vec![],
+        visited: 0,
+        skips: vec![],
+        deep: vec![],
+        stopped: false,
+        last: None,
+        deadline: Instant::now() + Duration::from_secs(6),
+    };
+    let after: Vec<_> = after
+        .map(|path| path.split('/').collect())
+        .unwrap_or_default();
+    walk.visit(files::directory(root)?, "", 0, &after, extensions)?;
+    Ok(walk)
+}
+
 impl Walk {
-    fn visit(&mut self, dir: File, prefix: &str, depth: usize, extensions: &str) -> io::Result<()> {
-        for entry in Dir::read_from(&dir)? {
-            if self.visited >= 4096 || self.paths.len() >= 2000 || Instant::now() >= self.deadline {
-                self.truncated = true;
-                break;
+    pub(super) fn skipped(&self) -> usize {
+        self.skips.len()
+    }
+    pub(super) fn truncated(&self) -> bool {
+        self.stopped || !self.deep.is_empty()
+    }
+    fn skip(&mut self) {
+        self.skips.push(self.paths.len())
+    }
+
+    /// The next names in order, starting with the one `after` points at. Holds no more
+    /// than this walk can still visit, however large the folder is.
+    fn names(&mut self, dir: &File, after: &[&str]) -> io::Result<BTreeSet<String>> {
+        // One extra for the entry being resumed and one to notice that more follow.
+        let room = MAX_VISITED.saturating_sub(self.visited) + 2;
+        let mut names = BTreeSet::new();
+        for entry in Dir::read_from(dir)? {
+            if Instant::now() >= self.deadline {
+                self.stopped = true;
+                return Ok(BTreeSet::new());
             }
             let entry = entry?;
             let Ok(name) = entry.file_name().to_str() else {
-                self.skipped += 1;
+                // A resumed folder has already counted these.
+                if after.is_empty() {
+                    self.skip()
+                }
                 continue;
             };
-            if name == "." || name == ".." {
+            if name.starts_with('.')
+                || name.chars().any(|c| c.is_control() || c == '\\')
+                || after.first().is_some_and(|first| name < *first)
+                || (names.len() == room
+                    && names
+                        .last()
+                        .is_some_and(|last: &String| last.as_str() < name))
+            {
                 continue;
             }
-            self.visited += 1;
-            if name.starts_with('.') || name.chars().any(|c| c.is_control() || c == '\\') {
-                continue;
+            names.insert(name.to_owned());
+            if names.len() > room {
+                names.pop_last();
             }
+        }
+        Ok(names)
+    }
+
+    fn visit(
+        &mut self,
+        dir: File,
+        prefix: &str,
+        depth: usize,
+        after: &[&str],
+        extensions: &str,
+    ) -> io::Result<()> {
+        for name in self.names(&dir, after)? {
+            let name = name.as_str();
             let rel = format!("{prefix}{name}");
+            // An earlier page visited this entry. Only the rest of a folder is still open.
+            let resumed = after.first() == Some(&name);
+            let inner = if resumed { &after[1..] } else { &[] };
+            if !resumed {
+                if self.visited >= MAX_VISITED
+                    || self.paths.len() >= MAX_FILES
+                    || Instant::now() >= self.deadline
+                {
+                    self.stopped = true;
+                    return Ok(());
+                }
+                self.visited += 1;
+                self.last = Some(rel.clone());
+            }
             let Ok(info) = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
-                self.skipped += 1;
+                if !resumed {
+                    self.skip()
+                }
                 continue;
             };
             match FileType::from_raw_mode(info.st_mode) {
                 FileType::Directory => {
-                    if depth >= 12 {
-                        self.truncated = true;
+                    if depth >= MAX_DEPTH {
+                        if !resumed {
+                            self.deep.push(self.paths.len())
+                        }
                         continue;
                     }
-                    let Ok(next) =
-                        openat(&dir, name, files::FLAGS | OFlags::DIRECTORY, Mode::empty())
-                    else {
-                        self.skipped += 1;
-                        continue;
-                    };
-                    if self
-                        .visit(next.into(), &format!("{rel}/"), depth + 1, extensions)
-                        .is_err()
-                    {
-                        self.skipped += 1
+                    let opened =
+                        openat(&dir, name, files::FLAGS | OFlags::DIRECTORY, Mode::empty());
+                    let read = opened.map_err(io::Error::from).and_then(|next| {
+                        self.visit(
+                            next.into(),
+                            &format!("{rel}/"),
+                            depth + 1,
+                            inner,
+                            extensions,
+                        )
+                    });
+                    if read.is_err() && (!resumed || !inner.is_empty()) {
+                        self.skip()
+                    }
+                    if self.stopped {
+                        return Ok(());
                     }
                 }
-                FileType::RegularFile if info.st_size > 0 => {
+                FileType::RegularFile if info.st_size > 0 && !resumed => {
                     if let Some((_, ext)) = name.rsplit_once('.')
                         && extensions
                             .split_whitespace()
@@ -157,6 +258,15 @@ impl Walk {
             }
         }
         Ok(())
+    }
+
+    /// Keep the first `count` paths and leave everything behind them to the next page.
+    fn cut(&mut self, count: usize) {
+        self.paths.truncate(count);
+        self.skips.retain(|position| *position < count);
+        self.deep.retain(|position| *position < count);
+        self.last = self.paths.last().cloned();
+        self.stopped = true;
     }
 }
 
@@ -207,11 +317,16 @@ pub(super) async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Re
                 .map_err(db)?,
         );
     }
-    walk.paths.retain(|p| !known.contains(p));
-    if walk.paths.len() > 100 {
-        walk.paths.truncate(100);
-        walk.truncated = true
+    let unregistered = walk.paths.iter().enumerate();
+    let overflow = unregistered.filter(|(_, p)| !known.contains(*p)).nth(PAGE);
+    if let Some((end, _)) = overflow {
+        walk.cut(end)
     }
+    let found = walk.paths.len();
+    walk.paths.retain(|p| !known.contains(p));
+    let registered = found - walk.paths.len();
+    let (skipped, too_deep) = (walk.skipped(), !walk.deep.is_empty());
+    let next = walk.last.take().filter(|_| walk.stopped);
     let s = scan.kind.spec();
     let (title, hint) = match scan.kind {
         Kind::Movie => ("i.title", "coalesce(i.year::text,'')"),
@@ -236,10 +351,8 @@ pub(super) async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Re
         .fetch_all(pool)
         .await
         .map_err(db)?;
-    if targets.len() > 2000 {
-        targets.truncate(2000);
-        walk.truncated = true
-    }
+    let targets_limited = targets.len() > 2000;
+    targets.truncate(2000);
     let items = tokio::task::spawn_blocking(move || {
         let targets: Vec<_> = targets
             .into_iter()
@@ -273,16 +386,25 @@ pub(super) async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Re
     .await
     .map_err(internal)?;
     Ok(Json(
-        json!({"files":items,"skipped":walk.skipped,"truncated":walk.truncated,"registered":known.len()}),
+        json!({"files":items,"skipped":skipped,"registered":registered,"next":next,"tooDeep":too_deep,
+            "targetsLimited":targets_limited,"truncated":next.is_some()||too_deep||targets_limited}),
     ))
 }
 
 #[cfg(test)]
 pub(super) async fn check(pool: &PgPool, root_id: Uuid, kind: Kind, path: &Path, registered: bool) {
-    let report = suggestions(pool, Scan { root_id, kind }, walk(path, kind).unwrap())
-        .await
-        .unwrap()
-        .0;
+    let report = suggestions(
+        pool,
+        Scan {
+            root_id,
+            kind,
+            after: None,
+        },
+        walk(path, kind, None).unwrap(),
+    )
+    .await
+    .unwrap()
+    .0;
     let files = report["files"].as_array().unwrap();
     if registered {
         assert!(files.is_empty());
@@ -310,9 +432,78 @@ mod tests {
         symlink(folder.join("films"), folder.join("cycle")).unwrap();
         symlink(folder.join("films/movie.MKV"), folder.join("link.mkv")).unwrap();
         fs::create_dir_all(folder.join("deep/".repeat(15))).unwrap();
-        let scanned = walk(&folder, Kind::Movie).unwrap();
+        let scanned = walk(&folder, Kind::Movie, None).unwrap();
         assert_eq!(scanned.paths, ["films/movie.MKV"]);
-        assert!(scanned.truncated);
+        assert!(scanned.truncated() && !scanned.stopped);
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn a_walk_continues_from_any_entry_without_gaps_or_repeats() {
+        let folder = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        // Names around the separator sort differently as whole paths.
+        for dir in ["a", "a b", "a-b/c", "empty", "z"] {
+            fs::create_dir_all(folder.join(dir)).unwrap();
+        }
+        let files = [
+            "a/1.mkv",
+            "a/2.mkv",
+            "a b/1.mkv",
+            "a-b/c/1.mkv",
+            "a-b/d.mkv",
+            "a.mkv",
+            "z/ü.mkv",
+        ];
+        for file in files {
+            fs::write(folder.join(file), "video").unwrap();
+        }
+        let all = walk(&folder, Kind::Movie, None).unwrap();
+        assert_eq!(all.paths, files);
+        let entries = ["a", "a b", "a-b", "a-b/c", "empty", "z"];
+        for (after, seen) in files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| (*file, i + 1))
+            .chain(entries.into_iter().zip([0, 2, 3, 3, 6, 6]))
+        {
+            let rest = walk(&folder, Kind::Movie, Some(after)).unwrap();
+            assert_eq!(rest.paths, files[seen..], "{after}");
+        }
+        for outside in ["../a", "/etc", ".."] {
+            let rest = walk(&folder, Kind::Movie, Some(outside)).unwrap();
+            assert!(rest.paths.iter().all(|path| files.contains(&path.as_str())));
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn folders_above_every_limit_are_finished_in_bounded_steps() {
+        let folder = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        fs::create_dir_all(folder.join("many")).unwrap();
+        for i in 0..5000 {
+            // Mostly other formats, so the entry limit is reached before the file limit.
+            let ext = if i % 2 == 0 { "mkv" } else { "txt" };
+            fs::write(folder.join(format!("many/{i:04}.{ext}")), "x").unwrap();
+        }
+        fs::write(folder.join("zulu.mkv"), "x").unwrap();
+        let (mut found, mut after, mut steps) = (vec![], None::<String>, 0);
+        loop {
+            let step = walk(&folder, Kind::Movie, after.as_deref()).unwrap();
+            assert!(step.visited <= MAX_VISITED && step.paths.len() <= MAX_FILES);
+            found.extend(step.paths);
+            steps += 1;
+            if !step.stopped {
+                break;
+            }
+            assert!(step.last > after);
+            after = step.last;
+        }
+        assert_eq!((steps, found.len()), (2, 2501));
+        assert!(found.is_sorted_by(|a, b| a < b));
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]

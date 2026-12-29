@@ -338,6 +338,26 @@
   font-size: 12px;
   color: var(--dim);
 }
+.import-more {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.import-more strong {
+  color: var(--ink);
+}
+.import-back {
+  justify-self: start;
+}
+@media (pointer: coarse) {
+  .import-more button,
+  .import-back {
+    min-height: 44px;
+  }
+}
 @container imports (max-width:620px) {
   .import-workspace .import-tabs {
     display: grid;
