@@ -49,6 +49,16 @@ fn db(e: sqlx::Error) -> Error {
         "Could not update the library. Verify the destination before retrying.",
     )
 }
+/// A database that was not migrated still limits paths to 255 characters.
+fn unsaved(e: sqlx::Error) -> Error {
+    if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("22001") {
+        return fail(
+            StatusCode::CONFLICT,
+            "This path is too long for the current database. Nothing was linked or copied. Back up the database, restart Hamster with HAMSTER_MIGRATE=true and try again, or shorten the folder names.",
+        );
+    }
+    db(e)
+}
 fn file_error(e: std::io::Error) -> Error {
     if e.kind() == std::io::ErrorKind::AlreadyExists {
         return fail(
@@ -552,7 +562,7 @@ async fn save(
     if plan.kind == Kind::Audiobook {
         query = query.bind(plan.part)
     }
-    let file = query.fetch_one(&mut *tx).await.map_err(db)?;
+    let file = query.fetch_one(&mut *tx).await.map_err(unsaved)?;
     let mut update = format!(
         "UPDATE {} SET has_file=true,requested=false,updated_at=now()",
         s.table

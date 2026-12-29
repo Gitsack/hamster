@@ -93,6 +93,21 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
             .execute(&mut *tx)
             .await?;
     }
+    // Only take the table locks when a path column still has its old limit.
+    if migrate
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT FROM pg_attribute
+                WHERE attrelid IN ('public.movie_files'::regclass, 'public.episode_files'::regclass,
+                    'public.book_files'::regclass, 'public.media_versions'::regclass)
+                AND attname='relative_path' AND atttypid<>'text'::regtype)",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        sqlx::raw_sql(include_str!("file-paths.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     if migrate {
         genre_names(&mut tx).await?;
     }

@@ -34,7 +34,7 @@ The administrator endpoints are `GET /imports/collections` with `kind=episode` o
 
 For files already in a registered library folder, choose **Choose a file → Link in place**. Set `HAMSTER_MEDIA_ROOT` and enable database writes with `HAMSTER_WRITABLE=true`. No download root or filesystem write permission is needed. Select a missing movie, episode, book or track and enter a path relative to the displayed library folder, such as `Season 1/Pilot.mkv`. Choose **Preview import**, check the resolved path and size, then choose **Confirm link**.
 
-This mode adds a database association only. It never writes a file or creates a filesystem link. It checks the source again under a row lock before registering the file, rejects hidden or symlinked paths, and refuses duplicate registrations of the same relative path in the same root. Use one canonical registered path per folder. Separate hard links or overlapping root registrations can represent the same file under different names. The download queue is unaffected.
+This mode adds a database association only. It never writes a file or creates a filesystem link. It checks the source again under a row lock before registering the file, rejects hidden or symlinked paths, and refuses duplicate registrations of the same relative path in the same root. Paths are stored exactly as they are on disk, with no length limit of their own. If a longer path is refused, the database still needs its [upgrade](../../MIGRATION.md). Use one canonical registered path per folder. Separate hard links or overlapping root registrations can represent the same file under different names. The download queue is unaffected.
 
 ## Find existing files
 
