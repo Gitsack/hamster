@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
 import { passwordHash } from './password.mjs'
+import { freePort } from './ports.mjs'
 import { setupSteps } from '../web/src/settingsStatus.ts'
 
 const url = new URL(process.env.DATABASE_URL)
@@ -47,7 +48,7 @@ const env = {
   ...(await startProviders()),
   HAMSTER_MEDIA_ROOT: join(dir, 'media'),
   HAMSTER_DOWNLOAD_ROOT: join(dir, 'downloads'),
-  BIND_ADDR: '127.0.0.1:43338',
+  BIND_ADDR: '127.0.0.1:' + (await freePort()),
 }
 const base = 'http://' + env.BIND_ADDR
 let token

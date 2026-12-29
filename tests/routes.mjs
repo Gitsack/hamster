@@ -3,7 +3,7 @@
 import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 export async function audit(base) {
-  assert.match(base, /^http:\/\/127\.0\.0\.1:43338$/)
+  assert.match(base, /^http:\/\/127\.0\.0\.1:\d+$/)
   const routes = await readFile(new URL('./api-v1.txt', import.meta.url), 'utf8')
   const missing = []
   let count = 0
