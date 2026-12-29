@@ -8,6 +8,7 @@ import { DownloadIndicator } from './DownloadSummary'
 import { CoverAction } from './CoverAction'
 import { formatDate } from './formatDate'
 import { LoadFailure, useLoadFailure } from './LoadFailure'
+import { ApiError } from './apiError'
 import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
 import { usePhone } from './usePhone'
@@ -1653,6 +1654,7 @@ export default function App({
     setFailure('')
   }, [user?.id, section, selectedId])
   const loadFailure = useLoadFailure(section, error, loading, refresh)
+  const refused = loadFailure?.error instanceof ApiError && loadFailure.error.status === 403
   if (!user) return <Login login={login} error={error} />
   const noun = section === 'tvshows' ? 'TV shows' : sections[section].label.toLowerCase()
   function openNavigation() {
@@ -1833,7 +1835,8 @@ export default function App({
           close={() => navigate(section)}
         >
           <Details
-            key={selectedId}
+            // A refusal of the library also reloads open details instead of keeping them.
+            key={selectedId + refused}
             request={api}
             context={context}
             id={selectedId}

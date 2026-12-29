@@ -3,10 +3,10 @@ import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
 import type { Api } from './api'
-import { apiError, ConnectionError } from './apiError'
+import { apiError, ApiError, ConnectionError } from './apiError'
 import { createRoot } from 'react-dom/client'
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { QueryCache, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
 import { SkipLink } from './SkipLink'
 import { sections, type Section, type User, type ScanPreview } from './types'
@@ -28,17 +28,42 @@ function getRoute() {
   return location.hash
 }
 
-const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } })
+const cache = new QueryClient({
+  queryCache: new QueryCache({
+    onError(error, query) {
+      if (!(error instanceof ApiError && error.status === 403) || query.queryKey[0] !== 'library')
+        return
+      // A refusal takes the earlier titles away too, here and in every other library list.
+      // After any other failure they stay, because the account may still see them.
+      query.setState({ data: undefined, dataUpdatedAt: 0 })
+      cache.removeQueries({ queryKey: ['library'], type: 'inactive' })
+    },
+  }),
+  defaultOptions: { queries: { retry: false, staleTime: 30000 } },
+})
+
+/** Names the signed-in account, so other tabs notice when the shared cookie changes hands. */
+const sessionKey = 'hamster.session'
 
 function Library() {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
-  function clearSession() {
+  // Counts accounts, not renders: an answer that belongs to an earlier one is dropped.
+  const session = useRef(0)
+  /** Drop everything the account could see, then continue as `next`. */
+  const endSession = useCallback((next: User | null = null) => {
+    session.current++
     cache.clear()
-    setUser(null)
-  }
+    setUser(next)
+  }, [])
   const request: Api = useCallback(
     async <T,>(path: string, body?: object, signal?: AbortSignal, method?: string): Promise<T> => {
+      const started = session.current
+      function current<R>(value: R): R {
+        if (started !== session.current)
+          throw new DOMException('The session this request belongs to has ended.', 'AbortError')
+        return value
+      }
       const response = await fetch('/api/v1/' + path, {
         method: method ?? (body === undefined ? 'GET' : 'POST'),
         headers: { 'X-Hamster': '1', ...(body && { 'Content-Type': 'application/json' }) },
@@ -47,20 +72,21 @@ function Library() {
         redirect: 'error',
         credentials: 'same-origin',
       }).catch((error) => {
-        throw error instanceof TypeError ? new ConnectionError() : error
+        throw current(error) instanceof TypeError ? new ConnectionError() : error
       })
+      current(response)
       if (!response.ok) {
         if (response.status === 401) {
-          if (!signal?.aborted && path !== 'login') clearSession()
+          if (!signal?.aborted && path !== 'login') endSession()
           throw new Error(
             path === 'login' ? 'Invalid email or password.' : 'Your session expired. Sign in again.'
           )
         }
-        throw apiError(response.status, await response.json().catch(() => null))
+        throw current(apiError(response.status, await response.json().catch(() => null)))
       }
-      return response.status === 204 ? (undefined as T) : response.json()
+      return current(response.status === 204 ? (undefined as T) : await response.json())
     },
-    []
+    [endSession]
   )
   useEffect(() => {
     const abort = new AbortController()
@@ -70,6 +96,30 @@ function Library() {
       .finally(() => setLoading(false))
     return () => abort.abort()
   }, [request])
+  // Another tab shares the cookie, so its sign-in or sign-out changes this account as well.
+  const { id: userId, isAdmin } = user ?? {}
+  useEffect(() => {
+    async function identify() {
+      const me = await request<User>('me')
+      if (me.id !== userId || me.isAdmin !== isAdmin) endSession(me)
+    }
+    function changed(event: StorageEvent) {
+      if (event.key !== sessionKey || event.newValue === (userId ?? '')) return
+      if (userId) endSession()
+      // A failure leaves the sign-in form. Nothing of the earlier account is left to show.
+      void identify().catch(() => {})
+    }
+    // Covers blocked storage and rights that changed meanwhile. Without an answer, keep going.
+    function returned() {
+      if (userId && !document.hidden) void identify().catch(() => {})
+    }
+    window.addEventListener('storage', changed)
+    document.addEventListener('visibilitychange', returned)
+    return () => {
+      window.removeEventListener('storage', changed)
+      document.removeEventListener('visibilitychange', returned)
+    }
+  }, [request, endSession, userId, isAdmin])
   const capabilities = useQuery({
     queryKey: ['capabilities', user?.id],
     enabled: !!user,
@@ -151,17 +201,22 @@ function Library() {
       section={section}
       selectedId={page ? undefined : selectedId}
       navigate={navigate}
-      key={user?.id ?? 'guest'}
+      key={user ? user.id + user.isAdmin : 'guest'}
       user={user}
-      login={async (email, password) =>
-        setUser((await request<{ user: User }>('login', { email, password })).user)
-      }
+      login={async (email, password) => {
+        const { user } = await request<{ user: User }>('login', { email, password })
+        preference(sessionKey, user.id)
+        // Also outdates an identity check that started before this sign-in.
+        endSession(user)
+      }}
       logout={async () => {
         if (user?.localAccess) {
-          clearSession()
+          endSession()
           return
         }
         await request('logout', {})
+        preference(sessionKey, '')
+        endSession()
         // Re-evaluate the network policy and discard the previous account's cache.
         location.replace('/')
       }}
