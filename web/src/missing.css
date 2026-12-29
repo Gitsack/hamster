@@ -185,3 +185,28 @@
     height: 40px;
   }
 }
+/* Fingers get 44px to hit. The hit area grows around a control, not the control itself. */
+@media (pointer: coarse) {
+  .wanted :is(button, .wanted-link),
+  .wanted-copy {
+    position: relative;
+  }
+  .wanted :is(button, .wanted-link)::after {
+    content: '';
+    position: absolute;
+    inset: var(--tap);
+  }
+  .wanted :is(input, select) {
+    height: 44px;
+  }
+  /* The lines below a title open it too. */
+  .wanted-copy {
+    min-height: 28px;
+    align-content: center;
+  }
+  .wanted-copy a::after {
+    content: '';
+    position: absolute;
+    inset: -8px 0;
+  }
+}
