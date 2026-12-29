@@ -23,10 +23,10 @@ import { RefreshShow } from './TvRemoval'
 import { MediaActions } from './Player'
 import { ReleaseDialog } from './ReleaseDialog'
 import { releaseQuery } from './kinds'
+import { NextUp } from './ShowPlayback'
 import AddEpisodes from './AddEpisodes'
 import {
   GuideActions,
-  NextEpisode,
   episodeCode as code,
   episodeState,
   useGuide,
@@ -212,7 +212,7 @@ export default function Episodes({
   const [onDisk, filter] = useState(false)
   const [limit, setLimit] = useState(40)
   const rows = item.rows ?? []
-  const watched = useWatchedEpisodes(item.id, context)
+  const { watched } = useWatchedEpisodes(item.id, context)
   const seen = (row: DetailRow) => !!row.episodeId && !!watched?.has(row.episodeId)
   const seasons = seasonsOf(rows)
   if (!seasons.length && !request) return null
@@ -246,7 +246,7 @@ export default function Episodes({
   }
   return (
     <section className="episode-list" aria-label="Episodes">
-      <NextEpisode rows={rows} watched={watched} show={show} />
+      <NextUp item={item} context={context} show={show} />
       <SeasonBrowser
         title={item.title}
         showId={item.id}

@@ -34,6 +34,11 @@ def check_watched(page):
                 shows=[dict(id=show,watched=count,available=3)] if count else []))
         if path=='user/watched/'+show:
             return route.fulfill(json=[dict(id=i,watchedAt='2026-01-01T00:00:00Z') for i in seen['episode']])
+        if path=='user/next':
+            last=max((int(e[1:]) for e in seen['episode']),default=0)
+            return route.fulfill(json=[dict(id=f'f{n}',itemId=show,kind='episode',section='tvshows',title=f'Part {n}',
+                show='Harbor Lights',seasonNumber=1,episodeNumber=n,at='2026-01-01T00:00:00Z',start=0,transcode=False,
+                hidden=False) for n in (2,3) if last and n==last+1])
         if path=='user/resume':
             return route.fulfill(json=resume)
         data={'movies':films,'tvshows':[series,other],'tvshows/'+show:series,
@@ -90,6 +95,7 @@ def check_watched(page):
             button('Mark S01E02 unwatched').click()
             button('Mark S01E02 watched').wait_for()
             # Next up never goes back to a gap before the episode seen last.
+            guide.get_by_text('Nothing new after S01E04').wait_for()
             guide.locator('.episode-upcoming').filter(has_text='S01E05').wait_for()
             check_width(page)
             page.keyboard.press('Escape')

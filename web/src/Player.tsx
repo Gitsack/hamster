@@ -35,6 +35,7 @@ import {
   Download,
   ListMusic,
   ListPlus,
+  ListVideo,
   Pause,
   Play,
   RotateCcw,
@@ -1248,7 +1249,7 @@ export type Position = {
   /** Set for EPUBs, whose start is a percentage. */
   place?: string
 }
-function playbackPath(i: Position) {
+export function playbackPath(i: Position) {
   return '/api/v1/playback/' + i.kind + '/' + i.id
 }
 function newer(src: string, i: Position, local?: Bookmark) {
@@ -1283,9 +1284,50 @@ function cardText(i: RowEntry, start: number, place?: string) {
   }
 }
 
+/** Where an entry starts, and how to start it. Shared by the dashboard and TV details. */
+export function useEntryPlayer() {
+  const { play, journal } = useContext(Commands)!
+  /** Undefined for an episode that starts from its beginning. */
+  function place(i: RowEntry) {
+    const src = playbackPath(i)
+    return i.next ? undefined : newer(src, i, journal.find(src))
+  }
+  function start(i: RowEntry) {
+    play({
+      index: 0,
+      tracks: [
+        {
+          src: playbackPath(i),
+          title: i.title,
+          subtitle: i.subtitle || '',
+          kind: i.kind === 'stream' || i.kind === 'audiobook' ? 'audio' : 'video',
+          duration: i.duration ?? undefined,
+          art: i.art,
+        },
+      ],
+      resume: place(i),
+    })
+  }
+  return { place, start, saved: journal.find }
+}
+
+/** Every playable row in order, for the menu of a title with a main button of its own. */
+export function PlayAll({ item }: { item: ItemDetail }) {
+  const { play } = useContext(Commands)!
+  const tracks = (item.rows ?? []).flatMap((row) => trackFor(item, row) ?? [])
+  if (!tracks.length) return null
+  return (
+    <button aria-label={'Play all ' + item.title} onClick={() => play({ tracks, index: 0 })}>
+      <ListVideo />
+      Play all
+    </button>
+  )
+}
+
 export function ContinuePlaying({ context }: { context: Context }) {
   const { request, user, writable, enabled } = context
   const commands = useContext(Commands)!
+  const player = useEntryPlayer()
   const cache = useQueryClient()
   const [error, setError] = useState(false)
   const { data } = useQuery({
@@ -1305,25 +1347,9 @@ export function ContinuePlaying({ context }: { context: Context }) {
   const row = isLoading || !data ? [] : continueRow(data, next)
   const items = row.filter((i) => enabled.includes(i.section))
 
-  function play(i: RowEntry, resume?: Bookmark) {
-    if (i.kind === 'book') {
-      if (i.item) location.hash = readerRoute(i.item)
-      return
-    }
-    commands.play({
-      index: 0,
-      tracks: [
-        {
-          src: playbackPath(i),
-          title: i.title,
-          subtitle: i.subtitle || '',
-          kind: i.kind === 'stream' || i.kind === 'audiobook' ? 'audio' : 'video',
-          duration: i.duration ?? undefined,
-          art: i.art,
-        },
-      ],
-      resume,
-    })
+  function play(i: RowEntry) {
+    if (i.kind !== 'book') player.start(i)
+    else if (i.item) location.hash = readerRoute(i.item)
   }
   // Removing a card takes the focused button with it. Stay in the row for keyboard users.
   const neighbor = useRef<Element>(null)
@@ -1363,7 +1389,7 @@ export function ContinuePlaying({ context }: { context: Context }) {
       <DetailStrip variant="recent" title="Continue playing">
         {items.map((i) => {
           const src = playbackPath(i)
-          const resume = i.next ? undefined : newer(src, i, commands.journal.find(src))
+          const resume = player.place(i)
           const start = resume?.start ?? 0
           const { name, detail, spoken, status } = cardText(i, start, resume?.place)
           const place = i.kind === 'book' ? bookPlace({ start, place: resume?.place }) : clock(start)
@@ -1377,7 +1403,7 @@ export function ContinuePlaying({ context }: { context: Context }) {
                     : 'Resume ' + spoken + ' at ' + place + (i.duration && i.kind !== 'book' ? ', ' + status : '')
                 }
                 title={[name, detail].filter(Boolean).join(' · ')}
-                onClick={() => play(i, resume)}
+                onClick={() => play(i)}
               >
                 <CatalogCover section={i.section} src={i.art} />
                 {i.kind === 'book' ? <BookOpen /> : <Play />}

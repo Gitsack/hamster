@@ -1,5 +1,6 @@
 use super::*;
-use crate::personal::{bookmark, mark, next, resume};
+use crate::personal::{Next, bookmark, mark, next, resume};
+use axum::extract::Query;
 
 async fn setup() -> (PgPool, Vec<Uuid>) {
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -345,9 +346,25 @@ async fn hide(pool: &PgPool, user: Uuid, path: &str) {
         .unwrap();
 }
 
-/// The offered episodes, such as "2x1".
+async fn next_in(pool: &PgPool, user: Uuid, show: Option<Uuid>) -> Vec<Value> {
+    let rows = next(State(pool.clone()), as_user(user), Query(Next { show })).await;
+    rows.unwrap().0
+}
+
+/// The offered episodes, such as "2x1". Details must offer what the dashboard does.
 async fn offered(pool: &PgPool, user: Uuid) -> Vec<String> {
-    let rows = next(State(pool.clone()), as_user(user)).await.unwrap().0;
+    let rows = next_in(pool, user, None).await;
+    let show = id(pool, "SELECT id FROM tv_shows WHERE title='Skyline'").await;
+    let details = next_in(pool, user, Some(show)).await;
+    if details.iter().any(|e| e["hidden"] == true) {
+        assert!(rows.is_empty());
+    } else {
+        assert_eq!(details, rows);
+    }
+    codes(&rows)
+}
+
+fn codes(rows: &[Value]) -> Vec<String> {
     rows.iter()
         .map(|e| format!("{}x{}", e["seasonNumber"], e["episodeNumber"]))
         .collect()
@@ -373,7 +390,7 @@ async fn next_episode_follows_the_one_seen_last() {
     tomorrow(&pool).await;
     play(&pool, me, "e3", 95.).await;
     assert_eq!(offered(&pool, me).await, ["2x1"]);
-    let rows = next(State(pool.clone()), as_user(me)).await.unwrap().0;
+    let rows = next_in(&pool, me, None).await;
     let row = &rows[0];
     assert_eq!(row["id"], file(&pool, "s2e1").await.to_string());
     assert_eq!(row["title"], "Low Tide");
@@ -401,7 +418,7 @@ async fn next_episode_follows_the_one_seen_last() {
     .await
     .unwrap();
     assert_eq!(offered(&pool, me).await, ["2x2"]);
-    let rows = next(State(pool.clone()), as_user(me)).await.unwrap().0;
+    let rows = next_in(&pool, me, None).await;
     assert_eq!(rows[0]["title"], "Episode 2");
 }
 
@@ -420,6 +437,12 @@ async fn a_removed_show_returns_when_watched_again() {
         play(&pool, *user, "s2e1", 50.).await;
     }
     hide(&pool, users[0], "e3").await;
+    // Details still know the place, and only for this account.
+    let show = Some(id(&pool, "SELECT id FROM tv_shows").await);
+    let kept = next_in(&pool, users[0], show).await;
+    assert_eq!(codes(&kept), ["1x3"]);
+    assert_eq!(kept[0]["hidden"], true);
+    assert_eq!(next_in(&pool, users[1], show).await[0]["hidden"], false);
     // The credits of the same viewing do not bring it back.
     play(&pool, users[0], "e1", 98.).await;
     assert!(offered(&pool, users[0]).await.is_empty());
@@ -447,4 +470,33 @@ async fn a_removed_show_returns_when_watched_again() {
         bookmark(State(pool.clone()), as_user(users[0]), Json(bad)).await,
         Err(StatusCode::BAD_REQUEST)
     );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn details_ask_for_one_show_of_one_account() {
+    let (pool, users) = series().await;
+    sqlx::raw_sql(
+        "INSERT INTO tv_shows(title,created_at) VALUES ('Harbor Lights',now());
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,has_file,created_at)
+            SELECT id,gen_random_uuid(),1,n,'H'||n,true,now() FROM tv_shows,generate_series(1,2) n WHERE title='Harbor Lights';
+        INSERT INTO episode_files(episode_id,tv_show_id,relative_path,size_bytes,created_at)
+            SELECT id,tv_show_id,lower(title),1,now() FROM episodes WHERE title IN ('H1','H2');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let skyline = id(&pool, "SELECT id FROM tv_shows WHERE title='Skyline'").await;
+    let harbor = id(&pool, "SELECT id FROM tv_shows WHERE title='Harbor Lights'").await;
+    play(&pool, users[0], "e3", 95.).await;
+    play(&pool, users[0], "h1", 95.).await;
+    play(&pool, users[1], "e1", 95.).await;
+    let one = async |user, show| codes(&next_in(&pool, user, Some(show)).await);
+    // The first account skipped 1x01 and 1x02. The gap is not offered.
+    assert_eq!(one(users[0], skyline).await, ["2x1"]);
+    assert_eq!(one(users[0], harbor).await, ["1x2"]);
+    assert_eq!(one(users[1], skyline).await, ["1x3"]);
+    assert!(one(users[1], harbor).await.is_empty());
+    assert!(one(users[0], Uuid::new_v4()).await.is_empty());
+    assert_eq!(next_in(&pool, users[0], None).await.len(), 2);
 }
