@@ -161,7 +161,44 @@ def check_epub_reader(page):
         reader.get_by_role('button', name='Reading options').click()
         reader.get_by_role('button', name='Pages', exact=True).click()
 
-        # The dashboard shows how much has been read.
+        # Another device reads on while this one still shows the book's details. Reading on here
+        # opens the newer place, and what is read here then counts there.
+        page.wait_for_timeout(100)
+        page.keyboard.press('Escape')
+        reader.wait_for(state='detached')
+        other = page.context.browser.new_context(storage_state=page.context.storage_state(),
+                                                 viewport=dict(width=390, height=844))
+        try:
+            phone = other.new_page()
+            phone.set_default_timeout(12000)
+            phone.route('**/api/v1/**', library.handle)
+            # Signed in alike, but without this browser's own history.
+            phone.add_init_script("for (const k of Object.keys(localStorage)) if (k.startsWith('hamster.playback')) localStorage.removeItem(k)")
+            phone.goto(HOME + '?qa=epub-phone#/books/' + BOOK + '?read')
+            reader_of(phone)
+            before = library.marks[0]['place']
+            phone.keyboard.press('ArrowLeft')
+            phone.keyboard.press('ArrowLeft')
+            saved(lambda marks: marks and marks[0]['place'] != before)
+            phone.wait_for_timeout(400)
+            there = phone.evaluate(VISIBLE)[:20]
+            page.get_by_role('button', name=re.compile('^Continue ' + TITLE)).click()
+            reader = reader_of(page)
+            assert there in page.evaluate(VISIBLE), (there, page.evaluate(VISIBLE))
+            page.keyboard.press('ArrowRight')
+            page.wait_for_timeout(400)
+            here = first()[:20]
+            phone.keyboard.press('Escape')
+            phone.get_by_role('button', name=re.compile('^Continue ' + TITLE)).click()
+            reader_of(phone)
+            assert here in phone.evaluate(VISIBLE), (here, phone.evaluate(VISIBLE))
+        finally:
+            other.close()
+
+        # The dashboard shows how much has been read, beside the next episode of a show.
+        library.next = [dict(id='00000000-0000-0000-0000-0000000000d1', itemId='00000000-0000-0000-0000-0000000000d2',
+            kind='episode', section='tvshows', title='Low Tide', show='Skyline', seasonNumber=2, episodeNumber=5,
+            subtitle='Skyline', at='2026-01-03T20:00:00Z', start=0, transcode=False, duration=2700, art=None)]
         page.wait_for_timeout(100)
         share = int(percent.inner_text()[:-1])
         assert share > 15, share
@@ -171,6 +208,10 @@ def check_epub_reader(page):
         page.goto(HOME + '?qa=epub-home#/tools/overview')
         resume = page.get_by_role('button', name=f'Resume {TITLE} at {share}%')
         resume.wait_for()
+        cards = page.get_by_role('region', name='Continue playing').locator('.home-continue')
+        assert cards.locator('strong').all_inner_texts() == [TITLE, 'Skyline']
+        assert cards.first.locator('small').all_inner_texts() == ['Mara Lind', f'{share}% read']
+        page.get_by_role('button', name='Play next episode Skyline S02E05 Low Tide').wait_for()
         assert resume.locator('progress').evaluate('e => [e.value, e.max]') == [share, 100]
         resume.click()
         reader = reader_of(page)

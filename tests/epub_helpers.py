@@ -1,4 +1,5 @@
 """Serves the EPUB fixture in tests/epub from a mocked API, for the browser checks."""
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -25,6 +26,7 @@ class EpubLibrary:
             chapters=[dict(path=path, size=len(self.read(path))) for path in paths]), **book)
         self.error = None
         self.marks = []
+        self.next = []
         self.saves = 0
 
     def read(self, path):
@@ -39,11 +41,13 @@ class EpubLibrary:
         path = unquote(urlsplit(route.request.url).path).removeprefix('/api/v1/')
         root = 'playback/book/' + FILE + '/epub'
         if path == 'capabilities':
-            return route.fulfill(json=dict(writable=True, jobs=False, media=['books']))
+            return route.fulfill(json=dict(writable=True, jobs=False, media=['books', 'tv']))
         if path == 'books':
             return route.fulfill(json=[self.item()])
         if path == 'books/' + BOOK:
             return route.fulfill(json=self.item())
+        if path == 'user/next':
+            return route.fulfill(json=self.next)
         if path == 'user/resume':
             if route.request.method == 'GET':
                 return route.fulfill(json=self.marks)
@@ -51,7 +55,7 @@ class EpubLibrary:
             self.saves += 1
             assert (mark['kind'], mark['id'], mark['transcode']) == ('book', FILE, False), mark
             self.marks = [dict(id=FILE, kind='book', item=BOOK, title=TITLE, subtitle='Mara Lind',
-                section='books', at='2999-01-01T00:00:00Z', transcode=False, start=mark['start'],
+                section='books', at=datetime.now(timezone.utc).isoformat(), transcode=False, start=mark['start'],
                 duration=mark['duration'], place=mark['place'])] if mark['start'] else []
             return route.fulfill(status=204)
         if path == root:

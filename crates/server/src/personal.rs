@@ -8,7 +8,7 @@ use axum::{
 use hamster_auth::User;
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 pub fn router() -> Router<PgPool> {
@@ -16,6 +16,7 @@ pub fn router() -> Router<PgPool> {
         .route("/finder", get(find))
         .route("/tonight", get(tonight))
         .route("/user/resume", get(resume).put(bookmark))
+        .route("/user/next", get(next))
 }
 
 pub(crate) type Reply = Result<Json<Vec<Value>>, StatusCode>;
@@ -60,14 +61,16 @@ async fn tonight(
     if query.genre.as_ref().is_some_and(|s| s.len() > 40) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    sqlx::query_scalar(include_str!("tonight.sql"))
+    let films = sqlx::query_scalar(include_str!("tonight.sql"))
         .bind(user.id)
         .bind(query.minutes.map(|n| n.clamp(1, 600)))
         .bind(query.genre.unwrap_or_default())
         .fetch_all(&pool)
-        .await
-        .map(Json)
-        .map_err(problem)
+        .await;
+    match films {
+        Err(e) if watched::missing_table(&e) => Ok(Json(vec![])),
+        films => films.map(Json).map_err(problem),
+    }
 }
 
 #[derive(Deserialize)]
@@ -83,6 +86,9 @@ pub(crate) struct Mark {
     transcode: bool,
     /// Where the text of an EPUB continues: chapter and character, such as `3:1204`.
     place: Option<String>,
+    /// Also take the show of an episode off the dashboard until it is watched again.
+    #[serde(default)]
+    pub(crate) hide: bool,
 }
 
 fn valid_place(place: &str) -> bool {
@@ -112,6 +118,7 @@ pub(crate) async fn bookmark(
             .place
             .as_deref()
             .is_some_and(|place| mark.kind != "book" || !valid_place(place))
+        || (mark.hide && mark.start > 0.)
     {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -131,6 +138,7 @@ pub(crate) async fn bookmark(
             return Err(StatusCode::NOT_FOUND);
         }
     }
+    let episode = mark.kind == "episode";
     let finished = watched::finished(&mark.kind, mark.start, mark.duration);
     let mut tx = pool.begin().await.map_err(problem)?;
     if finished {
@@ -151,12 +159,47 @@ pub(crate) async fn bookmark(
     .bind(user.id).bind(mark.id).bind(mark.kind).bind(if finished { 0. } else { mark.start }).bind(mark.transcode)
     .bind(mark.duration.filter(|d| *d > 0.)).bind(mark.place)
     .execute(&mut *tx).await.map_err(problem)?;
+    if mark.hide && episode {
+        hide_show(&mut tx, user.id, mark.id).await?;
+    }
     tx.commit().await.map_err(problem)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
+// Kept beside the positions: one date per show, compared with later activity.
+async fn hide_show(conn: &mut PgConnection, user: Uuid, file: Uuid) -> Result<(), StatusCode> {
+    let show: Uuid = sqlx::query_scalar("SELECT tv_show_id FROM episode_files WHERE id=$1")
+        .bind(file)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(problem)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    sqlx::query(
+        "UPDATE users SET preferences=jsonb_set(coalesce(preferences,'{}'),'{hiddenShows}',(
+            SELECT coalesce(jsonb_object_agg(h.key,h.value),'{}')
+            FROM jsonb_each(coalesce(preferences->'hiddenShows','{}')) h JOIN tv_shows t ON t.id=h.key::uuid
+         ) || jsonb_build_object($2::uuid::text,now())) WHERE id=$1",
+    )
+    .bind(user)
+    .bind(show)
+    .execute(conn)
+    .await
+    .map_err(problem)?;
+    Ok(())
+}
+
 pub(crate) async fn resume(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
     sqlx::query_scalar(include_str!("resume.sql"))
+        .bind(user.id)
+        .fetch_all(&pool)
+        .await
+        .map(Json)
+        .map_err(problem)
+}
+
+/// What to start after the last watched episode of each show.
+pub(crate) async fn next(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
+    sqlx::query_scalar(include_str!("next-episodes.sql"))
         .bind(user.id)
         .fetch_all(&pool)
         .await
@@ -174,6 +217,7 @@ pub(crate) fn mark(user_id: Uuid, kind: &str, id: Uuid, start: f64, duration: Op
         duration,
         transcode: false,
         place: None,
+        hide: false,
     }
 }
 
@@ -211,6 +255,7 @@ mod tests {
         sqlx::raw_sql("CREATE TEMP TABLE users (LIKE public.users INCLUDING DEFAULTS);
         CREATE TEMP TABLE movies (LIKE public.movies INCLUDING DEFAULTS);
         CREATE TEMP TABLE movie_files (LIKE public.movie_files INCLUDING DEFAULTS);
+        CREATE TEMP TABLE user_watched (LIKE public.user_watched INCLUDING DEFAULTS);
         CREATE TEMP TABLE recommendation_feedback (LIKE public.recommendation_feedback INCLUDING DEFAULTS);
         INSERT INTO movies(title,has_file,runtime,genres,created_at) VALUES('Silver River',true,105,'[\"Drama\"]',now());
         INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) SELECT id,'secret.mkv',14,now() FROM movies;
@@ -238,6 +283,7 @@ mod tests {
                 duration: None,
                 transcode: false,
                 place: None,
+                hide: false,
             })
         };
         let state = || State(pool.clone());
@@ -293,6 +339,21 @@ mod tests {
                     .len(),
                 size
             );
+        }
+        // A watched film leaves the row of that user only.
+        sqlx::query(
+            "INSERT INTO user_watched(user_id,kind,item_id) SELECT $1,'movie',id FROM movies",
+        )
+        .bind(users[0])
+        .execute(&pool)
+        .await?;
+        for (user, size) in [(users[0], 0), (users[1], 1)] {
+            let query = Query(Tonight {
+                minutes: None,
+                genre: None,
+            });
+            let films = tonight(state(), as_user(user), query).await.unwrap().0;
+            assert_eq!(films.len(), size);
         }
         Ok(())
     }
