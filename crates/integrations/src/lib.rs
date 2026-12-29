@@ -49,7 +49,7 @@ impl Kind {
         }
     }
 }
-const EVENTS: [(&str, &str); 9] = [
+const EVENTS: [(&str, &str); 10] = [
     ("grab", "on_grab"),
     ("download.completed", "on_download_complete"),
     ("import.completed", "on_import_complete"),
@@ -59,6 +59,7 @@ const EVENTS: [(&str, &str); 9] = [
     ("delete", "on_delete"),
     ("health.issue", "on_health_issue"),
     ("health.restored", "on_health_restored"),
+    ("problem.reported", "on_problem_reported"),
 ];
 const PROVIDERS: [&str; 6] = ["discord", "slack", "gotify", "ntfy", "telegram", "pushover"];
 pub fn router() -> Router<PgPool> {
@@ -250,7 +251,10 @@ async fn broadcast(pool: &PgPool, event: &str, data: Value) {
     let Some((_, flag)) = EVENTS.iter().find(|(e, _)| *e == event) else {
         return;
     };
-    let media = json!({"id":data["id"],"title":data["title"].as_str().unwrap_or("Hamster").chars().take(500).collect::<String>(),"mediaType":data["mediaType"]});
+    let mut media = json!({"id":data["id"],"title":data["title"].as_str().unwrap_or("Hamster").chars().take(500).collect::<String>(),"mediaType":data["mediaType"]});
+    if let Some(detail) = data["detail"].as_str() {
+        media["detail"] = json!(detail);
+    }
     for kind in [Webhook, Notification] {
         let Ok(rows) = sqlx::query_scalar::<_, Value>(&format!(
             "SELECT to_jsonb(c) FROM {} c WHERE enabled AND {flag}",

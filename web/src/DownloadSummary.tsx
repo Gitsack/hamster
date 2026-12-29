@@ -11,6 +11,7 @@ import './download-summary.css'
 export type Counts = {
   active: number
   failed: number
+  stalled?: number
   failedRoutine: number
   archived: number
   importing: number
@@ -101,6 +102,11 @@ export function DownloadSummary({ context, stuck }: { context: Context; stuck?: 
               {activity.failed} failed download{activity.failed === 1 ? '' : 's'}
             </a>
           )}
+          {!!activity.stalled && (
+            <a className="attention" href="#/tools/activity">
+              {activity.stalled} stalled download{activity.stalled === 1 ? '' : 's'}
+            </a>
+          )}
           {activity.stuckImporting > 0 && (
             <a className="attention" href="#/tools/activity/importing">
               {activity.stuckImporting} stuck importing
@@ -121,7 +127,7 @@ export function DownloadIndicator({ context }: { context: Context }) {
   const ref = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const count = data ? data.active + data.importing : 0
-  const problems = data ? data.failed + data.stuckImporting : 0
+  const problems = data ? data.failed + (data.stalled ?? 0) + data.stuckImporting : 0
   if (!count && !problems && !open) return null
   const label =
     count + ' active downloads and imports' + (problems ? ', ' + problems + ' need attention' : '')

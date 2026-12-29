@@ -2,6 +2,7 @@ mod bootstrap;
 mod calendar;
 mod library;
 mod personal;
+mod reports;
 mod review;
 mod storage;
 mod title_settings;
@@ -80,6 +81,7 @@ fn app(
         .merge(calendar::router())
         .merge(personal::router())
         .merge(watched::router())
+        .merge(reports::router())
         .route(
             "/dashboard",
             get(
@@ -116,6 +118,7 @@ fn app(
                 .merge(library::router())
                 .merge(title_settings::router())
                 .merge(review::router())
+                .merge(reports::admin_router())
                 .merge(storage::router())
                 .merge(hamster_versions::router())
                 .merge(hamster_tv::admin_router())
@@ -306,6 +309,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         if !upgrade::has_subtitles(&mut conn).await? {
             return Err(
                 "Missing subtitle tables. Back up and run --migrate with HAMSTER_WRITABLE=true."
+                    .into(),
+            );
+        }
+        if !reports::has_table(&mut conn).await? {
+            return Err(
+                "Missing problem reports table. Back up and run --migrate with HAMSTER_WRITABLE=true."
                     .into(),
             );
         }

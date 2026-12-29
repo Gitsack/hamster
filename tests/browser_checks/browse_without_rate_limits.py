@@ -1,10 +1,12 @@
 import json
+import os
 import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
-# smoke.mjs points HAMSTER_TMDB_URL here. Answers take a little while, like
+# smoke.mjs picks a free port and points HAMSTER_TMDB_URL here. Answers take a little while, like
 # the real service, so a page that fans out lookups keeps them in flight.
 tmdb_calls=[]
 class Tmdb(BaseHTTPRequestHandler):
@@ -36,7 +38,7 @@ class Tmdb(BaseHTTPRequestHandler):
             pass  # The browser moved on and aborted the lookup.
     def log_message(self,*args):
         pass
-tmdb=ThreadingHTTPServer(('127.0.0.1',43338),Tmdb)
+tmdb=ThreadingHTTPServer(('127.0.0.1',urlsplit(os.environ['HAMSTER_TMDB_URL']).port),Tmdb)
 threading.Thread(target=tmdb.serve_forever,daemon=True).start()
 
 def check_browse_without_rate_limits(page):

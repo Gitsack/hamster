@@ -2,6 +2,7 @@
 //! Selection never follows a redirect, edits files, or enqueues a whole batch.
 use super::*;
 pub(crate) mod automation;
+pub(crate) mod replace;
 use sqlx::PgConnection;
 use std::collections::HashSet;
 type Reply = Result<(StatusCode, Json<Value>), Error>;
@@ -19,6 +20,9 @@ pub(crate) struct Route {
 pub(crate) struct Request {
     #[serde(skip)]
     automation: Option<automation::Check>,
+    /// Nobody previews the match, so apply the automation's stricter checks.
+    #[serde(skip)]
+    unattended: bool,
     download_client_id: Option<Uuid>,
     quality_profile_id: Option<Uuid>,
     confirm_token: Option<Uuid>,
@@ -140,6 +144,8 @@ async fn run(
     tx.commit().await.map_err(db)?;
     let guard = if let Some(check) = &req.automation {
         Some(automation::Guard::load(&pool, &ctx, check).await?)
+    } else if req.unattended {
+        Some(automation::Guard::missing(&pool, &ctx).await?)
     } else {
         None
     };
@@ -433,6 +439,7 @@ pub(crate) async fn search_requested(
         route,
         Request {
             automation: None,
+            unattended: false,
             quality_profile_id: req.quality_profile_id,
             download_client_id: req.download_client_id,
             confirm_token: req.confirm_token,

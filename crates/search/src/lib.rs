@@ -6,6 +6,7 @@ mod management;
 mod provider;
 mod targeted;
 pub use targeted::selection::automation::run_automation;
+pub use targeted::selection::replace::{Next, Subject, block_release, grab_next, replace_download};
 use targeted::{Context, Scope};
 
 use axum::{
@@ -46,6 +47,7 @@ pub fn router() -> Router<PgPool> {
         .merge(management::router())
         .merge(targeted::selection::automation::router())
         .merge(targeted::router())
+        .merge(targeted::selection::replace::router())
         .merge(issues::router())
         .route("/indexers/search", get(search))
         .route("/queue/grab", post(grab))

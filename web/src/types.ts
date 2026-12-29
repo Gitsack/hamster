@@ -11,6 +11,7 @@ export type Section = (typeof sections)[number]
 export type Target = { section: Section; id: string }
 export type DetailRow = Playable & {
   episodeId?: string
+  trackId?: string
   seasonPoster?: string | null
   airDate?: string | null
   title: string

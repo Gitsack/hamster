@@ -7,6 +7,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// Polls share one lock and one list of unreachable clients, so these tests take turns.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn operator() -> Extension<User> {
     Extension(User {
         id: Uuid::nil(),
@@ -40,6 +43,7 @@ fn rejects_non_admin_and_caps_query_limits() {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
 async fn poll_and_change_tracked_downloads() {
+    let _serial = SERIAL.lock().await;
     let cancelled = Arc::new(AtomicBool::new(false));
     let observed = cancelled.clone();
     let fixture=Router::new().route("/api",get(move |Query(q):Query<HashMap<String,String>>|{
@@ -553,6 +557,8 @@ async fn members_see_only_their_requests_without_internals() {
           (pg_temp.k(45),'Stalled-GRP','failed',0,pg_temp.k(12),NULL,NULL,'nzo_5','/downloads/c','Basement SAB: disk full at /downloads',pg_temp.k(9),now(),now()),
           (pg_temp.k(46),'Private.Eyes.Old-GRP','failed',0,pg_temp.k(11),NULL,NULL,'nzo_6',NULL,'disk full',pg_temp.k(9),now(),now()),
           (pg_temp.k(47),'Private.Eyes.Stuck-GRP','importing',100,pg_temp.k(11),NULL,NULL,'nzo_7',NULL,NULL,pg_temp.k(9),now(),now()-interval '1 hour');
+        UPDATE downloads SET nzb_info='{\"stalled\":true,\"idle\":{\"seconds\":7200,\"at\":1},\"hint\":\"Basement hint\",\"recovery\":{\"message\":\"removed from Basement SAB\"}}'
+          WHERE id=pg_temp.k(41);
         INSERT INTO unmatched_files(root_folder_id,relative_path,file_name,media_type,status,created_at)
           VALUES(pg_temp.k(9),'x/unknown.mkv','unknown.mkv','movies','pending',now());
         INSERT INTO history(event_type,source_title,download_id,movie_id,data,created_at) VALUES
@@ -611,6 +617,7 @@ async fn members_see_only_their_requests_without_internals() {
             assert_eq!(row["media"]["seasonNumber"], 2);
         } else {
             assert_eq!(row["progress"].as_f64(), Some(43.));
+            assert_eq!(row["stalled"], true);
         }
     }
     assert_eq!(titles(&get(2, "/queue").await), ["Private Eyes"]);
@@ -729,6 +736,24 @@ async fn unusable_releases_need_attention_and_history_shares_their_reason() {
         ("Aborted, cannot be completed", "warning"),
         ("missing articles", "warning"),
         ("Download timed out", "warning"),
+        ("Too many missing articles to finish.", "warning"),
+        ("Download failed - Not on your server(s)", "warning"),
+        (
+            "Fetch failed. NZBGet could not load the NZB file.",
+            "warning",
+        ),
+        ("Repair failed. The download is damaged.", "error"),
+        ("The archive requires a password.", "error"),
+        ("NZBGet ran out of disk space.", "error"),
+        (
+            "The downloaded files are missing from the client's folder.",
+            "error",
+        ),
+        (
+            "Deluge marked this download as failed without giving a reason.",
+            "error",
+        ),
+        ("Stalled: no progress for 2 hours.", "error"),
     ] {
         expected.insert(json!(fail(message).await), (message, severity));
     }
@@ -758,7 +783,7 @@ async fn unusable_releases_need_attention_and_history_shares_their_reason() {
     let stats = counts(State(pool.clone()), operator()).await.unwrap().0;
     assert_eq!(
         (stats["failed"].as_i64(), stats["failedRoutine"].as_i64()),
-        (Some(7), Some(4))
+        (Some(13), Some(7))
     );
 
     let linked = fail("Unpack failed: CRC error").await;
@@ -1044,4 +1069,243 @@ async fn history_scopes_to_artist_author_and_season() {
     .await
     .unwrap_err();
     assert_eq!(orphan.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn every_client_explains_failures_and_says_what_is_moving() {
+    use axum::{http::HeaderMap, response::IntoResponse};
+    use client::Remote;
+    let fixture = Router::new()
+        .route("/api", get(|Query(q): Query<HashMap<String, String>>| async move {
+            Json(if q["mode"] == "queue" {
+                json!({"queue":{"paused":false,"slots":[
+                    {"nzo_id":"paused-first","status":"Paused"},{"nzo_id":"moving","status":"Downloading"},
+                    {"nzo_id":"next in line","status":"Downloading"},{"nzo_id":"waiting","status":"Queued"},
+                    {"nzo_id":"checking","status":"Verifying"},{"nzo_id":"paused","status":"Paused"}]}})
+            } else {
+                json!({"history":{"slots":[
+                    {"nzo_id":"bad","status":"Failed","fail_message":"Fetch http://idx/api?apikey=k failed, key client-key"},
+                    {"nzo_id":"silent","status":"Failed","fail_message":""},
+                    {"nzo_id":"unpacking","status":"Extracting"}]}})
+            })
+        }))
+        .route("/jsonrpc", post(|Json(body): Json<Value>| async move {
+            Json(json!({"result":if body["method"] == "listgroups" {
+                json!([{"NZBID":1,"Status":"DOWNLOADING"},{"NZBID":2,"Status":"UNPACKING"},
+                    {"NZBID":3,"Status":"PAUSED"},{"NZBID":4,"Status":"QUEUED"},
+                    {"NZBID":9,"Status":"DOWNLOADING","ActiveDownloads":4,"RemainingSizeHi":0,"RemainingSizeLo":9,
+                     "PausedSizeHi":0,"PausedSizeLo":9}])
+            } else {
+                json!([{"NZBID":5,"Status":"FAILURE/HEALTH"},{"NZBID":6,"Status":"WARNING/PASSWORD"},
+                    {"NZBID":7,"Status":"FAILURE/NEW_CODE"},{"NZBID":8,"Status":"DELETED"},
+                    {"NZBID":10,"Status":"WARNING/HEALTH"},{"NZBID":11,"Status":"WARNING/SCRIPT"}])
+            }}))
+        }))
+        .route("/transmission/rpc", post(|| async {
+            Json(json!({"result":"success","arguments":{"torrents":[
+                {"hashString":"a","status":4,"percentDone":0.5,"error":2,"errorString":"Unregistered torrent"},
+                {"hashString":"b","status":4,"percentDone":0.5,"error":3,"errorString":"No data found!"},
+                {"hashString":"c","status":3,"percentDone":0.5},{"hashString":"d","status":0,"percentDone":0.5},
+                {"hashString":"e","status":4,"percentDone":0.5,"error":3,"errorString":""}]}}))
+        }))
+        .route("/json", post(|Json(body): Json<Value>| async move {
+            if body["method"] == "auth.login" {
+                return ([("set-cookie", "s=1")], Json(json!({"result":true}))).into_response();
+            }
+            Json(json!({"result":{
+                "a":{"state":"Downloading","message":"OK","tracker_status":"Error: http://t/secret/announce refused"},
+                "b":{"state":"Error","message":"Permission denied"},
+                "c":{"state":"Checking"},"d":{"state":"Error","message":"OK"}}}))
+            .into_response()
+        }))
+        .route("/api/v2/auth/login", post(|| async { ([("set-cookie", "SID=1")], "Ok.") }))
+        .route("/api/v2/torrents/info", get(|_: HeaderMap| async {
+            Json(json!([{"hash":"a","state":"stalledDL"},{"hash":"b","state":"missingFiles"},
+                {"hash":"c","state":"queuedDL"},{"hash":"d","state":"checkingDL"},{"hash":"e","state":"error"},
+                {"hash":"f","state":"stoppedDL"},{"hash":"g","state":"checkingResumeData"}]))
+        }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(socket, fixture).await.unwrap() });
+    let silent = "marked this download as failed without giving a reason.";
+    for (kind, moving, reasons) in [
+        (
+            "sabnzbd",
+            "moving",
+            vec!["Fetch [address hidden] failed, key [hidden]", silent],
+        ),
+        (
+            "nzbget",
+            "1",
+            vec![
+                "Too many missing articles to finish.",
+                "The archive requires a password.",
+                "NZBGet reported the failure code NEW_CODE.",
+                silent,
+            ],
+        ),
+        ("transmission", "a", vec!["No data found!", silent]),
+        ("deluge", "a", vec!["Permission denied", silent]),
+        (
+            "qbittorrent",
+            "a",
+            vec![
+                "The downloaded files are missing from the client's folder.",
+                silent,
+            ],
+        ),
+    ] {
+        let settings = json!({"host":"127.0.0.1","port":port,"apiKey":"client-key","password":"p"});
+        let mut remote = Remote::new(kind, &settings).unwrap();
+        remote.login().await.unwrap();
+        let updates = remote.updates().await.unwrap();
+        // Queued, paused, checking and post-processing jobs are never moving.
+        let active: Vec<_> = updates.iter().filter(|u| u.moving).map(|u| &u.id).collect();
+        assert_eq!(active, [moving], "{kind}");
+        let failed: Vec<_> = updates
+            .iter()
+            .filter(|u| u.status == "failed")
+            .map(|u| u.reason.as_deref().unwrap())
+            .collect();
+        assert_eq!(failed.len(), reasons.len(), "{kind}: {failed:?}");
+        for (reason, expected) in failed.iter().zip(reasons) {
+            assert!(reason.ends_with(expected), "{kind}: {reason}");
+        }
+        let status = |id: &str| updates.iter().find(|u| u.id == id).unwrap().status;
+        if kind == "nzbget" {
+            assert_eq!(
+                (status("9"), status("10"), status("11")),
+                ("paused", "importing", "importing")
+            );
+        }
+        if kind == "qbittorrent" {
+            assert_eq!(status("g"), "queued");
+        }
+        if kind == "deluge" {
+            assert_eq!(
+                updates.iter().find(|u| u.moving).unwrap().reason.as_deref(),
+                Some("Error: [address hidden] refused")
+            );
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing at a migrated test database"]
+async fn stalls_are_flagged_from_watched_time_and_cleared_when_unsure() {
+    let _serial = SERIAL.lock().await;
+    let status = Arc::new(std::sync::Mutex::new("Downloading"));
+    let shown = status.clone();
+    let fixture = Router::new().route("/api", get(move |Query(q): Query<HashMap<String, String>>| {
+        let status = *shown.lock().unwrap();
+        async move {
+            Json(if q["mode"] == "queue" {
+                json!({"queue":{"slots":if status == "Gone" { json!([]) } else {
+                    json!([{"nzo_id":"job","status":status,"percentage":"40","mbleft":"1.0"}]) }}})
+            } else {
+                json!({"history":{"slots":if status == "Gone" {
+                    json!([{"nzo_id":"job","status":"Failed","fail_message":"Download failed - Not on your server(s)"}])
+                } else { json!([]) }}})
+            })
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { axum::serve(socket, fixture).await.unwrap() });
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    for table in ["downloads", "download_clients", "history", "app_settings"] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let client: Uuid = sqlx::query_scalar("INSERT INTO download_clients(name,type,settings,created_at) VALUES('SAB','sabnzbd',$1,now()) RETURNING id")
+        .bind(json!({"host":"127.0.0.1","port":port,"apiKey":"k"})).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO downloads(title,external_id,download_client_id,status,nzb_info,created_at) VALUES('Film','job',$1,'downloading',NULL,now())")
+        .bind(client).execute(&pool).await.unwrap();
+    // Pretend the last poll saw the same bytes with 119 minutes already on the clock.
+    let nearly = async || {
+        sqlx::query("UPDATE downloads SET progress=40,remaining_bytes=1048576,nzb_info=jsonb_build_object('idle',
+            jsonb_build_object('seconds',7170,'at',floor(extract(epoch FROM now()))::bigint-40))")
+            .execute(&pool).await.unwrap();
+    };
+    let look = async || {
+        let row = queue(State(pool.clone()), operator()).await.unwrap().0[0].clone();
+        let count = counts(State(pool.clone()), operator()).await.unwrap().0["stalled"].clone();
+        assert_eq!(count, json!(i32::from(row["stalled"] == true)));
+        row
+    };
+    let set = |value| *status.lock().unwrap() = value;
+    let poll = async || monitor::refresh(&pool).await;
+
+    poll().await.unwrap();
+    assert_eq!(look().await["stalled"], false);
+    nearly().await;
+    poll().await.unwrap();
+    let row = look().await;
+    assert_eq!(row["stalled"], true);
+    assert!(row["idleSeconds"].as_i64().unwrap() >= 7200, "{row}");
+
+    // Unreachable, disabled, paused, queued and post-processing downloads are not stalled.
+    sqlx::query("UPDATE download_clients SET settings=settings||'{\"port\":1}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(poll().await.is_err());
+    assert_eq!(look().await["stalled"], false);
+    sqlx::query(
+        "UPDATE download_clients SET settings=settings||jsonb_build_object('port',$1::int)",
+    )
+    .bind(i32::from(port))
+    .execute(&pool)
+    .await
+    .unwrap();
+    nearly().await;
+    poll().await.unwrap();
+    assert_eq!(look().await["stalled"], true);
+    sqlx::query("UPDATE download_clients SET enabled=false")
+        .execute(&pool)
+        .await
+        .unwrap();
+    poll().await.unwrap();
+    assert_eq!(look().await["stalled"], false);
+    sqlx::query("UPDATE download_clients SET enabled=true")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for state in ["Paused", "Queued", "Verifying"] {
+        set("Downloading");
+        nearly().await;
+        poll().await.unwrap();
+        assert_eq!(look().await["stalled"], true);
+        set(state);
+        nearly().await;
+        poll().await.unwrap();
+        assert_eq!(look().await["stalled"], false, "{state}");
+    }
+    // Detection can be switched off.
+    set("Downloading");
+    sqlx::query("INSERT INTO app_settings(key,value,created_at) VALUES('downloadRecovery','{\"stallMinutes\":0}',now())")
+        .execute(&pool).await.unwrap();
+    nearly().await;
+    poll().await.unwrap();
+    assert_eq!(look().await["stalled"], false);
+
+    // A failure stores the client's own words, in the severity they had before.
+    set("Gone");
+    poll().await.unwrap();
+    let row = failed(State(pool.clone()), operator()).await.unwrap().0[0].clone();
+    assert_eq!(
+        row["errorMessage"],
+        "Download failed - Not on your server(s)"
+    );
+    assert_eq!(row["severity"], "warning");
+    server.abort();
 }

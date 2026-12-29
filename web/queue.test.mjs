@@ -8,6 +8,9 @@ import {
   transferCover,
   batchTargets,
   runBatch,
+  canReplace,
+  replaceLabel,
+  duration,
 } from './src/queue.ts'
 
 const episode = {
@@ -161,4 +164,36 @@ test('title history scopes seasons, episodes, albums and books', () => {
     assert.equal(scope.label, label)
     assert.equal(scope.param, label === 'TV show' ? 'tvShowId=' + show : param)
   }
+})
+
+test('failed and stalled transfers offer a replacement, others do not', () => {
+  const failed = { ...movie, status: 'failed', severity: 'error', media: { movieId: 'm' } }
+  assert.equal(canReplace(failed), true)
+  assert.equal(canReplace({ ...failed, severity: 'warning' }), true)
+  assert.equal(canReplace({ ...failed, severity: 'info' }), false)
+  assert.equal(canReplace({ ...failed, eventType: 'download_failed' }), false)
+  assert.ok(!canReplace(episode))
+  assert.equal(canReplace({ ...episode, stalled: true }), true)
+
+  assert.equal(replaceLabel(failed), 'Block and try another')
+  assert.equal(
+    replaceLabel({ ...failed, recovery: { outcome: 'none', message: '' } }),
+    'Look again'
+  )
+  // An automatic attempt the client did not confirm has not blocked anything yet.
+  assert.equal(
+    replaceLabel({ ...failed, recovery: { outcome: 'kept', message: '' } }),
+    'Block and try another'
+  )
+  // A season pack or an unlinked download has no single title to search for.
+  assert.equal(replaceLabel({ ...episode, stalled: true }), 'Block release')
+  assert.equal(
+    replaceLabel({ ...episode, episodeId: 'e', stalled: true }),
+    'Block and try another'
+  )
+})
+
+test('durations read naturally', () => {
+  const texts = [0, 1800, 3600, 7300, 86400, 200000].map(duration)
+  assert.deepEqual(texts, ['1 minute', '30 minutes', '1 hour', '2 hours', '1 day', '2 days'])
 })

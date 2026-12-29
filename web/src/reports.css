@@ -1,0 +1,327 @@
+.report-problem {
+  justify-self: start;
+  height: 32px;
+  margin-block: -4px;
+  padding: 0 10px;
+  margin-left: -10px;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+}
+.report-problem:hover {
+  color: var(--ink);
+}
+@media (pointer: coarse) {
+  .report-problem {
+    height: 44px;
+  }
+}
+.open-reports {
+  display: inline-grid;
+  place-items: center;
+  min-width: 19px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--red) 12%, var(--bg));
+  color: var(--red);
+  font: 570 12px/1.3 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.sidebar .open-reports {
+  margin-left: auto;
+}
+.tab-bar .open-reports {
+  position: absolute;
+  translate: 17px -14px;
+  min-width: 16px;
+  padding: 1px 4px;
+  font-size: 11px;
+}
+
+/* The form: a card on the desk, a sheet at the thumb on a phone. */
+dialog.report-dialog {
+  inset: 0;
+  margin: auto;
+  width: min(460px, calc(100% - 24px));
+  height: fit-content;
+  max-height: calc(100dvh - 24px);
+  padding: clamp(16px, 4vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: 0.825rem;
+  box-shadow:
+    0 10px 15px -3px rgb(0 0 0 / 0.1),
+    0 4px 6px -4px rgb(0 0 0 / 0.1);
+  font-size: 14px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.report-dialog > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  border: 0;
+  background: none;
+}
+.report-dialog > header h2 {
+  font-size: 16px;
+  line-height: 24px;
+}
+.report-dialog form {
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.report-dialog fieldset {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.report-dialog legend {
+  padding: 0 0 6px;
+  font-size: 13px;
+  font-weight: 550;
+}
+.report-dialog fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.report-dialog fieldset label:hover {
+  background: var(--tray);
+}
+.report-dialog fieldset label:has(:checked) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+.report-dialog fieldset label:has(:focus-visible) {
+  outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.report-dialog input[type='radio'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+  outline: 0;
+}
+:is(.report-dialog, .report) textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 14px/1.45 var(--sans);
+  resize: vertical;
+}
+.report-waiting {
+  font-size: 12px;
+}
+.report-dialog form > .primary {
+  justify-self: end;
+}
+.report-dialog form > .primary:disabled {
+  cursor: default;
+}
+.report-sent {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 12px 0 0;
+  text-align: center;
+}
+.report-sent > svg {
+  width: 36px;
+  height: 36px;
+  color: var(--green);
+}
+.report-sent p {
+  color: var(--ink);
+}
+.report-sent > div {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 4px;
+}
+.report-sent a {
+  color: var(--accent);
+  font-weight: 550;
+}
+@media (max-width: 600px) {
+  dialog.report-dialog {
+    width: 100%;
+    max-height: 94dvh;
+    margin-bottom: 0;
+    border-width: 1px 0 0;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+  .report-dialog form > .primary {
+    justify-self: stretch;
+    height: 44px;
+  }
+  .report-sent .primary {
+    height: 44px;
+    padding-inline: 24px;
+  }
+  /* Smaller text makes iOS zoom in. */
+  :is(.report-dialog, .report) textarea,
+  .report-dialog select {
+    font-size: 16px;
+  }
+}
+
+/* The list */
+.reports ul {
+  list-style: none;
+  padding: 0;
+}
+.report-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.report {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  padding: 16px;
+  font-size: 13px;
+}
+.report:focus-visible,
+.report:focus {
+  outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  outline-offset: -3px;
+  border-radius: 13px;
+}
+.report-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.report-main > strong {
+  font-size: 14px;
+  font-weight: 620;
+}
+.report-main > strong a {
+  color: inherit;
+  text-decoration: none;
+}
+.report-main > strong a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.report-part {
+  margin-top: -6px;
+}
+.report-lines {
+  display: grid;
+  gap: 8px;
+}
+.report-lines li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+}
+.report-lines b {
+  font-weight: 570;
+}
+.report-lines small {
+  color: var(--dim);
+  font-size: 12px;
+}
+.report-lines q {
+  flex-basis: 100%;
+  order: 1;
+  white-space: pre-line;
+}
+.report-related {
+  justify-self: start;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+}
+.report-related:hover {
+  background: none;
+  text-decoration: underline;
+}
+.report-reply {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.report-reply svg {
+  margin-top: 2px;
+  color: var(--green);
+}
+.report-reply > span {
+  display: grid;
+  gap: 2px;
+  white-space: pre-line;
+}
+.report-reply b {
+  font-weight: 570;
+}
+.report-open {
+  font-size: 12px;
+}
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.report-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+.report-actions a:hover {
+  background: var(--tray);
+}
+.report-actions > [role='alert'] {
+  flex-basis: 100%;
+}
+.report form {
+  gap: 8px;
+}
+@media (max-width: 600px) {
+  .report {
+    grid-template-columns: 38px minmax(0, 1fr);
+    gap: 12px;
+    padding: 14px 12px;
+  }
+}
+@media (pointer: coarse) {
+  .report-actions :is(a, button) {
+    height: 40px;
+  }
+}

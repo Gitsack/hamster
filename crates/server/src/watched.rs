@@ -149,7 +149,10 @@ pub(crate) fn missing_table(error: &sqlx::Error) -> bool {
         .is_some_and(|e| e.code().as_deref() == Some("42P01"))
 }
 
-fn or_empty(result: Result<Value, sqlx::Error>, empty: Value) -> Result<Json<Value>, StatusCode> {
+pub(crate) fn or_empty(
+    result: Result<Value, sqlx::Error>,
+    empty: Value,
+) -> Result<Json<Value>, StatusCode> {
     match result {
         Err(e) if missing_table(&e) => Ok(Json(empty)),
         other => other.map(Json).map_err(problem),

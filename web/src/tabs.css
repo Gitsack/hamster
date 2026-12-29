@@ -130,3 +130,16 @@
 .library-kinds {
   margin-top: 14px;
 }
+/* Covers, not chrome, fill the first phone screen. */
+@media (max-width: 639px) {
+  main.wrap:has(> .library-toolbar) {
+    padding-top: 12px;
+  }
+  .library-toolbar {
+    margin-bottom: 10px;
+  }
+  .media-tabs > :is(a, button) {
+    gap: 3px;
+    height: 48px;
+  }
+}

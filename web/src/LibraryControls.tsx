@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import {
   ArrowDownWideNarrow,
   ChevronDown,
@@ -145,60 +145,101 @@ export function PickForMe({ items, open }: { items: LibraryItem[]; open: (id: st
   )
 }
 
+/** A labelled choice inside the Filters panel. */
+export function Choice({
+  label,
+  name = label,
+  value,
+  choices,
+  change,
+}: {
+  label: string
+  /** A longer accessible name. It must start with the visible label. */
+  name?: string
+  value: string
+  choices: [string, string][]
+  change: (value: string) => void
+}) {
+  return (
+    <label>
+      {label}
+      <select aria-label={name} value={value} onChange={(event) => change(event.target.value)}>
+        {choices.map(([value, title]) => (
+          <option key={value} value={value}>
+            {title}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
+export type ActiveFilter = { key: string; title: string; remove: () => void }
+
+/** The filters chosen in the panel, for the count and the removable chips. */
+export function activeFilters(
+  fields: ReturnType<typeof filterFields>,
+  filters: Filters,
+  change: (next: Filters) => void
+): ActiveFilter[] {
+  return fields.flatMap(({ key, choices }) => {
+    const current = filters[key]
+    if (!current) return []
+    const title = choices.find(([value]) => value === current)?.[1] ?? current
+    return [{ key, title, remove: () => change({ ...filters, [key]: '' }) }]
+  })
+}
+
 export function LibraryRefinements({
   fields,
   filters,
+  active,
   expanded,
   change,
   clear,
+  before,
+  after,
 }: {
   fields: ReturnType<typeof filterFields>
   filters: Filters
+  active: ActiveFilter[]
   expanded: boolean
   change: (next: Filters) => void
   clear?: () => void
+  /** Controls a phone keeps in this panel instead of the toolbar. */
+  before?: ReactNode
+  after?: ReactNode
 }) {
-  const active = Object.values(filters).some(Boolean)
-  const update = (key: keyof Filters, value: string) => change({ ...filters, [key]: value })
   return (
     <div
       id="library-refinements"
       className="library-refinements"
       role="group"
-      aria-label="More library filters"
-      hidden={!expanded && !active}
+      aria-label={expanded ? 'More library filters' : 'Active filters'}
+      hidden={!expanded && !active.length}
     >
-      {fields.map(({ key, label, choices }) => {
-        const current = filters[key] || ''
-        const title = choices.find(([value]) => value === current)?.[1] ?? current
-        if (!expanded) {
-          return (
-            current && (
-              <button key={key} aria-label={'Remove ' + title} onClick={() => update(key, '')}>
-                {title} <X />
-              </button>
-            )
-          )
-        }
-        return (
-          <label key={key}>
-            {label}
-            <select
-              aria-label={label}
-              value={current}
-              onChange={(event) => update(key, event.target.value)}
-            >
-              <option value="">Any</option>
-              {choices.map(([value, name]) => (
-                <option key={value} value={value}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )
-      })}
-      {active && clear && (
+      {expanded ? (
+        <>
+          {before}
+          {fields.map(({ key, label, choices }) => (
+            <Choice
+              key={key}
+              label={label}
+              value={filters[key] || ''}
+              choices={[['', 'Any'], ...choices]}
+              change={(value) => change({ ...filters, [key]: value })}
+            />
+          ))}
+          {after}
+        </>
+      ) : (
+        active.map(({ key, title, remove }) => (
+          <button key={key} aria-label={'Remove ' + title} onClick={remove}>
+            {title} <X />
+          </button>
+        ))
+      )}
+      {active.length > 0 && clear && (
         <button className="library-reset" onClick={clear}>
           Clear filters
         </button>

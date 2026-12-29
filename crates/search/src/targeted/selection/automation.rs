@@ -417,6 +417,16 @@ fn rank_of(order: &[u64], quality: &Value) -> Option<usize> {
 }
 
 impl Guard {
+    /// The checks for a title without a file to compare against.
+    pub(super) async fn missing(pool: &PgPool, ctx: &Context) -> Result<Self, Error> {
+        Ok(Self {
+            identity: ctx.identity.clone(),
+            section: ctx.scope.item.section,
+            failed: failed_titles(&mut *pool.acquire().await.map_err(db)?, ctx.scope).await?,
+            upgrade: None,
+            order: Vec::new(),
+        })
+    }
     pub(super) async fn load(pool: &PgPool, ctx: &Context, check: &Check) -> Result<Self, Error> {
         if ctx.profile_id != Some(check.row.4) {
             return Err(stale());
@@ -606,6 +616,7 @@ async fn inspect(pool: &PgPool, trigger: Trigger, item: Option<Uuid>) -> Respons
         quality_profile_id: None,
         download_client_id: None,
         confirm_token: None,
+        unattended: false,
         automation: Some(check.clone()),
     };
     let result = run(
@@ -692,6 +703,7 @@ async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
         quality_profile_id: None,
         download_client_id: None,
         confirm_token: Some(token),
+        unattended: false,
         automation: Some(check.clone()),
     };
     let result = run(
@@ -732,6 +744,9 @@ pub async fn run_automation(pool: PgPool) {
         }
         if hamster_jobs::monitor_status()["paused"] == true {
             continue;
+        }
+        if let Err((code, _)) = replace::retry_next(&pool).await {
+            eprintln!("Hamster could not retry a download ({code})");
         }
         if let Err((code, _)) = inspect(&pool, Trigger::Schedule, None).await {
             eprintln!("Hamster automation check did not finish ({code})");
@@ -790,7 +805,7 @@ mod tests {
 /// Empty copies of the tables a check touches, visible to one connection. Keep
 /// the guard: checks share a database lock, a queue and the current run.
 #[cfg(test)]
-async fn temporary_library() -> Result<(PgPool, impl Drop), sqlx::Error> {
+pub(super) async fn temporary_library() -> Result<(PgPool, impl Drop), sqlx::Error> {
     let serial = crate::SERIAL.lock().await;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
@@ -812,6 +827,7 @@ async fn temporary_library() -> Result<(PgPool, impl Drop), sqlx::Error> {
         "book_files",
         "albums",
         "artists",
+        "tracks",
         "track_files",
         "quality_profiles",
         "quality_profile_custom_formats",
@@ -820,6 +836,7 @@ async fn temporary_library() -> Result<(PgPool, impl Drop), sqlx::Error> {
         "prowlarr_configs",
         "downloads",
         "download_clients",
+        "history",
         "blacklisted_releases",
         "webhooks",
         "webhook_history",
