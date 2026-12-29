@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Captions, Check, Plus, Trash2 } from 'lucide-react'
 import { canRetry } from './apiError'
@@ -16,15 +16,18 @@ import {
   missingLanguages,
   missingText,
   quotaText,
+  type SubtitleAccount,
+  type SubtitleOptions,
   type SubtitleQuota,
   type SubtitleResult,
   type SubtitleTrack,
 } from './subtitleTracks'
 import './subtitles.css'
 
-type Search = { results: SubtitleResult[]; quota: SubtitleQuota | null }
+type Search = { results: SubtitleResult[] }
+const accountPath = '/api/v1/subtitles/account'
 
-const sources = { embedded: 'In the file', sidecar: 'Next to the file', added: 'Added' }
+const sources = { embedded: 'In the file', sidecar: 'Next to the file', added: 'Added by you, only for you' }
 
 function browserLanguage(languages: string[]) {
   const code = navigator.language.slice(0, 2).toLowerCase()
@@ -90,7 +93,7 @@ export function SubtitleDialog({
                     </small>
                     {track.label && <code>{track.label}</code>}
                   </div>
-                  {track.removable && options?.writable && (
+                  {track.source === 'added' && options?.writable && (
                     <button
                       className="icon"
                       title="Remove these subtitles"
@@ -124,10 +127,14 @@ export function SubtitleDialog({
                 {options.canSetUp ? (
                   <>
                     To find subtitles online,{' '}
-                    <a href="#/tools/playback">set up a provider in Settings</a>.
+                    <a href="#/tools/playback">turn on Find subtitles in Settings</a>.
                   </>
                 ) : options.provider && options.writable ? (
-                  'Only administrators can add subtitles on this server.'
+                  options.sharedDevice ? (
+                    'This device uses a shared Hamster account. Sign in to Hamster to add subtitles.'
+                  ) : (
+                    'Only administrators can add subtitles on this server.'
+                  )
                 ) : (
                   'Subtitle files next to the video, such as Film.en.srt, appear here by themselves.'
                 )}
@@ -150,13 +157,22 @@ function FindSubtitles({
   src: string
   preferred: string[]
   languages: string[]
-  provider: string
+  provider: NonNullable<SubtitleOptions['provider']>
   added: (track: string) => Promise<void>
 }) {
   const cache = useQueryClient()
   const [language, setLanguage] = useState(preferred.length ? '' : browserLanguage(languages))
   const [adding, setAdding] = useState('')
   const [error, setError] = useState('')
+  // Chosen before signing in, and added right after it.
+  const [chosen, setChosen] = useState<SubtitleResult>()
+  const account = useQuery({
+    queryKey: ['subtitle-account'],
+    queryFn: ({ signal }) => subtitleRequest<SubtitleAccount>(accountPath, { signal }),
+    retry: false,
+    staleTime: 60000,
+  })
+  const setAccount = (data: SubtitleAccount) => cache.setQueryData(['subtitle-account'], data)
   const key = ['subtitle-search', src, language]
   const search = useQuery({
     queryKey: key,
@@ -181,21 +197,37 @@ function FindSubtitles({
         key,
         (old) =>
           old && {
-            quota: reply.quota ?? old.quota,
             results: old.results.map((r) =>
               r.id === result.id ? { ...r, track: reply.track } : r
             ),
           }
       )
+      cache.setQueryData<SubtitleAccount>(
+        ['subtitle-account'],
+        (old) => old && { ...old, quota: reply.quota ?? old.quota }
+      )
       await added(reply.track)
     } catch (e) {
       setError((e as Error).message)
+      // The sign-in may have ended. Then the form comes back for the same result.
+      const { data } = await account.refetch()
+      if (data?.username === null) setChosen(result)
     } finally {
       setAdding('')
     }
   }
   const results = search.data?.results
-  const quota = quotaText(search.data?.quota)
+  const username = account.data?.username
+  const quota = quotaText(account.data?.quota)
+  async function signOut() {
+    setError('')
+    try {
+      await subtitleRequest(accountPath, { method: 'DELETE' })
+      setAccount({ username: null, quota: null })
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
   return (
     <section aria-label="Find subtitles">
       <div className="subtitle-search">
@@ -222,11 +254,36 @@ function FindSubtitles({
         </select>
       </div>
       <p className="subtitle-source">
-        {provider}
-        {quota && ' · ' + quota}
+        Subtitles provided by{' '}
+        <a href={provider.url} target="_blank" rel="noreferrer">
+          {provider.name}
+        </a>
       </p>
-      {search.isFetching && <p role="status">Searching {provider}…</p>}
+      {username && (
+        <p className="subtitle-account">
+          <span>
+            Signed in as {username}
+            {quota && ' · ' + quota}
+          </span>
+          <button onClick={() => void signOut()}>Sign out</button>
+        </p>
+      )}
+      {search.isFetching && <p role="status">Searching…</p>}
       {error && <p role="alert">{error}</p>}
+      {chosen && !username && (
+        <ProviderSignIn
+          provider={provider}
+          close={() => {
+            setChosen(undefined)
+            setError('')
+          }}
+          done={(data) => {
+            setAccount(data)
+            setChosen(undefined)
+            void add(chosen)
+          }}
+        />
+      )}
       {search.isError && !search.isFetching && (
         <p role="alert">
           {search.error.message}
@@ -253,11 +310,11 @@ function FindSubtitles({
               </span>
             ) : (
               <button
-                disabled={!!adding}
+                disabled={!!adding || account.isPending}
                 aria-label={
                   'Add ' + languageName(result.language) + ' subtitles ' + result.release
                 }
-                onClick={() => void add(result)}
+                onClick={() => (username ? void add(result) : setChosen(result))}
               >
                 <Plus /> {adding === result.id ? 'Adding…' : 'Add'}
               </button>
@@ -266,6 +323,70 @@ function FindSubtitles({
         ))}
       </ul>
     </section>
+  )
+}
+
+/** Members use their own account there. The server passes the password on and forgets it. */
+function ProviderSignIn({
+  provider,
+  close,
+  done,
+}: {
+  provider: NonNullable<SubtitleOptions['provider']>
+  close: () => void
+  done: (account: SubtitleAccount) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const form = new FormData(e.currentTarget)
+    setBusy(true)
+    setError('')
+    try {
+      done(
+        await subtitleRequest<SubtitleAccount>(accountPath, {
+          body: { username: form.get('username'), password: form.get('password') },
+        })
+      )
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <form
+      className="subtitle-sign-in"
+      aria-label={'Sign in to ' + provider.name}
+      onSubmit={(e) => void submit(e)}
+    >
+      <p>
+        Adding needs your own free account at{' '}
+        <a href={provider.url} target="_blank" rel="noreferrer">
+          {provider.name}
+        </a>
+        , not your Hamster password.
+      </p>
+      {/* Not "username" and "current-password": browsers would fill in the Hamster account. */}
+      <label>
+        Username, not the email address
+        <input name="username" autoComplete="off" autoCapitalize="none" maxLength={255} required autoFocus />
+      </label>
+      <label>
+        Password
+        <input name="password" type="password" autoComplete="new-password" maxLength={255} required />
+      </label>
+      <p>Hamster does not store the password. You stay signed in for up to a day.</p>
+      {error && <p role="alert">{error}</p>}
+      <div>
+        <button type="button" onClick={close}>
+          Cancel
+        </button>
+        <button className="primary" disabled={busy}>
+          {busy ? 'Signing in…' : 'Sign in and add'}
+        </button>
+      </div>
+    </form>
   )
 }
 

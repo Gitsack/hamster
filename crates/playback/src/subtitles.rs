@@ -14,6 +14,8 @@ use std::{
 use tokio::{fs::File, io::AsyncReadExt, process::Command, sync::Semaphore, time::timeout};
 static WORKERS: Semaphore = Semaphore::const_new(2);
 type Problem = hamster_providers::Error;
+/// Set on devices that use a shared account without signing in.
+type Local = Option<Extension<hamster_auth::LocalAccess>>;
 const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
 pub(super) fn router() -> Router<PgPool> {
     Router::new()
@@ -155,8 +157,6 @@ struct Track {
     hearing_impaired: bool,
     /// Milliseconds this user moved the track. Positive is later.
     offset: i32,
-    /// This user may remove it again.
-    removable: bool,
 }
 
 /// Preferred languages first, full subtitles before forced ones. The limit
@@ -274,12 +274,19 @@ fn or_empty<T>(rows: Result<Vec<T>, sqlx::Error>) -> Result<Vec<T>, StatusCode> 
     }
 }
 
+/// Whose downloads a request may touch.
+fn owner(user: &User, local: &Local) -> Option<Uuid> {
+    local.is_none().then_some(user.id)
+}
+
 /// Every track of one file. A file that cannot be probed still offers the others.
+/// Downloads only show to the member who added them, never on a shared device.
 async fn tracks(
     pool: &PgPool,
     kind: &str,
     id: Uuid,
     user: &User,
+    local: &Local,
 ) -> Result<Vec<Track>, StatusCode> {
     let (root, path, _) = Kind::video(kind)?.locate(pool, id).await?;
     let extraction: Extraction = load(pool, "rustSubtitleExtraction").await?;
@@ -294,12 +301,13 @@ async fn tracks(
     };
     let beside = sidecars(&root, &path).await.unwrap_or_default();
     let added = or_empty(
-        sqlx::query_as::<_, (Uuid, String, String, bool, bool, Option<Uuid>)>(
-            "SELECT id,language,release,hearing_impaired,forced,added_by FROM downloaded_subtitles
-             WHERE file_id=$1 AND kind=$2 ORDER BY created_at,id",
+        sqlx::query_as::<_, (Uuid, String, String, bool, bool)>(
+            "SELECT id,language,release,hearing_impaired,forced FROM downloaded_subtitles
+             WHERE file_id=$1 AND kind=$2 AND added_by=$3 ORDER BY created_at,id",
         )
         .bind(id)
         .bind(kind)
+        .bind(owner(user, local))
         .fetch_all(pool)
         .await,
     )?;
@@ -314,18 +322,19 @@ async fn tracks(
         hearing_impaired: s.hearing_impaired,
         ..Track::default()
     }));
-    all.extend(added.into_iter().map(
-        |(id, language, release, hearing_impaired, forced, added_by)| Track {
-            id: format!("added:{id}"),
-            source: "added",
-            language,
-            label: (!release.is_empty()).then_some(release),
-            hearing_impaired,
-            forced,
-            removable: user.is_admin || added_by == Some(user.id),
-            ..Track::default()
-        },
-    ));
+    all.extend(
+        added
+            .into_iter()
+            .map(|(id, language, release, hearing_impaired, forced)| Track {
+                id: format!("added:{id}"),
+                source: "added",
+                language,
+                label: (!release.is_empty()).then_some(release),
+                hearing_impaired,
+                forced,
+                ..Track::default()
+            }),
+    );
     if let Some(status) = failed.filter(|_| all.is_empty()) {
         return Err(status);
     }
@@ -378,10 +387,11 @@ async fn extract(file: File, stream: u32) -> Result<Vec<u8>, StatusCode> {
 }
 async fn index(
     Extension(user): Extension<User>,
+    local: Local,
     State(pool): State<PgPool>,
     Path((kind, id)): Path<(String, Uuid)>,
 ) -> Result<Json<Vec<Track>>, StatusCode> {
-    tracks(&pool, &kind, id, &user).await.map(Json)
+    tracks(&pool, &kind, id, &user, &local).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -393,6 +403,7 @@ struct Season {
 /// episodes needs one request. Files not reached in time are left out.
 async fn season(
     Extension(user): Extension<User>,
+    local: Local,
     State(pool): State<PgPool>,
     Path(show): Path<Uuid>,
     Query(query): Query<Season>,
@@ -410,7 +421,7 @@ async fn season(
     let mut found = HashMap::new();
     let _ = timeout(Duration::from_secs(20), async {
         for id in files {
-            if let Ok(tracks) = tracks(&pool, "episode", id, &user).await {
+            if let Ok(tracks) = tracks(&pool, "episode", id, &user, &local).await {
                 let mut languages: Vec<_> = tracks
                     .into_iter()
                     .filter(|t| !t.forced)
@@ -446,6 +457,8 @@ fn choice(track: &str) -> Result<Choice, StatusCode> {
 }
 
 async fn vtt(
+    Extension(user): Extension<User>,
+    local: Local,
     State(pool): State<PgPool>,
     Path((kind, id, track)): Path<(String, Uuid, String)>,
 ) -> Result<Response, StatusCode> {
@@ -489,11 +502,12 @@ async fn vtt(
                 .into_bytes()
         }
         Choice::Added(added) => sqlx::query_scalar::<_, String>(
-            "SELECT content FROM downloaded_subtitles WHERE id=$1 AND file_id=$2 AND kind=$3",
+            "SELECT content FROM downloaded_subtitles WHERE id=$1 AND file_id=$2 AND kind=$3 AND added_by=$4",
         )
         .bind(added)
         .bind(id)
         .bind(&kind)
+        .bind(owner(&user, &local))
         .fetch_optional(&pool)
         .await
         .map_err(db_error)?
@@ -513,6 +527,7 @@ async fn vtt(
 /// Take back a download. Other tracks belong to the library and stay.
 async fn remove(
     Extension(user): Extension<User>,
+    local: Local,
     State(pool): State<PgPool>,
     Path((kind, id, track)): Path<(String, Uuid, String)>,
 ) -> Result<StatusCode, StatusCode> {
@@ -520,19 +535,17 @@ async fn remove(
         return Err(StatusCode::FORBIDDEN);
     };
     let mut tx = pool.begin().await.map_err(db_error)?;
-    let owner = sqlx::query_scalar::<_, Option<Uuid>>(
-        "SELECT added_by FROM downloaded_subtitles WHERE id=$1 AND file_id=$2 AND kind=$3 FOR UPDATE",
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM downloaded_subtitles WHERE id=$1 AND file_id=$2 AND kind=$3 AND added_by=$4 FOR UPDATE",
     )
     .bind(added)
     .bind(id)
     .bind(&kind)
+    .bind(owner(&user, &local))
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_error)?
     .ok_or(StatusCode::NOT_FOUND)?;
-    if !user.is_admin && owner != Some(user.id) {
-        return Err(StatusCode::FORBIDDEN);
-    }
     for sql in [
         "DELETE FROM subtitle_timings WHERE file_id=$1 AND track='added:' || $2::text",
         "DELETE FROM downloaded_subtitles WHERE file_id=$1 AND id=$2",
@@ -558,6 +571,7 @@ const MAX_OFFSET: i32 = 600_000;
 
 async fn timing(
     Extension(user): Extension<User>,
+    local: Local,
     State(pool): State<PgPool>,
     Path((kind, id, track)): Path<(String, Uuid, String)>,
     Json(change): Json<Timing>,
@@ -566,7 +580,7 @@ async fn timing(
         return Err(INVALID);
     }
     // Only tracks this file really has get a row.
-    if !tracks(&pool, &kind, id, &user)
+    if !tracks(&pool, &kind, id, &user, &local)
         .await?
         .iter()
         .any(|t| t.id == track)

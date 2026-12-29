@@ -1,6 +1,6 @@
 //! Sidecars, downloads and timing against real tables.
 use super::{
-    provider::{Answer, Found, Provider, Quota, Refusal, Service, Wanted},
+    provider::{Account, Answer, Found, Provider, Quota, Refusal, Service, Session, Wanted},
     *,
 };
 
@@ -13,7 +13,13 @@ impl Provider for Shelf {
     fn search<'a>(&'a self, _: &'a Wanted) -> Answer<'a, Vec<Found>> {
         unreachable!()
     }
-    fn download<'a>(&'a self, id: &'a str) -> Answer<'a, (Vec<u8>, Option<Quota>)> {
+    fn sign_in<'a>(&'a self, _: &'a str, _: &'a str) -> Answer<'a, Session> {
+        unreachable!()
+    }
+    fn sign_out<'a>(&'a self, _: &'a Account) -> Answer<'a, ()> {
+        unreachable!()
+    }
+    fn download<'a>(&'a self, _: &'a Account, id: &'a str) -> Answer<'a, (Vec<u8>, Option<Quota>)> {
         Box::pin(async move {
             let mut left = self.left.lock().unwrap();
             *left = left.checked_sub(1).ok_or(Refusal::Quota(None))?;
@@ -24,7 +30,7 @@ impl Provider for Shelf {
             Ok((self.files[id].to_vec(), Some(quota)))
         })
     }
-    fn quota(&self) -> Answer<'_, Option<Quota>> {
+    fn quota<'a>(&'a self, _: &'a Account) -> Answer<'a, Option<Quota>> {
         unreachable!()
     }
 }
@@ -94,14 +100,17 @@ async fn adds_plays_times_and_removes_subtitles() {
 
     let owner = person(ids[0], false);
     let other = person(ids[1], false);
-    let list = async |user: &User| tracks(&pool, "movie", file, user).await.unwrap();
-    let play = async |track: &str| {
+    let list = async |user: &User| tracks(&pool, "movie", file, user, &None).await.unwrap();
+    let play_as = async |user: &User, local: Local, track: &str| {
         vtt(
+            Extension(user.clone()),
+            local,
             State(pool.clone()),
             Path(("movie".into(), file, track.into())),
         )
         .await
     };
+    let play = async |track: &str| play_as(&owner, None, track).await;
     let body = async |response: Response| {
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
@@ -130,14 +139,7 @@ async fn adds_plays_times_and_removes_subtitles() {
     }
 
     // Unique per run: the limits of a service live as long as the process.
-    let service = Service {
-        id: "library-test",
-        name: "Test",
-        account: "",
-        fields: &[],
-        open: |_| unreachable!(),
-    };
-    let source = Shelf {
+    let source: &'static Shelf = Box::leak(Box::new(Shelf {
         files: HashMap::from([
             (
                 "good",
@@ -146,10 +148,24 @@ async fn adds_plays_times_and_removes_subtitles() {
             ("bad", b"<html>no</html>"),
             ("last", line.as_bytes()),
         ]),
-        left: Mutex::new(3),
+        left: Mutex::new(4),
+    }));
+    let service = Service {
+        id: "library-test",
+        name: "Test",
+        url: "",
+        source,
     };
     let get = async |user: &User, id: &str| {
-        find::fetch(&pool, &service, &source, user, "movie", file, id).await
+        let account = Account {
+            user: user.id,
+            session: Session {
+                username: "river".into(),
+                token: "token".into(),
+                base: String::new(),
+            },
+        };
+        find::fetch(&pool, &service, &account, "movie", file, id).await
     };
     // Only results of a search can be added.
     assert_eq!(
@@ -168,9 +184,29 @@ async fn adds_plays_times_and_removes_subtitles() {
         );
     }
     let (first, quota) = get(&owner, "good").await.unwrap();
-    assert_eq!(quota.unwrap().remaining, Some(2));
+    assert_eq!(quota.unwrap().remaining, Some(3));
     // The same result again costs nothing.
-    assert_eq!(get(&other, "good").await.unwrap().0, first);
+    assert_eq!(get(&owner, "good").await.unwrap().0, first);
+    assert_eq!(*source.left.lock().unwrap(), 3);
+    // Others neither see nor reuse it, not even administrators or a device that
+    // uses the owner's account without signing in. They get their own copy.
+    let added = format!("added:{first}");
+    let boss = person(ids[1], true);
+    let shared = || Some(Extension(hamster_auth::LocalAccess));
+    let sees = |tracks: Vec<Track>| tracks.iter().any(|t| t.source == "added");
+    assert!(sees(list(&owner).await));
+    assert!(!sees(list(&boss).await));
+    assert!(!sees(
+        tracks(&pool, "movie", file, &owner, &shared())
+            .await
+            .unwrap()
+    ));
+    for (user, local) in [(&other, None), (&boss, None), (&owner, shared())] {
+        let refused = play_as(user, local, &added).await;
+        assert_eq!(refused.unwrap_err(), StatusCode::NOT_FOUND);
+    }
+    let (copy, _) = get(&other, "good").await.unwrap();
+    assert_ne!(copy, first);
     assert_eq!(*source.left.lock().unwrap(), 2);
     assert_eq!(get(&owner, "bad").await.unwrap_err().0, INVALID);
     get(&owner, "last").await.unwrap();
@@ -186,11 +222,11 @@ async fn adds_plays_times_and_removes_subtitles() {
     names.sort();
     assert_eq!(names, ["River.de.srt", "River.en.srt", "River.mkv"]);
 
-    let added = format!("added:{first}");
     assert!(body(play(&added).await.unwrap()).await.contains("Grüße"));
     let set = async |user: &User, track: &str, offset| {
         timing(
             Extension(user.clone()),
+            None,
             State(pool.clone()),
             Path(("movie".into(), file, track.into())),
             Json(Timing { offset }),
@@ -208,7 +244,8 @@ async fn adds_plays_times_and_removes_subtitles() {
     let mine = list(&owner).await;
     assert_eq!(offset(&mine, &added), 1500);
     assert_eq!(offset(&mine, "sidecar:River.en.srt"), -250);
-    assert_eq!(offset(&list(&other).await, &added), 0);
+    assert_eq!(set(&other, &added, 1).await, Err(StatusCode::NOT_FOUND));
+    assert_eq!(offset(&list(&other).await, "sidecar:River.en.srt"), 0);
     assert_eq!(
         set(&owner, "sidecar:River.en.srt", 0).await,
         Ok(StatusCode::NO_CONTENT)
@@ -218,18 +255,21 @@ async fn adds_plays_times_and_removes_subtitles() {
     let delete = async |user: &User, track: &str| {
         remove(
             Extension(user.clone()),
+            None,
             State(pool.clone()),
             Path(("movie".into(), file, track.into())),
         )
         .await
     };
-    assert_eq!(delete(&other, &added).await, Err(StatusCode::FORBIDDEN));
+    assert_eq!(delete(&other, &added).await, Err(StatusCode::NOT_FOUND));
+    assert_eq!(delete(&boss, &added).await, Err(StatusCode::NOT_FOUND));
     assert_eq!(
         delete(&owner, "sidecar:River.en.srt").await,
         Err(StatusCode::FORBIDDEN)
     );
     assert_eq!(delete(&owner, &added).await, Ok(StatusCode::NO_CONTENT));
     assert!(!list(&owner).await.iter().any(|t| t.id == added));
+    assert!(sees(list(&other).await));
 
     // Renaming keeps downloads. Removing the file takes them and timings along.
     std::fs::rename(folder.join("River.mkv"), folder.join("Renamed.mkv")).unwrap();

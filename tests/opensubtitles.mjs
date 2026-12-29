@@ -27,10 +27,8 @@ export const subtitle = (file, language, release, more = {}) => ({
 export async function startOpenSubtitles() {
   const state = {
     key: 'fixture-key',
-    username: 'river',
-    password: 'fixture-password',
-    allowed: 20,
-    used: 0,
+    // Each account has its own quota.
+    users: { river: { password: 'fixture-password', allowed: 20, used: 0 } },
     results: [],
     files: {},
     // What the next requests get instead of an answer: [path, status, body, headers].
@@ -39,7 +37,8 @@ export async function startOpenSubtitles() {
     logins: 0,
     // Requests the real service would refuse or redirect.
     mistakes: [],
-    tokens: new Set(),
+    // Whose token it is.
+    tokens: new Map(),
   }
   const server = createServer(async (req, res) => {
     let text = ''
@@ -56,32 +55,37 @@ export async function startOpenSubtitles() {
       if (req.headers['api-key'] || req.headers.authorization) state.mistakes.push('file headers')
       return send(200, state.files[url.pathname.slice(6)], { 'Content-Type': 'text/plain' })
     }
-    if (!/^\S+ v\d/.test(req.headers['user-agent'] ?? '')) state.mistakes.push('user agent')
+    if (!/^Hamster v\d+\.\d+\.\d+$/.test(req.headers['user-agent'] ?? '')) state.mistakes.push('user agent')
     if (req.headers['api-key'] !== state.key)
       return send(403, { message: 'You cannot consume this service' })
     const body = text && JSON.parse(text)
-    const user = state.tokens.has(req.headers.authorization?.replace('Bearer ', ''))
-    const left = () => state.allowed - state.used
+    const token = req.headers.authorization?.replace('Bearer ', '')
+    const user = state.users[state.tokens.get(token)]
+    const left = () => user.allowed - user.used
     switch (req.method + ' ' + url.pathname) {
       case 'POST /login': {
         state.logins++
-        if (body.username !== state.username || body.password !== state.password)
+        const known = Object.hasOwn(state.users, body.username) && state.users[body.username]
+        if (!known || body.password !== known.password)
           return send(401, { message: 'Error, invalid username/password  ', status: 401 })
         const token = 'token-' + state.logins
-        state.tokens.add(token)
+        state.tokens.set(token, body.username)
         return send(200, {
-          user: { allowed_downloads: state.allowed, vip: false },
+          user: { allowed_downloads: known.allowed, vip: false },
           base_url: 'api.opensubtitles.com',
           token,
           status: 200,
         })
       }
+      case 'DELETE /logout':
+        if (!state.tokens.delete(token)) return send(401, { message: 'Unauthorized', status: 401 })
+        return send(200, { message: 'token successfully destroyed', status: 200 })
       case 'GET /infos/user':
         if (!user) return send(401, { message: 'Unauthorized', status: 401 })
         return send(200, {
           data: {
-            allowed_downloads: state.allowed,
-            downloads_count: state.used,
+            allowed_downloads: user.allowed,
+            downloads_count: user.used,
             remaining_downloads: left(),
           },
         })
@@ -90,6 +94,7 @@ export async function startOpenSubtitles() {
         if (keys.join() !== [...keys].sort().join() || url.search !== url.search.toLowerCase())
           state.mistakes.push('query ' + url.search)
         const query = Object.fromEntries(url.searchParams)
+        if (token) state.mistakes.push('search as a member')
         state.searches.push(query)
         const wanted = query.languages.split(',')
         const data = state.results.filter((r) =>
@@ -106,16 +111,16 @@ export async function startOpenSubtitles() {
         }
         if (left() <= 0)
           return send(406, {
-            requests: state.used,
+            requests: user.used,
             remaining: 0,
-            message: `You have downloaded your allowed ${state.allowed} subtitles for 24h.`,
+            message: `You have downloaded your allowed ${user.allowed} subtitles for 24h.`,
             ...period,
           })
-        state.used++
+        user.used++
         return send(200, {
           link: `http://127.0.0.1:${server.address().port}/file/${body.file_id}`,
           file_name: body.file_id + '.srt',
-          requests: state.used,
+          requests: user.used,
           remaining: left(),
           ...period,
         })

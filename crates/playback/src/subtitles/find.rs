@@ -1,39 +1,31 @@
 //! Searching a provider and adding one result to a file.
 //!
-//! Every signed-in user may search and add, unless an administrator limits it
-//! to administrators. Adding changes no media file and can be undone, but all
-//! users share the provider account and its daily downloads.
+//! Every member may search. Adding needs their own account at the provider,
+//! uses its daily downloads, and what they add is theirs alone: nobody else
+//! sees, plays or removes it. An administrator turns the provider on and can
+//! limit it to administrators.
 use super::{
-    provider::{Credentials, Found, Quota, Refusal, Service, Wanted},
+    provider::{Account, Found, Quota, Refusal, Service, Wanted},
     *,
 };
-use axum::routing::{post, put};
+use axum::routing::put;
 use std::{sync::LazyLock, time::Instant};
 
 const SETTING: &str = "subtitleProvider";
 
-#[derive(Clone, Deserialize, serde::Serialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(default)]
 struct Config {
-    provider: Option<String>,
-    credentials: Credentials,
-    /// Users without administrator rights may add subtitles too.
+    enabled: bool,
+    /// Users without administrator rights may use it too.
     members: bool,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
-            provider: None,
-            credentials: Credentials::new(),
+            enabled: false,
             members: true,
         }
-    }
-}
-impl Config {
-    fn service(&self) -> Option<Service> {
-        provider::known()
-            .into_iter()
-            .find(|s| Some(s.id) == self.provider.as_deref())
     }
 }
 
@@ -41,14 +33,14 @@ pub(super) fn router() -> Router<PgPool> {
     Router::new()
         .route("/subtitles/options", get(options))
         .route(
-            "/settings/subtitle-provider",
-            put(save).get(read).delete(disconnect),
+            "/subtitles/account",
+            get(account).post(sign_in).delete(sign_out),
         )
+        .route("/settings/subtitle-provider", put(save).get(read))
         .route(
             "/playback/{kind}/{id}/subtitles/search",
             get(search).post(add),
         )
-        .route("/settings/subtitle-provider/test", post(test))
 }
 
 fn problem(status: StatusCode, message: &str) -> Problem {
@@ -71,6 +63,7 @@ fn broken(error: sqlx::Error) -> Problem {
 /// What screens need to know without asking the provider.
 async fn options(
     Extension(user): Extension<User>,
+    local: Local,
     State(pool): State<PgPool>,
 ) -> Result<Json<Value>, StatusCode> {
     let config: Config = load(&pool, SETTING).await?;
@@ -79,125 +72,152 @@ async fn options(
             .fetch_one(&pool)
             .await
             .map_err(db_error)?;
-    let service = config.service();
+    let service = provider::service();
+    let active = service.filter(|_| config.enabled);
     Ok(Json(json!({
         "preferred": preferred(&pool).await?,
         "languages": language::all(),
         "writable": writable,
-        "provider": service.as_ref().map(|s| s.name),
-        "canAdd": writable && service.is_some() && (user.is_admin || config.members),
-        "canSetUp": writable && service.is_none() && user.is_admin && !provider::known().is_empty(),
+        "provider": active.map(|s| json!({"name":s.name,"url":s.url})),
+        "sharedDevice": local.is_some(),
+        "canAdd": writable && active.is_some() && local.is_none() && (user.is_admin || config.members),
+        "canSetUp": writable && service.is_some() && !config.enabled && user.is_admin,
     })))
 }
 
-/// Credentials never leave the server. The form only learns which are set.
 fn describe(config: &Config) -> Value {
     json!({
-        "provider": config.service().map(|s| s.id),
+        "service": provider::service().map(|s| json!({"name":s.name,"url":s.url})),
+        "enabled": config.enabled,
         "members": config.members,
-        "saved": config.credentials.keys().collect::<Vec<_>>(),
-        "providers": provider::known().iter().map(|s| json!({"id":s.id,"name":s.name,"account":s.account,"fields":s.fields})).collect::<Vec<_>>(),
     })
 }
 async fn read(Extension(user): Extension<User>, State(pool): State<PgPool>) -> Reply {
     admin(user)?;
     Ok(Json(describe(&load(&pool, SETTING).await?)))
 }
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
-    provider: String,
-    #[serde(default)]
-    credentials: Credentials,
+    enabled: bool,
     members: bool,
 }
 async fn save(
     Extension(user): Extension<User>,
     State(pool): State<PgPool>,
     Json(change): Json<Change>,
-) -> Result<Json<Value>, Problem> {
-    admin(user).map_err(failed)?;
-    let service = provider::known()
-        .into_iter()
-        .find(|s| s.id == change.provider)
-        .ok_or_else(|| problem(INVALID, "Choose a subtitle provider."))?;
-    let old: Config = load(&pool, SETTING).await.map_err(failed)?;
-    let same = old.provider.as_deref() == Some(service.id);
-    let mut credentials = Credentials::new();
-    for field in service.fields {
-        let entered = change
-            .credentials
-            .get(field.name)
-            .map(|v| v.trim())
-            .filter(|v| !v.is_empty());
-        // A blank field keeps what is stored, as for the metadata API keys.
-        let kept = old.credentials.get(field.name).filter(|_| same);
-        let value = entered
-            .or(kept.map(String::as_str))
-            .filter(|v| v.len() <= 255 && !v.chars().any(char::is_control))
-            .ok_or_else(|| problem(INVALID, &format!("Enter the {}.", field.label)))?;
-        credentials.insert(field.name.to_owned(), value.to_owned());
+) -> Reply {
+    admin(user)?;
+    if change.enabled && provider::service().is_none() {
+        return Err(INVALID);
     }
     let config = Config {
-        provider: Some(service.id.to_owned()),
-        credentials,
+        enabled: change.enabled,
         members: change.members,
     };
-    let _ = store(pool, SETTING, json!(config)).await.map_err(failed)?;
-    provider::forget(service.id);
+    let _ = store(pool, SETTING, json!(config)).await?;
     Ok(Json(describe(&config)))
 }
-async fn disconnect(Extension(user): Extension<User>, State(pool): State<PgPool>) -> Reply {
-    admin(user)?;
-    sqlx::query("DELETE FROM app_settings WHERE key=$1")
-        .bind(SETTING)
-        .execute(&pool)
-        .await
-        .map_err(db_error)?;
-    Ok(Json(describe(&Config::default())))
-}
-async fn test(
-    Extension(user): Extension<User>,
-    State(pool): State<PgPool>,
-) -> Result<Json<Value>, Problem> {
-    admin(user.clone()).map_err(failed)?;
-    let (service, config) = allowed(&pool, &user).await?;
-    let quota = quota(&service, &config, true)
-        .await
-        .map_err(|r| r.error(service.name))?;
-    Ok(Json(json!({ "quota": quota })))
-}
 
-/// The configured provider, if this user may use it.
-async fn allowed(pool: &PgPool, user: &User) -> Result<(Service, Config), Problem> {
+/// The provider, if this user may use it.
+async fn allowed(pool: &PgPool, user: &User, local: &Local) -> Result<Service, Problem> {
     let config: Config = load(pool, SETTING).await.map_err(failed)?;
-    let service = config.service().ok_or_else(|| {
-        problem(
-            StatusCode::CONFLICT,
-            "No subtitle provider is set up. An administrator can add one in Settings → Playback.",
-        )
-    })?;
+    let service = provider::service()
+        .filter(|_| config.enabled)
+        .ok_or_else(|| {
+            problem(
+                StatusCode::CONFLICT,
+                "Finding subtitles is off. An administrator can turn it on in Settings → Playback.",
+            )
+        })?;
     if !user.is_admin && !config.members {
         return Err(problem(
             StatusCode::FORBIDDEN,
             "Only administrators can add subtitles on this server.",
         ));
     }
-    Ok((service, config))
+    // Whoever holds this device would use one person's account and downloads.
+    if local.is_some() {
+        return Err(problem(
+            StatusCode::FORBIDDEN,
+            "This device uses a shared Hamster account. Sign in to Hamster to add subtitles.",
+        ));
+    }
+    Ok(service)
 }
 
-async fn quota(service: &Service, config: &Config, fresh: bool) -> Result<Option<Quota>, Refusal> {
-    if !fresh && let Some(known) = provider::last_quota(service.id) {
-        return Ok(Some(known));
+/// The member's account and what is left of its quota. Not signed in is no error.
+async fn status(service: &Service, user: &User) -> Value {
+    let mut quota = provider::last_quota(service.id, user.id);
+    if quota.is_none()
+        && provider::permitted(service.id).is_ok()
+        && let Some(account) = provider::account(service.id, user.id)
+    {
+        let answer = service.source.quota(&account).await;
+        provider::note_for(service.id, &account, &answer);
+        quota = answer.ok().flatten();
+        if let Some(quota) = &quota {
+            provider::note_quota(service.id, user.id, quota);
+        }
     }
-    provider::permitted(service.id, false)?;
-    let answer = (service.open)(&config.credentials).quota().await;
+    let account = provider::account(service.id, user.id);
+    json!({"username": account.map(|a| a.session.username), "quota": quota})
+}
+async fn account(
+    Extension(user): Extension<User>,
+    local: Local,
+    State(pool): State<PgPool>,
+) -> Result<Json<Value>, Problem> {
+    let service = allowed(&pool, &user, &local).await?;
+    Ok(Json(status(&service, &user).await))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignIn {
+    username: String,
+    password: String,
+}
+async fn sign_in(
+    Extension(user): Extension<User>,
+    local: Local,
+    State(pool): State<PgPool>,
+    Json(form): Json<SignIn>,
+) -> Result<Json<Value>, Problem> {
+    let service = allowed(&pool, &user, &local).await?;
+    let username = form.username.trim();
+    let wrong = |text: &str| text.is_empty() || text.len() > 255 || text.contains(char::is_control);
+    if wrong(username) || wrong(&form.password) {
+        return Err(problem(INVALID, "Enter your username and password."));
+    }
+    provider::permitted(service.id).map_err(|r| r.error(service.name))?;
+    let answer = service.source.sign_in(username, &form.password).await;
     provider::note(service.id, &answer);
-    if let Ok(Some(quota)) = &answer {
-        provider::note_quota(service.id, quota);
+    let session = answer.map_err(|r| match r {
+        Refusal::Credentials => problem(
+            INVALID,
+            &format!(
+                "{} did not accept this username and password. Use the username, not the email address.",
+                service.name
+            ),
+        ),
+        other => other.error(service.name),
+    })?;
+    provider::signed_in(service.id, user.id, session);
+    Ok(Json(status(&service, &user).await))
+}
+/// Works even when the provider is off or does not answer.
+async fn sign_out(Extension(user): Extension<User>, local: Local) -> StatusCode {
+    if local.is_none()
+        && let Some(service) = provider::service()
+        && let Some(account) = provider::account(service.id, user.id)
+    {
+        provider::signed_out(service.id, &account);
+        if provider::permitted(service.id).is_ok() {
+            provider::note(service.id, &service.source.sign_out(&account).await);
+        }
     }
-    answer
+    StatusCode::NO_CONTENT
 }
 
 async fn wanted(
@@ -314,11 +334,12 @@ struct Filter {
 }
 async fn search(
     Extension(user): Extension<User>,
+    local: Local,
     State(pool): State<PgPool>,
     Path((kind, id)): Path<(String, Uuid)>,
     Query(filter): Query<Filter>,
 ) -> Result<Json<Value>, Problem> {
-    let (service, config) = allowed(&pool, &user).await?;
+    let service = allowed(&pool, &user, &local).await?;
     let preferred = preferred(&pool).await.map_err(failed)?;
     let languages = match &filter.language {
         Some(one) => {
@@ -329,16 +350,18 @@ async fn search(
     };
     let mut wanted = wanted(&pool, &kind, id, languages).await.map_err(failed)?;
     let refused = |r: Refusal| r.error(service.name);
-    provider::permitted(service.id, false).map_err(refused)?;
+    provider::permitted(service.id).map_err(refused)?;
     wanted.hash = hash(&pool, &kind, id).await;
-    let answer = (service.open)(&config.credentials).search(&wanted).await;
+    let answer = service.source.search(&wanted).await;
     provider::note(service.id, &answer);
     let found = tidy(answer.map_err(refused)?, &wanted);
     let had: Vec<(String, Uuid)> = sqlx::query_as(
-        "SELECT external_id,id FROM downloaded_subtitles WHERE file_id=$1 AND provider=$2",
+        "SELECT external_id,id FROM downloaded_subtitles
+         WHERE file_id=$1 AND provider=$2 AND added_by=$3",
     )
     .bind(id)
     .bind(service.id)
+    .bind(user.id)
     .fetch_all(&pool)
     .await
     .map_err(broken)?;
@@ -360,9 +383,7 @@ async fn search(
                 "track":had.get(&f.id).map(|id| format!("added:{id}"))})
         })
         .collect();
-    // The search itself worked, so a missing quota is no reason to fail.
-    let quota = quota(&service, &config, false).await.unwrap_or(None);
-    Ok(Json(json!({"results":rows,"quota":quota})))
+    Ok(Json(json!({ "results": rows })))
 }
 
 /// Bring results into shape and order: language, then match, then full
@@ -407,14 +428,19 @@ static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn add(
     Extension(user): Extension<User>,
+    local: Local,
     State(pool): State<PgPool>,
     Path((kind, id)): Path<(String, Uuid)>,
     Json(body): Json<Add>,
 ) -> Result<Json<Value>, Problem> {
-    let (service, config) = allowed(&pool, &user).await?;
-    let source = (service.open)(&config.credentials);
-    let (track, quota) =
-        fetch(&pool, &service, source.as_ref(), &user, &kind, id, &body.id).await?;
+    let service = allowed(&pool, &user, &local).await?;
+    let account = provider::account(service.id, user.id).ok_or_else(|| {
+        problem(
+            StatusCode::CONFLICT,
+            &format!("Sign in to {} to add subtitles.", service.name),
+        )
+    })?;
+    let (track, quota) = fetch(&pool, &service, &account, &kind, id, &body.id).await?;
     Ok(Json(
         json!({"track":format!("added:{track}"),"quota":quota}),
     ))
@@ -423,8 +449,7 @@ async fn add(
 pub(super) async fn fetch(
     pool: &PgPool,
     service: &Service,
-    source: &dyn provider::Provider,
-    user: &User,
+    account: &Account,
     kind: &str,
     file: Uuid,
     external: &str,
@@ -444,24 +469,26 @@ pub(super) async fn fetch(
     })?;
     let _one = DOWNLOAD.lock().await;
     let known = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM downloaded_subtitles WHERE file_id=$1 AND provider=$2 AND external_id=$3",
+        "SELECT id FROM downloaded_subtitles
+         WHERE file_id=$1 AND provider=$2 AND external_id=$3 AND added_by=$4",
     )
     .bind(file)
     .bind(service.id)
     .bind(external)
+    .bind(account.user)
     .fetch_optional(pool)
     .await
     .map_err(broken)?;
     if let Some(known) = known {
-        return Ok((known, provider::last_quota(service.id)));
+        return Ok((known, provider::last_quota(service.id, account.user)));
     }
     let refused = |r: Refusal| r.error(service.name);
-    provider::permitted(service.id, true).map_err(refused)?;
-    let answer = source.download(external).await;
-    provider::note(service.id, &answer);
+    provider::affordable(service.id, account.user).map_err(refused)?;
+    let answer = service.source.download(account, external).await;
+    provider::note_for(service.id, account, &answer);
     let (bytes, quota) = answer.map_err(refused)?;
     if let Some(quota) = &quota {
-        provider::note_quota(service.id, quota);
+        provider::note_quota(service.id, account.user, quota);
     }
     let content = text::webvtt(&bytes, &found.language).map_err(|problem_found| {
         problem(
@@ -487,7 +514,7 @@ pub(super) async fn fetch(
     .bind(found.hearing_impaired)
     .bind(found.forced)
     .bind(content)
-    .bind(user.id)
+    .bind(account.user)
     .fetch_one(pool)
     .await
     .map_err(broken)?;

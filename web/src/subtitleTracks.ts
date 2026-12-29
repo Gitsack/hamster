@@ -8,13 +8,14 @@ export type SubtitleTrack = {
   hearingImpaired?: boolean
   /** Milliseconds this user moved the track. Positive is later. */
   offset?: number
-  removable?: boolean
 }
 export type SubtitleOptions = {
   preferred: string[]
   languages: string[]
   writable: boolean
-  provider: string | null
+  provider: { name: string; url: string } | null
+  /** Devices on the local network that share one account cannot add subtitles. */
+  sharedDevice: boolean
   canAdd: boolean
   canSetUp: boolean
 }
@@ -23,6 +24,8 @@ export type SubtitleQuota = {
   total?: number | null
   resetsAt?: number | null
 }
+/** This member's own account at the provider. */
+export type SubtitleAccount = { username: string | null; quota: SubtitleQuota | null }
 export type SubtitleResult = {
   id: string
   language: string
@@ -32,7 +35,7 @@ export type SubtitleResult = {
   forced: boolean
   /** By a machine, not a person. */
   translated: boolean
-  /** Set when this file already has it. */
+  /** Set when this member already added it. */
   track: string | null
 }
 

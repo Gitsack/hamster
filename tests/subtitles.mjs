@@ -1,4 +1,5 @@
-// Subtitle provider setup, search, download, timing and removal through the real server.
+// Finding subtitles through the real server: sign-in, search, download, timing and removal,
+// and that one member's account, quota and downloads stay out of reach of everyone else.
 // OpenSubtitles is a mock, so no request leaves the machine and no quota is spent.
 import assert from 'node:assert/strict'
 import { readFile, readdir, writeFile } from 'node:fs/promises'
@@ -9,6 +10,7 @@ export async function checkSubtitles(api, base, { state, srt }, viewer, admin, f
   const member = (path, body, method, expected) => api(path, body, method, expected, viewer.token)
   const path = 'playback/movie/' + file + '/subtitles'
   const settings = 'settings/subtitle-provider'
+  const account = 'subtitles/account'
   const refusal = async (route, status, body, session = viewer.token) => {
     const response = await fetch(base + '/api/v1/' + route, {
       method: body ? 'POST' : 'GET',
@@ -18,16 +20,19 @@ export async function checkSubtitles(api, base, { state, srt }, viewer, admin, f
     assert.equal(response.status, status)
     return (await response.json()).error
   }
-  const text = async (track) => {
+  const text = async (track, session = viewer.token) => {
     const response = await fetch(base + '/api/v1/' + path + '/' + encodeURIComponent(track), {
-      headers: { Authorization: 'Bearer ' + admin },
+      headers: { Authorization: 'Bearer ' + session },
     })
     assert.equal(response.status, 200)
     assert.match(response.headers.get('content-type'), /^text\/vtt/)
     return response.text()
   }
   const release = video.split('/').pop().replace(/\.\w+$/, '')
-  state.allowed = 4
+  const river = state.users.river
+  river.allowed = 4
+  const harbor = (state.users.harbor = { password: 'harbor-password', allowed: 2, used: 0 })
+  const login = { username: 'river', password: river.password }
   state.results = [
     subtitle(1, 'en', 'Bright.River.HDTV'),
     subtitle(2, 'de', release, { ai_translated: true }),
@@ -43,7 +48,7 @@ export async function checkSubtitles(api, base, { state, srt }, viewer, admin, f
     4: '<html>Not found</html>',
   }
 
-  // Without a provider, files next to the video work and searching says what is missing.
+  // While it is off, files next to the video work and searching says what is missing.
   await writeFile(video.replace(/\.\w+$/, '.en.srt'), srt('Beside the video'))
   const files = (await readdir(dirname(video))).sort()
   const original = await readFile(video)
@@ -52,39 +57,21 @@ export async function checkSubtitles(api, base, { state, srt }, viewer, admin, f
   assert.equal(beside.language, 'en')
   assert.match(await text(beside.id), /Beside the video/)
   assert.equal((await member('subtitles/options')).canAdd, false)
-  assert.match(await refusal(path + '/search', 409), /No subtitle provider/)
+  for (const route of [path + '/search', account])
+    assert.match(await refusal(route, 409), /Finding subtitles is off/)
 
+  // Administrators only switch it on. There is nowhere to enter a key or a shared account.
+  const on = { enabled: true, members: true }
   await member(settings, undefined, 'GET', 403)
-  const account = {
-    provider: 'opensubtitles',
-    credentials: { username: state.username, password: state.password },
-    members: false,
-  }
-  await member(settings, account, 'PUT', 403)
-  await api(settings, account, 'PUT', 422)
-  account.credentials.apiKey = 'wrong-key'
-  const saved = await api(settings, account, 'PUT')
-  assert.ok(!JSON.stringify(saved).includes('wrong-key'))
-  assert.match(await refusal(settings + '/test', 502, {}, admin), /rejected the sign-in/)
-  account.credentials.apiKey = state.key
-  account.credentials.password = 'wrong-password'
-  await api(settings, account, 'PUT')
-  assert.match(await refusal(settings + '/test', 502, {}, admin), /rejected the sign-in/)
-  // A rejected login is not repeated at once.
-  const logins = state.logins
-  await refusal(settings + '/test', 502, {}, admin)
-  assert.equal(state.logins, logins)
-  account.credentials.password = state.password
-  await api(settings, account, 'PUT')
-  // Blank fields keep what is stored, and nothing secret comes back.
-  await api(settings, { ...account, credentials: {} }, 'PUT')
-  const shown = JSON.stringify([await api(settings), await api('subtitles/options')])
-  assert.ok(!shown.includes(state.key) && !shown.includes(state.password))
-  const { quota } = await api(settings + '/test', {})
-  assert.deepEqual([quota.remaining, quota.total], [4, 4])
-  await member(path + '/search', undefined, 'GET', 403)
-  await member(path + '/search', { id: '3' }, 'POST', 403)
-  await api(settings, { ...account, credentials: {}, members: true }, 'PUT')
+  await member(settings, on, 'PUT', 403)
+  await api(settings, { ...on, credentials: { apiKey: 'x' } }, 'PUT', 422)
+  await api(settings, { ...on, members: false }, 'PUT')
+  assert.equal((await member('subtitles/options')).canAdd, false)
+  for (const [route, body] of [[path + '/search'], [path + '/search', { id: '3' }], [account], [account, login]])
+    assert.match(await refusal(route, 403, body), /Only administrators/)
+  assert.equal(state.logins, 0)
+  const shown = JSON.stringify([await api(settings, on, 'PUT'), await api(settings), await api('subtitles/options')])
+  assert.ok(!shown.includes(state.key))
   assert.equal((await member('subtitles/options')).canAdd, true)
 
   // The limit per second is waited out.
@@ -101,34 +88,55 @@ export async function checkSubtitles(api, base, { state, srt }, viewer, admin, f
     ]
   )
   assert.equal(found.results[3].hearingImpaired && found.results[3].forced, true)
-  assert.equal(found.quota.remaining, 4)
   const query = state.searches.at(-1)
   assert.equal(query.languages, 'de,en')
   assert.ok(query.tmdb_id || query.imdb_id || query.query)
-  assert.equal(state.used, 0, 'Searching is free')
+
+  // Searching needs no account, adding needs the member's own.
+  assert.deepEqual(await member(account), { username: null, quota: null })
+  assert.match(await refusal(path + '/search', 409, { id: '3' }), /^Sign in to OpenSubtitles/)
+  assert.equal(state.logins, 0)
+  const wrong = { ...login, password: 'wrong-password' }
+  assert.match(await refusal(account, 422, wrong), /not the email address/)
+  // A rejected login is not repeated at once. Another password is tried.
+  await refusal(account, 422, wrong)
+  assert.equal(state.logins, 1)
+  const own = await member(account, login)
+  assert.deepEqual([own.username, own.quota.remaining, own.quota.total], ['river', 4, 4])
+  assert.ok(!JSON.stringify(own).includes('token'))
+  assert.equal((await member(account)).username, 'river')
+  assert.equal((await api(account)).username, null, 'Not even an administrator shares it')
   await member(path + '/search', { id: '99' }, 'POST', 409)
 
-  // Two taps at once cost one download, also when the token has just expired.
+  // A sign-in that ended over there is noticed, costs nothing and asks again.
   state.tokens.clear()
+  assert.match(await refusal(path + '/search', 409, { id: '3' }), /Sign in again/)
+  assert.equal((await member(account)).username, null)
+  await member(account, login)
+  // Two taps at once cost one download.
   const [first, second] = await Promise.all([
     member(path + '/search', { id: '3' }),
     member(path + '/search', { id: '3' }),
   ])
   assert.equal(first.track, second.track)
-  assert.equal(state.used, 1)
+  assert.equal(river.used, 1)
   assert.equal(first.quota.remaining, 3)
   assert.match(await refusal(path + '/search', 404, { id: '7' }), /no longer has/)
   assert.match(await refusal(path + '/search', 422, { id: '4' }), /no readable/)
-  assert.equal(state.used, 2)
+  assert.equal(river.used, 2)
   // A file that does not arrive was paid for. The next try uses the same link.
   state.faults = [['/file/', 503, 'Down']]
   assert.match(await refusal(path + '/search', 502, { id: '1' }), /has problems/)
-  assert.equal(state.used, 3)
+  assert.equal(river.used, 3)
   const late = await member(path + '/search', { id: '1' })
-  assert.equal(state.used, 3)
+  assert.equal(river.used, 3)
   assert.match(await text(late.track), /Hello river/)
-  // The one who added it, or an administrator, takes it back.
+  // It belongs to the one who added it. Not even an administrator sees it.
   const added = path + '/' + encodeURIComponent(late.track)
+  for (const method of ['GET', 'DELETE']) await api(added, undefined, method, 404)
+  await api(added + '/timing', { offset: 100 }, 'PUT', 404)
+  assert.deepEqual((await api(path)).map((t) => t.source), ['sidecar'])
+  assert.ok((await api(path + '/search')).results.every((r) => !r.track))
   await member(added, undefined, 'DELETE', 204)
   await member(added, undefined, 'GET', 404)
   const again = await member(path + '/search')
@@ -136,10 +144,55 @@ export async function checkSubtitles(api, base, { state, srt }, viewer, admin, f
     again.results.filter((r) => r.track).map((r) => r.id),
     ['3']
   )
+
+  // Someone else signs in with their own account, pays for their own copy and keeps it.
+  await api(account, { username: 'harbor', password: harbor.password })
+  const theirs = await api(path + '/search', { id: '3' })
+  assert.notEqual(theirs.track, first.track)
+  assert.deepEqual([river.used, harbor.used, theirs.quota.remaining], [3, 1, 1])
+  await member(path + '/' + encodeURIComponent(theirs.track), undefined, 'GET', 404)
+  // Devices that use the member's account without signing in get neither.
+  const { user } = await member('me').then((me) => ({ user: me.id }))
+  await api('settings/network-access', { userId: user, enabled: true }, 'PUT')
+  const device = (route, body) =>
+    fetch(base + '/api/v1/' + route, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'X-Hamster': '1', 'Content-Type': 'application/json' },
+      body: body && JSON.stringify(body),
+    })
+  const shared = await device('me')
+  assert.equal(shared.status, 200)
+  assert.equal((await shared.json()).id, user)
+  const options = await (await device('subtitles/options')).json()
+  assert.deepEqual([options.canAdd, options.sharedDevice], [false, true])
+  for (const [route, body] of [[account], [account, login], [path + '/search', { id: '3' }]]) {
+    const response = await device(route, body)
+    assert.equal(response.status, 403)
+    assert.match((await response.json()).error, /shared Hamster account/)
+  }
+  assert.equal((await device(path + '/' + encodeURIComponent(first.track))).status, 404)
+  assert.deepEqual((await (await device(path)).json()).map((t) => t.source), ['sidecar'])
+  await api('settings/network-access', { enabled: false }, 'PUT')
+
   // Used up elsewhere, for example by another program with the same account.
-  state.used = 4
-  assert.match(await refusal(path + '/search', 429, { id: '2' }), /used up\. More in about 2 hours/)
-  assert.equal((await member(path + '/search')).quota.remaining, 0)
+  river.used = 4
+  assert.match(await refusal(path + '/search', 429, { id: '2' }), /used up for today\. More in about 2 hours/)
+  assert.equal((await member(account)).quota.remaining, 0)
+  // Their quota is their own.
+  assert.equal((await api(account)).quota.remaining, 1)
+  assert.equal((await api(path + '/search', { id: '1' })).quota.remaining, 0)
+  assert.match(await refusal(path + '/search', 429, { id: '2' }, admin), /used up/)
+  const extra = (await api(path)).find((t) => t.source === 'added' && t.language === 'en')
+  await api(path + '/' + encodeURIComponent(extra.id), undefined, 'DELETE', 204)
+  // A blocked key is not the member's fault, and does not end their session.
+  state.faults = [['/subtitles', 403, { message: 'You cannot consume this service' }]]
+  assert.match(await refusal(path + '/search', 502), /does not accept this version/)
+  assert.equal((await member(account)).username, 'river')
+  // Signing out ends the session over there as well, and only this one.
+  await member(account, undefined, 'DELETE', 204)
+  assert.deepEqual([...state.tokens.values()], ['harbor'])
+  assert.equal((await member(account)).username, null)
+  assert.equal((await api(account)).username, 'harbor')
   state.faults = [['/subtitles', 500, 'Down']]
   assert.match(await refusal(path + '/search', 502), /has problems/)
   // A longer break is kept: the second request does not go out.
@@ -163,11 +216,11 @@ export async function checkSubtitles(api, base, { state, srt }, viewer, admin, f
       ['sidecar', 'en', 0],
     ]
   )
-  assert.equal((await api(path))[0].offset, 0)
   // The media folder is exactly as it was.
   assert.deepEqual((await readdir(dirname(video))).sort(), files)
   assert.deepEqual(await readFile(video), original)
-  // Removing the provider keeps what was added.
-  await api(settings, undefined, 'DELETE')
+  // Turned off, everyone keeps what they added.
+  await api(settings, { ...on, enabled: false }, 'PUT')
   assert.equal((await member(path)).length, 2)
+  assert.match(await text(theirs.track, admin), /Hallo Fluss/)
 }

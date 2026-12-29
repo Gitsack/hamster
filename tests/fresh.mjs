@@ -48,6 +48,7 @@ const env = {
   HAMSTER_JOBS: 'false',
   HAMSTER_NOTIFICATIONS: 'false',
   HAMSTER_OPENSUBTITLES_URL: openSubtitles.url,
+  HAMSTER_OPENSUBTITLES_KEY: openSubtitles.state.key,
   TMDB_API_KEY: '',
   ...(await startProviders()),
   HAMSTER_MEDIA_ROOT: join(dir, 'media'),
@@ -508,6 +509,11 @@ try {
       (await restored.query('SELECT content FROM downloaded_subtitles')).rows[0].content,
       /Hallo Fluss/
     )
+    // The backup holds no OpenSubtitles.com password or token, only the switches.
+    const { rows: saved } = await restored.query(
+      "SELECT value FROM app_settings WHERE key='subtitleProvider'"
+    )
+    assert.deepEqual(saved[0].value, { enabled: false, members: true })
     assert.equal(
       (await restored.query('SELECT title FROM movies WHERE id=$1', [movie.id])).rows[0].title,
       'Bright River'

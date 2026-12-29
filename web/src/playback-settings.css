@@ -5,6 +5,9 @@
 .playback-settings p {
   margin: 10px 0 20px;
 }
+.playback-settings p a {
+  color: var(--accent);
+}
 .playback-settings fieldset {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));

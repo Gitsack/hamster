@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 cargo fetch --locked
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp -R Cargo.toml Cargo.lock crates "$tmp/"
+cp -R Cargo.toml Cargo.lock version.txt crates "$tmp/"
 cd "$tmp"
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_TARGET_DIR
 export CARGO_INCREMENTAL=1

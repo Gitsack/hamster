@@ -3,58 +3,55 @@
 //! Follows what OpenSubtitles publishes in its own clients, most of all
 //! <https://github.com/opensubtitles/mcp.opensubtitles.com>:
 //!
-//! - Every request carries the `Api-Key` of the administrator and a
-//!   `User-Agent` that names the application.
+//! - Every request carries the `Api-Key` of Hamster and a `User-Agent` with its
+//!   name and version. The key identifies the application, not a person. People
+//!   must not be asked for keys of their own.
 //! - Searching is free. Query keys are sorted and values lowercase, other
 //!   forms are answered with a redirect.
 //! - `POST /login` returns a token and the host for this account. Downloads and
-//!   account details need it. Logging in is limited to once per second,
-//!   everything else to five requests per second.
+//!   account details need it, and count for this account. Logging in is limited
+//!   to once per second, everything else to five requests per second.
 //! - `POST /download` costs one download and returns a temporary link. It
 //!   answers 406 when the quota is used up or the file ID is unknown.
 use super::*;
 use reqwest::{Method, Url, header, redirect::Policy};
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    hash::{BuildHasher, RandomState},
+    time::{Duration, Instant},
+};
 use tokio::sync::Mutex as Turn;
 
 const ID: &str = "opensubtitles";
 const BASE: &str = "https://api.opensubtitles.com/api/v1";
-const USER_AGENT: &str = "Hamster v2.0";
+const VERSION: &str = include_str!("../../../../../version.txt");
 const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ANSWER: usize = 4 * 1024 * 1024;
-/// Tokens are valid for a day.
-const TOKEN_LIFE: Duration = Duration::from_secs(12 * 3600);
 /// Links are valid for a few hours.
 const LINK_LIFE: Duration = Duration::from_secs(3600);
 
 pub const SERVICE: Service = Service {
     id: ID,
     name: "OpenSubtitles.com",
-    account: "https://www.opensubtitles.com/consumers",
-    fields: &[
-        Field {
-            name: "apiKey",
-            label: "API key",
-            secret: true,
-        },
-        Field {
-            name: "username",
-            label: "Username (not the email address)",
-            secret: false,
-        },
-        Field {
-            name: "password",
-            label: "Password",
-            secret: true,
-        },
-    ],
-    open: |credentials| {
-        Box::new(OpenSubtitles {
-            base: base(),
-            credentials: credentials.clone(),
-        })
-    },
+    url: "https://www.opensubtitles.com",
+    source: &OpenSubtitles,
 };
+
+/// Hamster's own key, set when the program is built. Not a setting: every
+/// installation of a release uses the same one.
+static KEY: LazyLock<String> = LazyLock::new(|| {
+    #[cfg(debug_assertions)]
+    if let Ok(key) = std::env::var("HAMSTER_OPENSUBTITLES_KEY") {
+        return key;
+    }
+    option_env!("HAMSTER_OPENSUBTITLES_KEY")
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+});
+pub fn available() -> bool {
+    !KEY.is_empty()
+}
 
 /// Debug builds accept a mock, like the metadata providers.
 #[cfg(debug_assertions)]
@@ -71,27 +68,23 @@ fn base() -> String {
     mock().unwrap_or_else(|| BASE.to_owned())
 }
 
-struct OpenSubtitles {
-    base: String,
-    credentials: Credentials,
-}
+struct OpenSubtitles;
 
-/// The last login. Without a session these credentials were rejected.
-struct Login {
-    credentials: Credentials,
-    at: Instant,
-    session: Option<Session>,
+/// When someone last logged in, and logins rejected within the last minute.
+/// Repeating those only brings the account closer to a ban.
+#[derive(Default)]
+struct Logins {
+    last: Option<Instant>,
+    rejected: HashMap<u64, Instant>,
 }
-#[derive(Clone)]
-struct Session {
-    token: String,
-    base: String,
-}
-static LOGIN: Turn<Option<Login>> = Turn::const_new(None);
+static LOGINS: LazyLock<Turn<Logins>> = LazyLock::new(Default::default);
+/// Random for each run, so the numbers say nothing about a password.
+static MARKS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 static NEXT: Turn<Option<Instant>> = Turn::const_new(None);
 
-/// Paid links whose file did not arrive, so that trying again is free.
-type Links = HashMap<u64, (Instant, String, Quota)>;
+/// Paid links whose file did not arrive, so that trying again is free for the
+/// member who paid.
+type Links = HashMap<(Uuid, u64), (Instant, String, Quota)>;
 static LINKS: LazyLock<Mutex<Links>> = LazyLock::new(Default::default);
 fn links<T>(run: impl FnOnce(&mut Links) -> T) -> T {
     run(&mut LINKS.lock().unwrap_or_else(|e| e.into_inner()))
@@ -123,7 +116,7 @@ static FILES: LazyLock<reqwest::Client> = LazyLock::new(|| {
 });
 fn client(redirects: Policy) -> reqwest::Client {
     reqwest::Client::builder()
-        .user_agent(USER_AGENT)
+        .user_agent(format!("Hamster v{}", VERSION.trim()))
         .redirect(redirects)
         .connect_timeout(Duration::from_secs(5))
         .timeout(TIMEOUT)
@@ -184,7 +177,8 @@ impl Reply {
     fn check(self) -> Result<Value, Refusal> {
         match self.status {
             200..=299 => Ok(self.json),
-            401 | 403 => Err(Refusal::Credentials),
+            401 => Err(Refusal::Credentials),
+            403 => Err(Refusal::Application),
             500..=599 => Err(Refusal::Down),
             _ => Err(Refusal::Invalid),
         }
@@ -313,10 +307,6 @@ fn result(item: &Value) -> Option<Found> {
 }
 
 impl OpenSubtitles {
-    fn credential(&self, name: &str) -> &str {
-        self.credentials.get(name).map_or("", String::as_str)
-    }
-
     async fn send(
         &self,
         method: Method,
@@ -332,8 +322,7 @@ impl OpenSubtitles {
                 }
                 *next = Some(Instant::now() + Duration::from_millis(220));
             }
-            let mut key = header::HeaderValue::from_str(self.credential("apiKey"))
-                .map_err(|_| Refusal::Credentials)?;
+            let mut key = header::HeaderValue::from_str(&KEY).map_err(|_| Refusal::Application)?;
             key.set_sensitive(true);
             let mut request = API
                 .request(method.clone(), url.clone())
@@ -375,75 +364,16 @@ impl OpenSubtitles {
         unreachable!("the second attempt returns")
     }
 
-    /// The current session. `stale` is a token that was just rejected.
-    async fn session(&self, stale: Option<&str>) -> Result<Session, Refusal> {
-        let mut login = LOGIN.lock().await;
-        if let Some(last) = login.as_ref()
-            && last.credentials == self.credentials
-        {
-            match &last.session {
-                Some(s) if last.at.elapsed() < TOKEN_LIFE && stale != Some(&s.token) => {
-                    return Ok(s.clone());
-                }
-                // Repeating a rejected login only brings the account closer to a ban.
-                None if last.at.elapsed() < Duration::from_secs(60) => {
-                    return Err(Refusal::Credentials);
-                }
-                _ => {}
-            }
-        }
-        let url = Url::parse(&format!("{}/login", self.base)).map_err(|_| Refusal::Invalid)?;
-        let user = json!({
-            "username": self.credential("username"),
-            "password": self.credential("password"),
-        });
-        let mut reply = self.send(Method::POST, url, Some(user), None).await?;
-        // This is also the answer to an email address instead of a username.
-        if reply.status == 400 {
-            reply.status = 401;
-        }
-        let answer = reply.check().and_then(|json| {
-            let token = json["token"].as_str().ok_or(Refusal::Invalid)?;
-            let own = json["base_url"]
-                .as_str()
-                .filter(|_| self.base == BASE)
-                .and_then(assigned);
-            Ok(Session {
-                token: token.to_owned(),
-                base: own.unwrap_or_else(|| self.base.clone()),
-            })
-        });
-        if matches!(answer, Ok(_) | Err(Refusal::Credentials)) {
-            *login = Some(Login {
-                credentials: self.credentials.clone(),
-                at: Instant::now(),
-                session: answer.clone().ok(),
-            });
-        }
-        answer
-    }
-
-    /// A request for the account. Logs in again once when the token has expired.
+    /// A request for one account.
     async fn account(
         &self,
+        session: &Session,
         method: Method,
         path: &str,
         json: Option<Value>,
     ) -> Result<Reply, Refusal> {
-        let mut session = self.session(None).await?;
-        let mut again = true;
-        loop {
-            let url =
-                Url::parse(&format!("{}{path}", session.base)).map_err(|_| Refusal::Invalid)?;
-            let reply = self
-                .send(method.clone(), url, json.clone(), Some(&session.token))
-                .await?;
-            if reply.status != 401 || !again {
-                return Ok(reply);
-            }
-            again = false;
-            session = self.session(Some(&session.token)).await?;
-        }
+        let url = Url::parse(&format!("{}{path}", session.base)).map_err(|_| Refusal::Invalid)?;
+        self.send(method, url, json, Some(&session.token)).await
     }
 
     async fn file(&self, link: &str) -> Result<Vec<u8>, Refusal> {
@@ -468,12 +398,17 @@ impl Provider for OpenSubtitles {
     fn search<'a>(&'a self, wanted: &'a Wanted) -> Answer<'a, Vec<Found>> {
         Box::pin(async move {
             for query in queries(wanted) {
-                let mut url = Url::parse(&format!("{}/subtitles", self.base))
-                    .map_err(|_| Refusal::Invalid)?;
+                let mut url =
+                    Url::parse(&format!("{}/subtitles", base())).map_err(|_| Refusal::Invalid)?;
                 url.query_pairs_mut().extend_pairs(&query);
                 let plain = url.query().unwrap_or_default().replace("%2C", ",");
                 url.set_query(Some(&plain));
-                let json = self.send(Method::GET, url, None, None).await?.check()?;
+                let answer = self.send(Method::GET, url, None, None).await?.check();
+                // Nobody is signed in here, so only the key can be wrong.
+                let json = answer.map_err(|r| match r {
+                    Refusal::Credentials => Refusal::Application,
+                    other => other,
+                })?;
                 let rows = json["data"].as_array().ok_or(Refusal::Invalid)?;
                 let found: Vec<_> = rows.iter().filter_map(result).collect();
                 if !found.is_empty() {
@@ -484,39 +419,93 @@ impl Provider for OpenSubtitles {
         })
     }
 
-    fn download<'a>(&'a self, id: &'a str) -> Answer<'a, (Vec<u8>, Option<Quota>)> {
+    fn sign_in<'a>(&'a self, username: &'a str, password: &'a str) -> Answer<'a, Session> {
+        Box::pin(async move {
+            let mark = MARKS.hash_one((username, password));
+            let mut logins = LOGINS.lock().await;
+            logins
+                .rejected
+                .retain(|_, at| at.elapsed() < Duration::from_secs(60));
+            if logins.rejected.contains_key(&mark) {
+                return Err(Refusal::Credentials);
+            }
+            if let Some(last) = logins.last {
+                tokio::time::sleep_until((last + Duration::from_millis(1100)).into()).await;
+            }
+            let url = Url::parse(&format!("{}/login", base())).map_err(|_| Refusal::Invalid)?;
+            let user = json!({"username": username, "password": password});
+            let reply = self.send(Method::POST, url, Some(user), None).await;
+            logins.last = Some(Instant::now());
+            let mut reply = reply?;
+            // This is also the answer to an email address instead of a username.
+            if reply.status == 400 {
+                reply.status = 401;
+            }
+            let json = reply.check().inspect_err(|r| {
+                if *r == Refusal::Credentials {
+                    logins.rejected.insert(mark, Instant::now());
+                }
+            })?;
+            let token = json["token"].as_str().ok_or(Refusal::Invalid)?;
+            let own = json["base_url"]
+                .as_str()
+                .filter(|_| mock().is_none())
+                .and_then(assigned);
+            Ok(Session {
+                username: username.to_owned(),
+                token: token.to_owned(),
+                base: own.unwrap_or_else(base),
+            })
+        })
+    }
+
+    fn sign_out<'a>(&'a self, account: &'a Account) -> Answer<'a, ()> {
+        Box::pin(async move {
+            self.account(&account.session, Method::DELETE, "/logout", None)
+                .await?
+                .check()?;
+            Ok(())
+        })
+    }
+
+    fn download<'a>(
+        &'a self,
+        account: &'a Account,
+        id: &'a str,
+    ) -> Answer<'a, (Vec<u8>, Option<Quota>)> {
         Box::pin(async move {
             let id: u64 = id.parse().map_err(|_| Refusal::Invalid)?;
+            let own = (account.user, id);
             let paid = links(|all| {
                 all.retain(|_, (at, ..)| at.elapsed() < LINK_LIFE);
-                all.get(&id).cloned()
+                all.get(&own).cloned()
             });
             let (link, quota) = match paid {
                 Some((_, link, quota)) => (link, quota),
                 None => {
                     let request = json!({"file_id": id, "sub_format": "srt"});
                     let reply = self
-                        .account(Method::POST, "/download", Some(request))
+                        .account(&account.session, Method::POST, "/download", Some(request))
                         .await?;
                     let (link, quota) = link(reply)?;
                     // From here on the download counts, whatever happens to the file.
-                    note_quota(ID, &quota);
-                    links(|all| all.insert(id, (Instant::now(), link.clone(), quota.clone())));
+                    note_quota(ID, account.user, &quota);
+                    links(|all| all.insert(own, (Instant::now(), link.clone(), quota.clone())));
                     (link, quota)
                 }
             };
             let file = self.file(&link).await;
             if !matches!(file, Err(Refusal::Offline | Refusal::Down)) {
-                links(|all| all.remove(&id));
+                links(|all| all.remove(&own));
             }
             Ok((file?, Some(quota)))
         })
     }
 
-    fn quota(&self) -> Answer<'_, Option<Quota>> {
+    fn quota<'a>(&'a self, account: &'a Account) -> Answer<'a, Option<Quota>> {
         Box::pin(async move {
             let json = self
-                .account(Method::GET, "/infos/user", None)
+                .account(&account.session, Method::GET, "/infos/user", None)
                 .await?
                 .check()?;
             let user = &json["data"];

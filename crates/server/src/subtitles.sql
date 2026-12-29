@@ -2,7 +2,8 @@
 -- They live here instead of beside the video: media folders can be read-only,
 -- originals and sidecars stay untouched, renames cannot separate them, and
 -- database backups include them. The generated columns let foreign keys remove
--- rows with their file.
+-- rows with their file. Each row belongs to the member who added it, and only
+-- they can see it.
 CREATE TABLE public.downloaded_subtitles (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     kind text NOT NULL,
@@ -18,10 +19,10 @@ CREATE TABLE public.downloaded_subtitles (
     hearing_impaired boolean NOT NULL,
     forced boolean NOT NULL,
     content text NOT NULL,
-    added_by uuid REFERENCES public.users(id) ON DELETE SET NULL,
+    added_by uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT downloaded_subtitles_pkey PRIMARY KEY (id),
-    CONSTRAINT downloaded_subtitles_file_unique UNIQUE (file_id, provider, external_id),
+    CONSTRAINT downloaded_subtitles_file_unique UNIQUE (file_id, provider, external_id, added_by),
     CONSTRAINT downloaded_subtitles_kind_check CHECK (kind IN ('movie', 'episode'))
 );
 CREATE INDEX downloaded_subtitles_movie_file_id_index ON public.downloaded_subtitles (movie_file_id) WHERE movie_file_id IS NOT NULL;

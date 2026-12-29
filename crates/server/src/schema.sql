@@ -1101,10 +1101,10 @@ CREATE TABLE public.downloaded_subtitles (
     hearing_impaired boolean NOT NULL,
     forced boolean NOT NULL,
     content text NOT NULL,
-    added_by uuid REFERENCES public.users(id) ON DELETE SET NULL,
+    added_by uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT downloaded_subtitles_pkey PRIMARY KEY (id),
-    CONSTRAINT downloaded_subtitles_file_unique UNIQUE (file_id, provider, external_id),
+    CONSTRAINT downloaded_subtitles_file_unique UNIQUE (file_id, provider, external_id, added_by),
     CONSTRAINT downloaded_subtitles_kind_check CHECK (kind IN ('movie', 'episode'))
 );
 CREATE INDEX downloaded_subtitles_movie_file_id_index ON public.downloaded_subtitles (movie_file_id) WHERE movie_file_id IS NOT NULL;

@@ -8,8 +8,11 @@ RUN npm run build
 
 FROM rust:1-bookworm AS backend
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
+COPY Cargo.toml Cargo.lock version.txt ./
 COPY crates/ crates/
+# Hamster's own OpenSubtitles.com application key. Without it, finding subtitles
+# online is not part of the build. It identifies the program and is no secret.
+ARG HAMSTER_OPENSUBTITLES_KEY=
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release -p hamster-server && cp target/release/hamster-server /server
