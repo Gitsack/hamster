@@ -35,6 +35,8 @@ type Item = Target & {
   createdAt: string
   season?: number | null
   releaseDate?: string | null
+  /** Only sent for films. */
+  daysUntil?: number | null
   requesters?: string[] | null
   episodes?: number | null
   onDisk?: number | null
@@ -489,7 +491,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
                   : item.inQueue
                     ? 'Requested'
                     : null
-            const date = countdown(item.releaseDate)
+            const date = countdown(item.releaseDate, item.daysUntil)
             const approve = item.id || verifiable[item.mediaType].test(item.externalId)
             const canRequest = (!item.available && !item.inQueue) || item.mediaType === 'tv'
             const requestOptions = () => {

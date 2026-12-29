@@ -52,15 +52,14 @@ export function releaseStatus(
   return item.requested ? 'missing' : 'unrequested'
 }
 
-/** A film released today that is not here yet is neither overdue nor upcoming. Say why. */
+/**
+ * A film released today that is not here yet is neither overdue nor upcoming. Say why.
+ * The day comes from the server, like `upcoming`. The browser may be a day off.
+ */
 export function outToday(
-  item: Parameters<typeof releaseStatus>[0] & { mediaType: string },
-  today: string
+  item: Parameters<typeof releaseStatus>[0] & { mediaType: string; daysUntil?: number | null }
 ) {
-  const status = releaseStatus(item, today)
   return (
-    item.mediaType === 'movie' &&
-    item.startDate === today &&
-    (status === 'missing' || status === 'unrequested')
+    item.mediaType === 'movie' && item.daysUntil === 0 && !item.hasFile && !item.downloading
   )
 }

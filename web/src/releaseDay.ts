@@ -11,8 +11,9 @@ export function releaseLabel(item: { releaseDate?: string | null; year?: number 
   return formatDate(item.releaseDate?.slice(0, 10)) || String(item.year ?? '')
 }
 
-export function countdown(date?: string | null) {
-  const days = distance(date)
+/** Films bring their own `days` from the server, which also decides if they are upcoming. */
+export function countdown(date?: string | null, days?: number | null) {
+  days ??= distance(date)
   if (days === 0) return 'Today'
   if (days === 1) return 'Tomorrow'
   if (days > 30) return formatDate(date!.slice(0, 10))

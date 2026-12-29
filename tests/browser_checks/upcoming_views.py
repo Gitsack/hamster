@@ -22,7 +22,8 @@ def check_upcoming_views(page):
     def release(uid, title, day, media='movie', **more):
         return dict(uid=uid, id=uid, section='movies' if media == 'movie' else 'books', mediaType=media, title=title,
                     startDate=day.isoformat(), hasFile=False, requested=False, downloading=False,
-                    upcoming=day > today if media == 'movie' else None) | more
+                    upcoming=day > today if media == 'movie' else None,
+                    daysUntil=(day - today).days if media == 'movie' else None) | more
     page.route('**/api/v1/calendar?*', answer([
         release('1', 'Asked film', today, requested=True), release('2', 'Plain film', today),
         release('3', 'Owned film', today, hasFile=True, requested=True), release('4', 'Paperback', today, 'book'),

@@ -62,6 +62,7 @@ type Release = {
   downloading: boolean
   /** Only sent for films. */
   upcoming?: boolean | null
+  daysUntil?: number | null
 }
 type Props = { request: Api; open: (section: Section, id: string) => void }
 
@@ -122,7 +123,7 @@ function ReleaseRow({ item, today, open, request }: { item: Release; today: stri
           <small>
             <Icon />
             {label}
-            <StatusLabel status={releaseStatus(item, today)} out={outToday(item, today)} />
+            <StatusLabel status={releaseStatus(item, today)} out={outToday(item)} />
           </small>
           <strong>{item.title}</strong>
           {item.description && <span>{item.description}</span>}
@@ -362,7 +363,7 @@ export default function Calendar({ request, open, user }: Props & { user: User }
               const items = (byDay.get(day) ?? []).map((item) => ({
                 ...item,
                 status: releaseStatus(item, today),
-                out: outToday(item, today),
+                out: outToday(item),
               }))
               const present = statusOrder.filter((s) => items.some((item) => item.status === s))
               const tip = items.length ? tips + day : undefined

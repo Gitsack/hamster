@@ -72,3 +72,20 @@ test('stored values read as words', () => {
   const album = asDetail('albums', { id: '1', albumType: 'album' })
   assert.deepEqual(album.facts, [{ label: 'Release', value: 'Album' }])
 })
+
+test('films count down on the server clock around midnight, in both directions', (t) => {
+  // It is 23:30 on March 14 here, and the server is already on March 15.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2024, 2, 14, 23, 30) })
+  assert.equal(countdown('2024-03-15'), 'Tomorrow')
+  assert.equal(countdown('2024-03-15', 0), 'Today')
+  assert.equal(countdown('2024-03-16', 1), 'Tomorrow')
+  assert.equal(countdown('2024-03-14', -1), undefined)
+  // It is 00:30 on March 16 here, and the server is still on March 15.
+  t.mock.timers.setTime(new Date(2024, 2, 16, 0, 30).getTime())
+  assert.equal(countdown('2024-03-16'), 'Today')
+  assert.equal(countdown('2024-03-15', 0), 'Today')
+  assert.equal(countdown('2024-03-16', 1), 'Tomorrow')
+  assert.equal(countdown('2024-03-18', 3), 'In 3 days')
+  // Other media send no day count.
+  assert.equal(countdown('2024-03-17', null), 'Tomorrow')
+})

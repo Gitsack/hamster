@@ -63,6 +63,8 @@ SELECT json_build_object(
     'posterUrl',coalesce(p.artwork,p.poster_url),'year',p.year,'genres',p.genres,'votes',p.votes,
     'createdAt',p.created_at,'section',p.section,'id',p.id,'season',p.season,
     'available',p.available,'inQueue',p.wanted,'requesters',p.requesters,'releaseDate',p.release,
+    -- Films count down on the server's clock, which also decides whether they are upcoming.
+    'daysUntil',CASE WHEN p.media_type='movie' THEN p.release-current_date END,
     'status',CASE WHEN p.available THEN 'available'
         WHEN d.status IS NOT NULL THEN d.status WHEN p.wanted THEN 'requested'
         WHEN $2='requested' AND p.declined THEN 'declined'

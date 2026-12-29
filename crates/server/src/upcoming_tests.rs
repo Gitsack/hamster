@@ -38,6 +38,7 @@ async fn unreleased_films_are_upcoming_everywhere_and_never_missing() -> Result<
         "root_folders",
         "recommendation_feedback",
         "users",
+        "seasons",
     ] {
         sqlx::query(&format!(
             "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS)"
@@ -160,6 +161,64 @@ async fn unreleased_films_are_upcoming_everywhere_and_never_missing() -> Result<
         on_calendar(|row| row["upcoming"] == false),
         set(&["yesterday", "today", "on disk early", "out, later year"])
     );
+    // Wording and state share one clock. These zones are 26 hours apart, so their dates
+    // always differ, and one of them is a day away from any browser near midnight.
+    let user = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,title,created_at)
+        SELECT $1,'movie',tmdb_id,'requested',title,now() FROM movies",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await?;
+    let mut days_seen = Vec::new();
+    for zone in ["Etc/GMT+12", "Etc/GMT-14"] {
+        sqlx::query(&format!("SET TIME ZONE '{zone}'"))
+            .execute(&pool)
+            .await?;
+        let here: chrono::NaiveDate = sqlx::query_scalar("SELECT current_date")
+            .fetch_one(&pool)
+            .await?;
+        let releases: Vec<Value> = sqlx::query_scalar(include_str!("calendar.sql"))
+            .bind(today - chrono::Duration::days(3))
+            .bind(today + chrono::Duration::days(400))
+            .bind(true)
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(releases.len(), 8);
+        let library: Vec<Value> = sqlx::query_scalar(include_str!("../../movies/src/index.sql"))
+            .fetch_all(&pool)
+            .await?;
+        let requests: Vec<Value> = sqlx::query_scalar(concat!(
+            include_str!("../../watchlist/src/catalog.sql"),
+            include_str!("../../watchlist/src/list.sql")
+        ))
+        .bind(user)
+        .bind("requested")
+        .bind(false)
+        .fetch_all(&pool)
+        .await?;
+        for release in &releases {
+            let film = library.iter().find(|f| f["id"] == release["id"]).unwrap();
+            let asked = requests.iter().find(|r| r["id"] == release["id"]).unwrap();
+            let date: chrono::NaiveDate = release["startDate"].as_str().unwrap().parse().unwrap();
+            let days = (date - here).num_days();
+            assert_eq!(release["daysUntil"], days, "{zone} {release}");
+            assert_eq!(asked["daysUntil"], days, "{zone} {asked}");
+            assert_eq!(release["upcoming"], film["upcoming"], "{zone} {release}");
+            assert_eq!(
+                release["upcoming"],
+                days > 0 && release["hasFile"] == false,
+                "{zone} {release}"
+            );
+            if film["title"] == "Film today" {
+                days_seen.push(days);
+            }
+        }
+    }
+    assert!(days_seen[0] > days_seen[1], "{days_seen:?}");
+    sqlx::query("RESET TIME ZONE").execute(&pool).await?;
+
     // Explore keys the same films by their provider ID.
     let keys: Vec<&str> = library
         .iter()
