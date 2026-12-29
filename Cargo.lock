@@ -845,6 +845,7 @@ dependencies = [
  "hamster-storage",
  "hamster-transcode",
  "percent-encoding",
+ "roxmltree",
  "rustix",
  "serde",
  "serde_json",

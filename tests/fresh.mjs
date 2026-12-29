@@ -3,6 +3,7 @@ import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
 import { checkSubtitles } from './subtitles.mjs'
+import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -46,6 +47,7 @@ const env = {
   // Debug builds offer this folder as a subtitle provider.
   HAMSTER_SUBTITLE_FIXTURES: join(dir, 'subtitles'),
   TMDB_API_KEY: '',
+  ...(await startProviders()),
   HAMSTER_MEDIA_ROOT: join(dir, 'media'),
   HAMSTER_DOWNLOAD_ROOT: join(dir, 'downloads'),
   BIND_ADDR: '127.0.0.1:43338',
@@ -459,6 +461,7 @@ try {
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkSubtitles(api, base, env, viewer, token, result.fileId, join(media, source))
+    await checkRequests(api, base, fixtures, viewer, password)
   } finally {
     await fixtures.end()
   }

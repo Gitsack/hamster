@@ -143,6 +143,9 @@ GET /playback/episode/:id
 GET /playback/episode/:id/info
 GET /playback/book/:id/pages
 GET /playback/book/:id/pages/:number
+GET /playback/book/:id/epub
+GET /playback/book/:id/epub/text/:path
+GET /playback/book/:id/epub/image/:path
 GET /playback/hls/:sessionId/master.m3u8
 GET /playback/hls/:sessionId/:index.ts
 DELETE /playback/hls/:sessionId

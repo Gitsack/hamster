@@ -14,7 +14,7 @@ def check_reader(page):
         file=path and dict(id=files[n],path=path)
         return dict(id=ids[n],kind='manga',title='Tide Runner '+str(n+1),authorId=series,authorName='Tide Runner',
                     hasFile=bool(path),requested=not path,file=file,bookFile=file)
-    books=[book(0,'Tide Runner 1.cbz'),book(1,'Tide Runner 2.epub'),book(2,None)]
+    books=[book(0,'Tide Runner 1.cbz'),book(1,'Tide Runner 2.mobi'),book(2,None)]
     total=6
     asked=[]
     marks={}
@@ -73,7 +73,7 @@ def check_reader(page):
         page.goto('http://127.0.0.1:43337/?qa=reader#/authors/'+series)
         rows=page.locator('dialog .related li')
         rows.nth(2).wait_for()
-        # Neither an EPUB nor a missing volume offers the reader.
+        # Neither a MOBI file nor a missing volume offers the reader.
         assert page.get_by_role('button',name=re.compile('^(Read|Continue) Tide')).count()==1
         check_width(page)
         page.get_by_role('button',name='Read Tide Runner 1',exact=True).click()

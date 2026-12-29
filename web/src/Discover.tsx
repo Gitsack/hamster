@@ -30,12 +30,16 @@ import { DetailHero } from './DetailHero'
 import { ReleaseDialog } from './ReleaseDialog'
 import EditionCatalog, { type EditionKind } from './EditionCatalog'
 import {
+  RequestBadge,
   StatusAction,
   StatusBadge,
+  statusTarget,
   useLibraryStatus,
   useQuickAdd,
+  useQuickRequest,
   type Candidate,
 } from './LibraryStatus'
+import { canRequest, isRequestSection } from './requestState'
 import { ProviderAlert } from './ProviderAlert'
 import './discover.css'
 import { isTmdbArtwork, releaseGroupCover } from './artwork'
@@ -662,7 +666,7 @@ export function CatalogPreview({
   kind,
   selected,
   pager,
-  libraryId,
+  libraryId: known,
   admin,
   writable,
   request,
@@ -678,13 +682,22 @@ export function CatalogPreview({
   writable: boolean
   request: Api
   close: () => void
-  onAdded: (title: string, id: string) => void
+  /** Administrators only: members request titles instead of adding them. */
+  onAdded?: (title: string, id: string) => void
 }) {
   const [action, setAction] = useState<'download' | 'add'>()
   const id = selected.providerId
   const saved = selected.saved || (id && saves?.isSaved(id))
   const saveError = saves?.mutation.variables?.providerId === id && saves?.mutation.error
   const video = kind === 'movies' || kind === 'tvshows'
+  // Members see what the library and their own requests know about this title.
+  const asking = !admin && !!id && isRequestSection(kind)
+  const status = useLibraryStatus(request, kind, asking ? [id] : [])
+  const entry = id && asking ? status.items[id] : undefined
+  const ask = useQuickRequest(request, isRequestSection(kind) ? kind : 'movies')
+  const current = ask.variables?.providerId === id
+  const libraryId = known ?? entry?.libraryId ?? undefined
+  const target = entry?.request ? statusTarget(kind, selected.title, entry) : undefined
   return (
     <>
       <Sheet
@@ -694,7 +707,29 @@ export function CatalogPreview({
       >
         <DetailHero
           key={pager?.index}
-          notice={saveError && <p role="alert">{saveError.message}</p>}
+          status={
+            entry && (
+              <>
+                <StatusBadge entry={entry} />
+                <RequestBadge entry={entry} />
+              </>
+            )
+          }
+          notice={
+            <>
+              {saveError && <p role="alert">{saveError.message}</p>}
+              {current && ask.error && <p role="alert">{ask.error.message}</p>}
+              {current && ask.isSuccess && (
+                <p role="status" className="request-sent">
+                  <Check aria-hidden />
+                  <span>
+                    {kind === 'tvshows' ? 'All regular seasons requested.' : 'Requested.'} An
+                    administrator will review it. <a href="#/requests">View your requests</a>
+                  </span>
+                </p>
+              )}
+            </>
+          }
           section={kind}
           title={selected.title}
           image={selected.image}
@@ -718,6 +753,22 @@ export function CatalogPreview({
                 Download options
               </button>
             )}
+            {asking && writable && canRequest(kind, entry) && !(current && ask.isSuccess) && (
+              <StatusAction
+                section={kind}
+                title={selected.title}
+                add={() => ask.mutate(selected)}
+                busy={status.checking || (current && ask.isPending)}
+                busyLabel={status.checking ? 'Checking…' : undefined}
+                verb="Request"
+              />
+            )}
+            {target && target.href !== '#/' + kind + '/' + libraryId && (
+              <a className="status-action" href={target.href} aria-label={target.label}>
+                <target.Icon aria-hidden />
+                <span>{target.text}</span>
+              </a>
+            )}
             {libraryId ? (
               <a
                 className="discover-source"
@@ -740,7 +791,7 @@ export function CatalogPreview({
                 </button>
               )
             )}
-            {saves && id && !libraryId && (
+            {saves && id && !libraryId && !entry?.request && (
               <button
                 title={saved ? 'Saved to watchlist' : 'Save to watchlist'}
                 aria-label={saved ? 'Saved to watchlist' : 'Save to watchlist'}
@@ -791,7 +842,7 @@ export function CatalogPreview({
           request={request}
           kind={kind}
           draft={selected}
-          onAdded={onAdded}
+          onAdded={(title, added) => onAdded?.(title, added)}
           close={() => setAction(undefined)}
         />
       )}
