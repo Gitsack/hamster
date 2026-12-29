@@ -39,7 +39,8 @@ pub fn finished(kind: &str, start: f64, duration: Option<f64>) -> bool {
     matches!(kind, "movie" | "episode") && duration.is_some_and(|d| d > 0. && start >= d * FINISHED)
 }
 
-/// Mark the titles in one played file. Playing again moves the date.
+/// Mark the titles in one played file. Playing again moves the date. The player
+/// reports every few seconds through the credits, which is still the same viewing.
 pub async fn record(
     conn: &mut PgConnection,
     user: Uuid,
@@ -55,7 +56,8 @@ pub async fn record(
     };
     sqlx::query(&format!(
         "INSERT INTO user_watched(user_id,kind,item_id,watched_at) SELECT $1,$2,item,now() FROM ({items}) i(item)
-         ON CONFLICT (user_id,kind,item_id) DO UPDATE SET watched_at=excluded.watched_at"
+         ON CONFLICT (user_id,kind,item_id) DO UPDATE SET watched_at=excluded.watched_at
+         WHERE user_watched.watched_at<now()-interval '15 minutes'"
     ))
     .bind(user)
     .bind(kind)
@@ -141,14 +143,15 @@ async fn change(
 }
 
 // A read-only preview can run against a database that predates the table.
+pub(crate) fn missing_table(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(|e| e.code().as_deref() == Some("42P01"))
+}
+
 fn or_empty(result: Result<Value, sqlx::Error>, empty: Value) -> Result<Json<Value>, StatusCode> {
     match result {
-        Err(e)
-            if e.as_database_error()
-                .is_some_and(|e| e.code().as_deref() == Some("42P01")) =>
-        {
-            Ok(Json(empty))
-        }
+        Err(e) if missing_table(&e) => Ok(Json(empty)),
         other => other.map(Json).map_err(problem),
     }
 }

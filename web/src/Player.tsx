@@ -8,6 +8,8 @@ import { browserProbe, decodable } from './playable'
 import { isRemoteArtwork } from './artwork'
 import { chapterAt, chapterEnded, nextChapter, previousChapter } from './chapters'
 import { clock } from './clock'
+import { continueRow, minutes, type NextEpisode, type RowEntry } from './continuePlaying'
+import { episodeCode } from './SeriesGuide'
 import { ChapterMarks, PlayerChapters, useChapters } from './PlayerChapters'
 import { isEpisode, PlayerUpNext, useAutoplay, useFollowing } from './PlayerUpNext'
 import { useMediaSession } from './mediaSession'
@@ -237,8 +239,10 @@ export function Playback({
         try {
           if (send.current) {
             await send.current('user/resume', { userId, kind, id, ...mark }, undefined, 'PUT')
-            void cache.invalidateQueries({ queryKey: ['resume', userId] })
-            if (mark.duration && mark.start >= mark.duration * 0.9)
+            const watched = !!mark.duration && mark.start >= mark.duration * 0.9
+            // Only a finished episode changes what comes next.
+            void cache.invalidateQueries({ queryKey: ['resume', userId], exact: !watched })
+            if (watched)
               void cache.invalidateQueries({ queryKey: ['watched', userId] })
           }
         } catch {
@@ -1199,7 +1203,13 @@ export type Position = {
   at: string
   start: number
   transcode: boolean
-  duration?: number
+  duration?: number | null
+  /** Set for episodes. */
+  show?: string | null
+  seasonNumber?: number | null
+  episodeNumber?: number | null
+  /** The show was removed from the dashboard after this position was saved. */
+  hidden?: boolean
 }
 function playbackPath(i: Position) {
   return '/api/v1/playback/' + i.kind + '/' + i.id
@@ -1209,80 +1219,137 @@ function newer(src: string, i: Position, local?: Bookmark) {
     ? local
     : { src, start: i.start, updated: Date.parse(i.at), transcode: i.transcode }
 }
+/** What a card says: the title, what exactly plays, and how it starts. */
+function cardText(i: RowEntry, start: number) {
+  const code = i.show && i.seasonNumber != null && i.episodeNumber != null && episodeCode(i)
+  const left = i.duration && i.duration > start ? minutes(i.duration - start) : undefined
+  return {
+    name: code ? i.show! : i.title,
+    detail: code ? code + ' · ' + i.title : i.subtitle,
+    spoken: code ? [i.show, code, i.title].join(' ') : i.title,
+    status:
+      i.kind === 'book'
+        ? 'Page ' + start
+        : i.next
+          ? left
+          : left
+            ? left + ' left'
+            : 'At ' + clock(start),
+  }
+}
+
 export function ContinuePlaying({ context }: { context: Context }) {
   const { request, user, writable, enabled } = context
   const commands = useContext(Commands)!
+  const cache = useQueryClient()
   const [error, setError] = useState(false)
-  const { data, refetch } = useQuery({
+  const { data } = useQuery({
     queryKey: ['resume', user.id],
     enabled: writable,
     refetchInterval: 30000,
     queryFn: ({ signal }) => request<Position[]>('user/resume', undefined, signal),
   })
-  const items = data?.filter((i) => enabled.includes(i.section))
-  if (!items?.length) return null
+  // Refreshed together with the positions, which share the start of its key.
+  const { data: next, isLoading } = useQuery({
+    queryKey: ['resume', user.id, 'next'],
+    enabled: writable && enabled.includes('tvshows'),
+    refetchInterval: 60000,
+    queryFn: ({ signal }) => request<NextEpisode[]>('user/next', undefined, signal),
+  })
+  // A card that arrives late in front of the others would start out of view.
+  const row = isLoading || !data ? [] : continueRow(data, next)
+  const items = row.filter((i) => enabled.includes(i.section))
+
+  function play(i: RowEntry, resume?: Bookmark) {
+    if (i.kind === 'book') {
+      if (i.item) location.hash = readerRoute(i.item)
+      return
+    }
+    commands.play({
+      index: 0,
+      tracks: [
+        {
+          src: playbackPath(i),
+          title: i.title,
+          subtitle: i.subtitle || '',
+          kind: i.kind === 'stream' || i.kind === 'audiobook' ? 'audio' : 'video',
+          duration: i.duration ?? undefined,
+          art: i.art,
+        },
+      ],
+      resume,
+    })
+  }
+  // Removing a card takes the focused button with it. Stay in the row for keyboard users.
+  const neighbor = useRef<Element>(null)
+  useEffect(() => {
+    if (!neighbor.current || document.activeElement !== document.body) return
+    neighbor.current.querySelector('button')?.focus()
+    neighbor.current = null
+  })
+  async function remove(i: RowEntry, card: HTMLLIElement | null) {
+    neighbor.current = card?.nextElementSibling ?? card?.previousElementSibling ?? null
+    setError(false)
+    try {
+      await request(
+        'user/resume',
+        {
+          userId: user.id,
+          id: i.id,
+          kind: i.kind,
+          start: 0,
+          transcode: false,
+          hide: i.kind === 'episode',
+        },
+        undefined,
+        'PUT'
+      )
+      commands.journal.remove(playbackPath(i))
+      await cache.invalidateQueries({ queryKey: ['resume', user.id] })
+    } catch {
+      neighbor.current = null
+      setError(true)
+    }
+  }
+
+  if (!items.length) return null
   return (
     <>
       <DetailStrip variant="recent" title="Continue playing">
         {items.map((i) => {
           const src = playbackPath(i)
-          const local = commands.journal.find(src)
-          const resume = newer(src, i, local)
-          const place = i.kind === 'book' ? 'page ' + resume.start : clock(resume.start)
+          const resume = i.next ? undefined : newer(src, i, commands.journal.find(src))
+          const start = resume?.start ?? 0
+          const { name, detail, spoken, status } = cardText(i, start)
+          const place = i.kind === 'book' ? 'page ' + start : clock(start)
           return (
             <li key={src} className="home-continue">
               <button
                 className="resume-title"
-                aria-label={'Resume ' + i.title + ' at ' + place}
-                onClick={() => {
-                  if (i.kind === 'book') {
-                    if (i.item) location.hash = readerRoute(i.item)
-                    return
-                  }
-                  commands.play({
-                    index: 0,
-                    tracks: [
-                      {
-                        src,
-                        title: i.title,
-                        subtitle: i.subtitle || '',
-                        kind: i.kind === 'stream' || i.kind === 'audiobook' ? 'audio' : 'video',
-                        duration: i.duration ?? undefined,
-                        art: i.art,
-                      },
-                    ],
-                    resume,
-                  })
-                }}
+                aria-label={
+                  i.next
+                    ? 'Play next episode ' + spoken
+                    : 'Resume ' + spoken + ' at ' + place + (i.duration ? ', ' + status : '')
+                }
+                title={[name, detail].filter(Boolean).join(' · ')}
+                onClick={() => play(i, resume)}
               >
                 <CatalogCover section={i.section} src={i.art} />
                 {i.kind === 'book' ? <BookOpen /> : <Play />}
-                {i.duration && i.duration > 0 ? (
-                  <progress max={i.duration} value={resume.start} />
+                {i.next ? (
+                  <span className="resume-next">Next episode</span>
+                ) : i.duration && i.duration > 0 ? (
+                  <progress max={i.duration} value={start} />
                 ) : null}
-                <strong>{i.title}</strong>
-                <small>
-                  {i.kind === 'book' ? 'Page ' + resume.start : place} · {i.subtitle || 'Resume'}
-                </small>
+                <strong>{name}</strong>
+                {detail && <small>{detail}</small>}
+                {status && <small>{status}</small>}
               </button>
               <button
                 className="icon"
-                aria-label={'Remove ' + i.title + ' from Continue playing'}
-                onClick={async () => {
-                  setError(false)
-                  try {
-                    await request(
-                      'user/resume',
-                      { userId: user.id, id: i.id, kind: i.kind, start: 0, transcode: false },
-                      undefined,
-                      'PUT'
-                    )
-                    commands.journal.remove(src)
-                    await refetch()
-                  } catch {
-                    setError(true)
-                  }
-                }}
+                aria-label={'Remove ' + name + ' from Continue playing'}
+                title="Remove from Continue playing"
+                onClick={(event) => void remove(i, event.currentTarget.closest('li'))}
               >
                 <X />
               </button>

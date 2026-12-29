@@ -259,6 +259,7 @@ async function check() {
   assert.ok(found.some((row) => row.id === id && row.section === 'movies'))
   assert.ok((await request('/tonight?genre=Drama', 200, member.token)).some((row) => row.id === id))
   assert.deepEqual(await request('/user/resume', 200, member.token), [])
+  assert.deepEqual(await request('/user/next', 200, member.token), [])
   const summary = await request('/dashboard', 200, member.token)
   assert.ok(summary.shelves.movies.owned >= 1)
   assert.ok(summary.recent.some((row) => row.id === id && row.title === 'Silver River'))

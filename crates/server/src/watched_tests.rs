@@ -1,5 +1,5 @@
 use super::*;
-use crate::personal::{bookmark, mark, resume};
+use crate::personal::{bookmark, mark, next, resume};
 
 async fn setup() -> (PgPool, Vec<Uuid>) {
     let pool = sqlx::postgres::PgPoolOptions::new()
@@ -287,4 +287,164 @@ async fn rows_leave_with_their_title() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+/// Skyline has files for 1x01 and 1x02 (one file), 1x03, 2x01 and a special.
+/// 1x04 has none and 2x02 has not aired.
+async fn series() -> (PgPool, Vec<Uuid>) {
+    let (pool, users) = setup().await;
+    sqlx::raw_sql(
+        "INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,runtime,air_date,created_at)
+            SELECT id,gen_random_uuid(),2,n,CASE n WHEN 1 THEN 'Low Tide' END,45,CASE n WHEN 2 THEN date '2999-01-01' END,now()
+            FROM tv_shows,generate_series(1,2) n;
+        INSERT INTO episode_files(episode_id,tv_show_id,relative_path,size_bytes,created_at)
+            SELECT id,tv_show_id,'s'||season_number||'e'||episode_number,1,now() FROM episodes
+            WHERE (season_number,episode_number) IN ((2,1),(0,1));",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    (pool, users)
+}
+
+/// Moves everything so far a day back, so that the next step is the latest.
+async fn tomorrow(pool: &PgPool) {
+    sqlx::raw_sql(
+        "UPDATE user_watched SET watched_at=watched_at-interval '1 day';
+        UPDATE users SET preferences=preferences
+            || jsonb_build_object('hiddenShows',coalesce((SELECT jsonb_object_agg(key,value::timestamptz-interval '1 day')
+                FROM jsonb_each_text(preferences->'hiddenShows')),'{}'))
+            || jsonb_build_object('resume',coalesce((SELECT jsonb_agg(x||jsonb_build_object('at',(x->>'at')::timestamptz-interval '1 day'))
+                FROM jsonb_array_elements(preferences->'resume') x),'[]'));",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn file(pool: &PgPool, path: &str) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM episode_files WHERE relative_path=$1")
+        .bind(path)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn play(pool: &PgPool, user: Uuid, path: &str, start: f64) {
+    let mark = mark(user, "episode", file(pool, path).await, start, Some(100.));
+    bookmark(State(pool.clone()), as_user(user), Json(mark))
+        .await
+        .unwrap();
+}
+
+async fn hide(pool: &PgPool, user: Uuid, path: &str) {
+    let mut mark = mark(user, "episode", file(pool, path).await, 0., None);
+    mark.hide = true;
+    bookmark(State(pool.clone()), as_user(user), Json(mark))
+        .await
+        .unwrap();
+}
+
+/// The offered episodes, such as "2x1".
+async fn offered(pool: &PgPool, user: Uuid) -> Vec<String> {
+    let rows = next(State(pool.clone()), as_user(user)).await.unwrap().0;
+    rows.iter()
+        .map(|e| format!("{}x{}", e["seasonNumber"], e["episodeNumber"]))
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn next_episode_follows_the_one_seen_last() {
+    let (pool, users) = series().await;
+    let me = users[0];
+    assert!(offered(&pool, me).await.is_empty());
+    // A special alone does not start the show.
+    play(&pool, me, "s0e1", 95.).await;
+    assert!(offered(&pool, me).await.is_empty());
+    // The file of 1x01 also holds 1x02.
+    tomorrow(&pool).await;
+    play(&pool, me, "e1", 95.).await;
+    assert_eq!(offered(&pool, me).await, ["1x3"]);
+    // Half an episode is not a step forward.
+    play(&pool, me, "e3", 50.).await;
+    assert_eq!(offered(&pool, me).await, ["1x3"]);
+    // 1x04 has no file, so season 2 follows.
+    tomorrow(&pool).await;
+    play(&pool, me, "e3", 95.).await;
+    assert_eq!(offered(&pool, me).await, ["2x1"]);
+    let rows = next(State(pool.clone()), as_user(me)).await.unwrap().0;
+    let row = &rows[0];
+    assert_eq!(row["id"], file(&pool, "s2e1").await.to_string());
+    assert_eq!(row["title"], "Low Tide");
+    assert_eq!(row["show"], "Skyline");
+    assert_eq!(row["duration"], 2700);
+    // A special keeps the place, and so does the other user's viewing.
+    tomorrow(&pool).await;
+    play(&pool, me, "s0e1", 95.).await;
+    play(&pool, users[1], "e1", 95.).await;
+    assert_eq!(offered(&pool, me).await, ["2x1"]);
+    assert_eq!(offered(&pool, users[1]).await, ["1x3"]);
+    // Going back to 1x01 still leads to the first episode not seen yet.
+    tomorrow(&pool).await;
+    play(&pool, me, "e1", 95.).await;
+    assert_eq!(offered(&pool, me).await, ["2x1"]);
+    // 2x02 has no file yet: nothing to offer until it arrives.
+    tomorrow(&pool).await;
+    play(&pool, me, "s2e1", 95.).await;
+    assert!(offered(&pool, me).await.is_empty());
+    sqlx::raw_sql(
+        "INSERT INTO episode_files(episode_id,tv_show_id,relative_path,size_bytes,created_at)
+            SELECT id,tv_show_id,'s2e2',1,now() FROM episodes WHERE season_number=2 AND episode_number=2",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(offered(&pool, me).await, ["2x2"]);
+    let rows = next(State(pool.clone()), as_user(me)).await.unwrap().0;
+    assert_eq!(rows[0]["title"], "Episode 2");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn a_removed_show_returns_when_watched_again() {
+    let (pool, users) = series().await;
+    let positions = async |user| {
+        let rows = resume(State(pool.clone()), as_user(user)).await.unwrap().0;
+        rows.iter()
+            .map(|p| p["hidden"].as_bool().unwrap())
+            .collect::<Vec<_>>()
+    };
+    for user in &users {
+        play(&pool, *user, "e1", 95.).await;
+        play(&pool, *user, "s2e1", 50.).await;
+    }
+    hide(&pool, users[0], "e3").await;
+    // The credits of the same viewing do not bring it back.
+    play(&pool, users[0], "e1", 98.).await;
+    assert!(offered(&pool, users[0]).await.is_empty());
+    assert_eq!(positions(users[0]).await, [true]);
+    assert_eq!(offered(&pool, users[1]).await, ["1x3"]);
+    assert_eq!(positions(users[1]).await, [false]);
+
+    tomorrow(&pool).await;
+    assert!(offered(&pool, users[0]).await.is_empty());
+    // Starting an episode brings the show back, and so does finishing one.
+    play(&pool, users[0], "e3", 40.).await;
+    assert_eq!(positions(users[0]).await, [false, true]);
+    play(&pool, users[0], "e3", 95.).await;
+    assert_eq!(offered(&pool, users[0]).await, ["2x1"]);
+
+    // Removing an unfinished episode drops its position and offers no other.
+    tomorrow(&pool).await;
+    play(&pool, users[1], "e3", 40.).await;
+    hide(&pool, users[1], "e3").await;
+    assert_eq!(positions(users[1]).await, [true]);
+    assert!(offered(&pool, users[1]).await.is_empty());
+    let mut bad = mark(users[0], "episode", file(&pool, "e3").await, 5., None);
+    bad.hide = true;
+    assert_eq!(
+        bookmark(State(pool.clone()), as_user(users[0]), Json(bad)).await,
+        Err(StatusCode::BAD_REQUEST)
+    );
 }

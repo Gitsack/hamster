@@ -1,5 +1,5 @@
 WITH marks AS (
- SELECT (m->>'id')::uuid id, m->>'kind' kind, (m->>'at')::timestamptz stamp, m
+ SELECT (m->>'id')::uuid id, m->>'kind' kind, (m->>'at')::timestamptz stamp, m, u.preferences->'hiddenShows' hidden
  FROM users u CROSS JOIN LATERAL jsonb_array_elements(u.preferences->'resume') m
  WHERE u.id=$1 AND (m->>'at')::timestamptz>now()-interval '30 days'
 )
@@ -10,6 +10,9 @@ SELECT b.m || jsonb_build_object(
                  ELSE coalesce(a.title,v.year::text,w.name) END,
  'art',coalesce(v.poster_url,s.poster_url,a.image_url,k.cover_url,'/api/v1/playback/artwork/books/'||k.id),
  'item',k.id,
+ 'show',s.title,'seasonNumber',e.season_number,'episodeNumber',e.episode_number,
+ -- Removed from the dashboard along with its show. Details still resume it.
+ 'hidden',coalesce(b.stamp<=(b.hidden->>s.id::text)::timestamptz,false),
  'section',CASE b.kind WHEN 'movie' THEN 'movies' WHEN 'episode' THEN 'tvshows' WHEN 'audiobook' THEN 'books' WHEN 'book' THEN 'books' ELSE 'albums' END,
  'duration',coalesce((b.m->>'duration')::float8,v.runtime*60,e.runtime*60,t.duration_ms/1000,CASE WHEN b.kind='audiobook' AND kf.part_number IS NULL THEN k.duration_minutes*60 END))
 FROM marks b

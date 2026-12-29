@@ -56,7 +56,8 @@ function Tonight({ context: { user, request } }: { context: Context }) {
   if (minutes) query.set('minutes', minutes)
   if (genre) query.set('genre', genre)
   const movies = useQuery({
-    queryKey: ['tonight', user.id, minutes, genre],
+    // Watching a film takes it off the list, so it refreshes with the watched titles.
+    queryKey: ['watched', user.id, 'tonight', minutes, genre],
     queryFn: ({ signal }) => request<Movie[]>('tonight?' + query, undefined, signal),
     staleTime: 60000,
   })
@@ -116,7 +117,7 @@ function Tonight({ context: { user, request } }: { context: Context }) {
         </p>
       ) : (
         <p>
-          No movies on disk match.{' '}
+          No unwatched movies on disk match.{' '}
           <button
             onClick={() => {
               limit('')
