@@ -178,6 +178,14 @@ export function retryItem(row: Entry) {
   return row.episodeId || media?.movieId || media?.albumId || media?.bookId
 }
 
+/** Opens Automation at its list of paused titles. */
+export const pausedRetriesPath = '#/tools/automation?view=paused'
+
+/** The job may be stalled, so this must not claim that it makes progress. */
+export function untouched(client: string) {
+  return 'This does not change its download in ' + client + '.'
+}
+
 export type PauseReply = { sending?: boolean; running?: string | null }
 /** Says what stopped, and what did not. */
 export function pausedMessage(title: string, episode: boolean, reply: PauseReply) {
@@ -185,7 +193,7 @@ export function pausedMessage(title: string, episode: boolean, reply: PauseReply
     'Automatic retries paused for ' + title + '.',
     reply.sending
       ? 'One release was already being sent and can still arrive.'
-      : reply.running && 'Its download in ' + reply.running + ' keeps running.',
+      : reply.running && untouched(reply.running),
     episode ? 'Other episodes and titles continue.' : 'Other titles continue.',
   ]
     .filter(Boolean)

@@ -51,6 +51,8 @@ import {
   retryItem,
   pausedMessage,
   resumedMessage,
+  pausedRetriesPath,
+  untouched,
   type PauseReply,
 } from './queue'
 import { ReleaseDialog } from './ReleaseDialog'
@@ -388,24 +390,6 @@ export function EntryRow({
             )}
           </div>
         )}
-        {retries && manage && row.retries?.paused && (
-          <div className="activity-retries">
-            <TimerOff />
-            <p>
-              <strong>Automatic retries paused</strong> by {row.retries.by},{' '}
-              {formatDate(row.retries.at, 'relative')}. Hamster sends no other release of this{' '}
-              {row.episodeId ? 'episode' : 'title'} until you resume or choose one.
-              {row.retries.running && ' Its download in ' + row.retries.running + ' keeps running.'}
-            </p>
-            <button
-              disabled={busy}
-              aria-label={'Resume retries · ' + title}
-              onClick={() => retries(row, title, false)}
-            >
-              Resume retries
-            </button>
-          </div>
-        )}
         {admin && importIssue && (
           <a className="activity-recovery" href="#/tools/imports">
             <FolderInput /> Inspect downloaded files <ArrowRight />
@@ -480,6 +464,24 @@ export function EntryRow({
           </button>
         )}
       </div>
+      {retries && manage && row.retries?.paused && (
+        <div className="activity-retries">
+          <TimerOff />
+          <p>
+            <strong>Automatic retries paused</strong> by {row.retries.by},{' '}
+            {formatDate(row.retries.at, 'relative')}. Hamster sends no other release of this{' '}
+            {row.episodeId ? 'episode' : 'title'} until you resume or choose one.
+            {row.retries.running && ' ' + untouched(row.retries.running)}
+          </p>
+          <button
+            disabled={busy}
+            aria-label={'Resume retries · ' + title}
+            onClick={() => retries(row, title, false)}
+          >
+            Resume retries
+          </button>
+        </div>
+      )}
     </article>
   )
 }
@@ -635,6 +637,8 @@ export default function Activity({ request, writable, user }: Props) {
   const outcome = useRef<HTMLDivElement>(null)
   const [undo, setUndo] = useState<{ ids: string[]; restore: boolean } | { batch: string }>()
   const [result, setResult] = useState('')
+  // The result leaves a pause behind that is now only listed in Automation.
+  const [stillPaused, setStillPaused] = useState(false)
   const [progress, setProgress] = useState('')
   const stop = useRef(false)
   const [search, setSearch] = useState<{ target?: Target; title: string }>()
@@ -704,6 +708,7 @@ export default function Activity({ request, writable, user }: Props) {
     setNotice('')
     setUndo(undefined)
     setResult('')
+    setStillPaused(false)
     try {
       await work()
     } catch (e) {
@@ -808,8 +813,12 @@ export default function Activity({ request, writable, user }: Props) {
           count +
           (ids.length === 1 ? ' failure.' : ' of ' + ids.length + ' failures.') +
           (count < ids.length ? ' The queue changed. Check the refreshed list.' : '') +
-          (paused ? ' Automatic retries stay paused. Resume them in Automation.' : '')
+          (paused ? ' Automatic retries stay paused.' : '')
       )
+      setStillPaused(paused)
+    }).finally(() => {
+      // The row is gone. Lead the keyboard to where its retries can be resumed.
+      if (paused) requestAnimationFrame(() => outcome.current?.focus())
     })
   }
   // One request for every match, not just this page. Routine only: failures that
@@ -1090,6 +1099,11 @@ export default function Activity({ request, writable, user }: Props) {
             </button>
           ) : (
             <div className="transfer-actions">
+              {result && stillPaused && (
+                <a className="activity-pauses" href={pausedRetriesPath}>
+                  Paused retries <ArrowRight />
+                </a>
+              )}
               {undo && manage && (
                 <button
                   disabled={busy}

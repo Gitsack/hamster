@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { TimerOff } from 'lucide-react'
 import type { Context } from './Tools'
 import { formatDate } from './formatDate'
-import { resumedMessage } from './queue'
+import { pausedRetriesPath, resumedMessage } from './queue'
 
 type Paused = {
   itemId: string
@@ -28,6 +28,14 @@ export default function PausedRetries({ context }: { context: Context }) {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const rows = query.data ?? []
+  const section = useRef<HTMLElement>(null)
+  const outcome = useRef<HTMLParagraphElement>(null)
+  const [linked] = useState(() => location.hash === pausedRetriesPath)
+  useEffect(() => {
+    if (!linked) return
+    section.current?.scrollIntoView({ block: 'start' })
+    section.current?.focus({ preventScroll: true })
+  }, [linked, query.isSuccess])
   async function resume(row: Paused) {
     setBusy(true)
     setNotice('')
@@ -41,6 +49,8 @@ export default function PausedRetries({ context }: { context: Context }) {
     } finally {
       await query.refetch()
       setBusy(false)
+      // The pressed button is gone, or was disabled in the meantime.
+      requestAnimationFrame(() => outcome.current?.focus())
     }
   }
   if (query.isError)
@@ -52,14 +62,19 @@ export default function PausedRetries({ context }: { context: Context }) {
     )
   if (!rows.length && !notice) return null
   return (
-    <section className="automation-paused" aria-label="Paused retries">
+    <section
+      className="automation-paused"
+      aria-label="Paused retries"
+      ref={section}
+      tabIndex={-1}
+    >
       <h2>
         <TimerOff /> Paused retries {!!rows.length && <span>{rows.length}</span>}
       </h2>
       {!!rows.length && (
         <p>
-          Hamster sends no release of these titles by itself. Running downloads and the releases you
-          choose are not affected.
+          Hamster sends no release of these titles by itself. Their jobs in your download clients stay
+          as they are, and you can still choose a release.
         </p>
       )}
       {rows.map((row) => (
@@ -81,8 +96,16 @@ export default function PausedRetries({ context }: { context: Context }) {
           )}
         </div>
       ))}
-      {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error}</p>}
+      {notice && (
+        <p role="status" ref={outcome} tabIndex={-1}>
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p role="alert" ref={outcome} tabIndex={-1}>
+          {error}
+        </p>
+      )}
     </section>
   )
 }

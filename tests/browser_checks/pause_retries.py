@@ -99,6 +99,55 @@ def simulate(page):
     return state
 
 
+def taps(page):
+    """The same way with a finger: every control on it is 44px and none covers another."""
+    measure = '''els => els.map(e => {
+        e.scrollIntoView({block: 'center'})
+        const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2
+        const hit = (x, y) => e.contains(document.elementFromPoint(x, y))
+        const reach = (dx, dy) => { let n = 0; while (n < 400 && hit(x + dx * (n + 1), y + dy * (n + 1))) n++; return n }
+        return {name: e.ariaLabel || e.innerText, width: reach(-1, 0) + reach(1, 0) + 1, height: reach(0, -1) + reach(0, 1) + 1,
+            covered: ![[r.left + 2, y], [r.right - 2, y], [x, r.top + 2], [x, r.bottom - 2]].every(p => hit(...p))}
+    })'''
+    storage = page.context.storage_state()
+    for width in (320, 390, 820):
+        context = page.context.browser.new_context(storage_state=storage, viewport=dict(width=width, height=844),
+                                                   has_touch=True, is_mobile=True)
+        phone = context.new_page()
+        phone.set_default_timeout(12000)
+        state = simulate(phone)
+        state['paused'] = ['harbor', 'tide']
+
+        def big(selector, count):
+            found = phone.locator(selector).evaluate_all(measure)
+            assert len(found) == count, (width, selector, found)
+            for control in found:
+                assert control['width'] >= 44 and control['height'] >= 44 and not control['covered'], (width, control)
+            assert phone.evaluate('document.documentElement.scrollWidth <= innerWidth'), (width, selector)
+
+        def tap(locator, edge):
+            locator.evaluate("e => e.scrollIntoView({block: 'center'})")
+            box = locator.bounding_box()
+            phone.touchscreen.tap(box['x'] + box['width'] / 2, box['y'] + (1 if edge == 'top' else box['height'] - 1))
+
+        phone.goto(BASE + f'?qa=pause-tap-{width}#/tools/activity')
+        phone.locator('.activity-retries').nth(1).wait_for()
+        big('.activity-retries button', 2)
+        phone.locator('.activity-transfer').filter(has_text='Harbor Lights').get_by_role('button', name='Archive').tap()
+        phone.locator('.activity-pauses').wait_for()
+        big('.activity-pauses', 1)
+        tap(phone.locator('.activity-pauses'), 'bottom')
+        listed = phone.get_by_role('region', name='Paused retries')
+        listed.wait_for()
+        big('.automation-paused .automation-decision :is(a, button)', 4)
+        tap(listed.get_by_role('button', name='Resume retries · Harbor Lights'), 'bottom')
+        listed.get_by_text('Automatic retries resumed for Harbor Lights.').wait_for()
+        tap(listed.get_by_role('button', name='Resume retries · Silver Coast'), 'top')
+        listed.get_by_text('Automatic retries resumed for Silver Coast').wait_for()
+        assert state['calls'] == [('archive', ['broken']), ('DELETE', 'harbor'), ('DELETE', 'tide')], state['calls']
+        context.close()
+
+
 def check_pause_retries(page):
     """One title's automatic retries stop, stay stopped once archived, and start again."""
     state = simulate(page)
@@ -136,9 +185,21 @@ def check_pause_retries(page):
     assert button('Pause retries · Harbor Lights').count() == 0
     # One episode, and its running job is named.
     page.locator('.activity-transfer').filter(has_text='Silver Coast').get_by_text('Pause retries').click()
-    page.get_by_role('status').get_by_text('Its download in Attic keeps running. Other episodes and titles continue.').wait_for()
+    page.get_by_role('status').get_by_text('This does not change its download in Attic. Other episodes and titles continue.').wait_for()
     assert state['calls'] == [('PUT', 'harbor'), ('PUT', 'tide')], state['calls']
     fits()
+    # The download is stalled, so nothing may sound as if it moved. The notice has the row's
+    # whole width instead of the title's column.
+    stalled = page.locator('.activity-transfer').filter(has_text='Silver Coast')
+    stalled.get_by_text('No progress for 2 hours. No peer is sending data.').wait_for()
+    assert 'running' not in stalled.inner_text() and 'continue' not in stalled.inner_text()
+    for width, most in ((1280, 40), (1024, 60)):
+        page.set_viewport_size(dict(width=width, height=844))
+        for title in ('Silver Coast', 'Harbor Lights'):
+            line = row(title).bounding_box()
+            notice = row(title).locator('.activity-retries')
+            assert notice.bounding_box()['width'] > line['width'] - 110, (width, title)
+            assert notice.locator('p').evaluate('e => e.getBoundingClientRect().height') < most, (width, title)
 
     # Resume, then pause again while a release is on its way.
     page.set_viewport_size(dict(width=390, height=844))
@@ -149,17 +210,37 @@ def check_pause_retries(page):
     page.get_by_role('status').get_by_text('One release was already being sent and can still arrive.').wait_for()
 
     # Once archived, Automation is the place to resume.
-    row('Harbor Lights').get_by_role('button', name='Archive').click()
-    page.get_by_role('status').get_by_text('Automatic retries stay paused. Resume them in Automation.').wait_for()
+    # The keyboard gets there without searching for it.
+    focused = 'document.activeElement.textContent.startsWith'
+    row('Harbor Lights').get_by_role('button', name='Archive').focus()
+    page.keyboard.press('Enter')
+    page.get_by_role('status').get_by_text('Archived 1 failure. Automatic retries stay paused.').wait_for()
     assert state['calls'][-1] == ('archive', ['broken']), state['calls']
-    page.goto(BASE + '?qa=pause-list#/tools/automation')
+    page.wait_for_function(focused + "('Archived 1 failure')")
+    page.keyboard.press('Tab')
+    assert page.evaluate(focused + "('Paused retries')")
+    page.keyboard.press('Enter')
     listed = page.get_by_role('region', name='Paused retries')
     listed.get_by_role('link', name='Harbor Lights').wait_for()
     listed.get_by_role('link', name='Silver Coast · S01E02 · Tide').wait_for()
-    fits()
-    button('Resume retries · Harbor Lights').click()
+    page.wait_for_function("document.activeElement.ariaLabel === 'Paused retries'")
+    assert listed.evaluate('e => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight }')
+    # Title and button of the other row, then this one.
+    for _ in range(4):
+        page.keyboard.press('Tab')
+    assert page.evaluate("document.activeElement.ariaLabel === 'Resume retries · Harbor Lights'")
+    page.keyboard.press('Enter')
     listed.get_by_role('status').get_by_text('Automatic retries resumed for Harbor Lights.').wait_for()
+    page.wait_for_function(focused + "('Automatic retries resumed')")
+    fits()
     assert state['paused'] == ['tide'] and state['calls'][-1] == ('DELETE', 'harbor')
+
+    # Archiving something that is not paused offers no such link.
+    page.goto(BASE + '?qa=pause-other#/tools/activity/failed')
+    row('Old Mill').get_by_role('button', name='Archive').click()
+    page.get_by_text('Archived 1 failure.', exact=True).wait_for()
+    assert not page.locator('.activity-pauses').count()
+    taps(page)
 
     # Bulk searches count what they leave out.
     state['paused'] = ['harbor']

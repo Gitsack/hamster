@@ -6,6 +6,7 @@ import { Download, ListChecks, LoaderCircle, Search } from 'lucide-react'
 import type { Context } from './Tools'
 import { formatDate } from './formatDate'
 import { useSort } from './useSort'
+import { pausedRetriesPath } from './queue'
 import { grouped, outcome, type Kind, type Wanted } from './wanted'
 import './home.css'
 import './missing.css'
@@ -360,7 +361,7 @@ export default function Missing({ context }: { context: Context }) {
                 {!!progress.paused && (
                   <>
                     {' · ' + progress.paused + ' skipped, '}
-                    <a href="#/tools/automation">retries paused</a>
+                    <a href={pausedRetriesPath}>retries paused</a>
                   </>
                 )}
               </span>

@@ -834,15 +834,16 @@ a.activity-note:hover {
   }
 }
 
-/* A paused title says so on every failure it has. */
+/* A paused title says so on every failure it has, below the row's other columns. */
 .activity-retries {
   display: flex;
   align-items: center;
   gap: 4px 8px;
-  margin-top: 4px;
+  grid-column: 2/-1;
   padding: 8px 10px;
   font-size: 12px;
   line-height: 1.55;
+  overflow-wrap: anywhere;
   color: var(--dim);
   background: var(--panel);
   border: 1px solid var(--line);
@@ -880,5 +881,26 @@ a.activity-note:hover {
   .activity-retries button {
     min-height: 40px;
     margin-left: 22px;
+  }
+}
+.activity-pauses {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-inline: 8px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.activity-pauses svg {
+  width: 14px;
+  height: 14px;
+}
+@media (pointer: coarse) {
+  .activity-retries button,
+  .activity-pauses {
+    min-height: 44px;
   }
 }
