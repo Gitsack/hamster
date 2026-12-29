@@ -1,4 +1,5 @@
 //! Download-client protocol adapters. Keep credentials and remote error bodies out of logs.
+use crate::reason;
 use reqwest::{Client, Response, Url, redirect::Policy};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -20,6 +21,11 @@ pub(crate) struct Update {
     pub remaining: Option<i64>,
     pub eta: Option<i32>,
     pub output: Option<String>,
+    /// Why it failed, or what the client says about a transfer that is not moving.
+    pub reason: Option<String>,
+    /// The client is fetching data right now. False while it is queued, paused,
+    /// checking or post-processing, so waiting there never counts as a stall.
+    pub moving: bool,
 }
 pub struct Remote {
     pub http: Client,
@@ -41,6 +47,20 @@ async fn decoded(response: Response) -> Result<Value, RemoteError> {
         bytes.extend(chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| RemoteError)
+}
+/// Multi-item selectors (e.g. "all" or comma-separated IDs) must never be accepted.
+fn single(id: &str) -> Result<(), RemoteError> {
+    if id.is_empty()
+        || ["all", "failed", "completed"]
+            .iter()
+            .any(|word| id.eq_ignore_ascii_case(word))
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(RemoteError);
+    }
+    Ok(())
 }
 impl Remote {
     pub fn new(kind: &str, settings: &Value) -> Result<Self, RemoteError> {
@@ -192,15 +212,7 @@ impl Remote {
         decoded(res).await
     }
     pub(crate) async fn change(&self, id: &str, action: Action) -> Result<(), RemoteError> {
-        // Multi-item selectors (e.g. "all" or comma-separated IDs) must never be accepted.
-        if id.is_empty()
-            || id.eq_ignore_ascii_case("all")
-            || !id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        {
-            return Err(RemoteError);
-        }
+        single(id)?;
         match self.kind.as_str() {
             "sabnzbd" => {
                 let name = match action {
@@ -278,12 +290,37 @@ impl Remote {
         }
         Ok(())
     }
+    /// Takes a blocked job out of the client and keeps its files. Returns false when the
+    /// client offers no removal here. NZBGet can only stop a job that still runs.
+    pub(crate) async fn discard(&self, id: &str, finished: bool) -> Result<bool, RemoteError> {
+        match (self.kind.as_str(), finished) {
+            ("nzbget", true) => Ok(false),
+            ("nzbget", false) => self.change(id, Action::Pause).await.map(|()| false),
+            ("sabnzbd", true) => {
+                single(id)?;
+                let result = self
+                    .sab(&[
+                        ("mode", "history"),
+                        ("name", "delete"),
+                        ("value", id),
+                        ("del_files", "0"),
+                    ])
+                    .await?;
+                if result["status"] != true {
+                    return Err(RemoteError);
+                }
+                Ok(true)
+            }
+            _ => self.change(id, Action::Cancel).await.map(|()| true),
+        }
+    }
     pub(crate) async fn updates(&self) -> Result<Vec<Update>, RemoteError> {
         let mut updates = vec![];
         match self.kind.as_str() {
             "sabnzbd" => {
                 let q = self.sab(&[("mode", "queue"), ("limit", "1000")]).await?;
                 let h = self.sab(&[("mode", "history"), ("limit", "250")]).await?;
+                let halted = q["queue"]["paused"] == true;
                 for v in q["queue"]["slots"].as_array().ok_or(RemoteError)? {
                     let status = match string(v, "status") {
                         "Paused" => "paused",
@@ -293,6 +330,7 @@ impl Remote {
                     let mut row = Update::new(string(v, "nzo_id"), status, num(&v["percentage"]));
                     row.remaining = mb(&v["mbleft"]);
                     row.eta = eta(string(v, "timeleft"));
+                    row.moving = string(v, "status") == "Downloading" && !halted;
                     updates.push(row);
                 }
                 for v in h["history"]["slots"].as_array().ok_or(RemoteError)? {
@@ -303,6 +341,7 @@ impl Remote {
                     };
                     let mut row = Update::new(string(v, "nzo_id"), status, 100.);
                     row.output = v["storage"].as_str().map(String::from);
+                    row.reason = v["fail_message"].as_str().map(String::from);
                     updates.push(row)
                 }
             }
@@ -322,9 +361,18 @@ impl Remote {
                         let Some(id) = v["NZBID"].as_u64() else {
                             continue;
                         };
-                        let status = match string(v, "Status").split('/').next().unwrap_or("") {
+                        let code = string(v, "Status");
+                        let status = match code.split('/').next().unwrap_or("") {
                             "SUCCESS" => "importing",
                             "FAILURE" | "DELETED" => "failed",
+                            // Finished without usable files. Nothing else would ever end it.
+                            "WARNING"
+                                if ["PASSWORD", "DAMAGED", "REPAIRABLE", "SPACE"]
+                                    .iter()
+                                    .any(|c| code.ends_with(c)) =>
+                            {
+                                "failed"
+                            }
                             "QUEUED" | "FETCHING" => "queued",
                             "PAUSED" => "paused",
                             _ if method == "history" => continue,
@@ -343,12 +391,14 @@ impl Remote {
                             .or_else(|| v["DestDir"].as_str())
                             .map(String::from);
                         row.remaining = mb(&v["RemainingFileSizeMB"]);
+                        row.moving = code == "DOWNLOADING";
+                        row.reason = reason::nzbget(code);
                         updates.push(row)
                     }
                 }
             }
             "transmission" => {
-                let result=self.rpc("torrent-get",json!({"fields":["hashString","name","status","percentDone","eta","leftUntilDone","downloadDir","error","isFinished"]})).await?;
+                let result=self.rpc("torrent-get",json!({"fields":["hashString","name","status","percentDone","eta","leftUntilDone","downloadDir","error","errorString","isFinished"]})).await?;
                 for v in result["torrents"].as_array().ok_or(RemoteError)? {
                     let progress = 100. * num(&v["percentDone"]);
                     let status = if v["error"] == 3 {
@@ -366,6 +416,10 @@ impl Remote {
                     row.eta = seconds(v);
                     row.remaining = v["leftUntilDone"].as_i64();
                     row.output = folder(v, "downloadDir");
+                    row.moving = status == "downloading";
+                    if v["error"].as_i64().is_some_and(|code| code != 0) {
+                        row.reason = v["errorString"].as_str().map(String::from);
+                    }
                     updates.push(row);
                 }
             }
@@ -383,7 +437,9 @@ impl Remote {
                                 "total_done",
                                 "eta",
                                 "save_path",
-                                "is_finished"
+                                "is_finished",
+                                "message",
+                                "tracker_status"
                             ]
                         ]),
                     )
@@ -405,6 +461,13 @@ impl Remote {
                         Some((num(&v["total_size"]) - num(&v["total_done"])).max(0.) as i64);
                     row.eta = seconds(v);
                     row.output = folder(v, "save_path");
+                    row.moving = status == "downloading";
+                    row.reason = if status == "failed" {
+                        v["message"].as_str().filter(|m| *m != "OK")
+                    } else {
+                        v["tracker_status"].as_str().filter(|m| m.contains("Error"))
+                    }
+                    .map(String::from);
                     updates.push(row)
                 }
             }
@@ -418,7 +481,8 @@ impl Remote {
                     .map_err(|_| RemoteError)?;
                 for v in decoded(response).await?.as_array().ok_or(RemoteError)? {
                     let progress = 100. * num(&v["progress"]);
-                    let status = match string(v, "state") {
+                    let state = string(v, "state");
+                    let status = match state {
                         "error" | "missingFiles" => "failed",
                         "moving" | "checkingDL" | "checkingUP" => "queued",
                         _ if progress >= 100. => "importing",
@@ -430,6 +494,22 @@ impl Remote {
                     row.remaining = v["amount_left"].as_i64();
                     row.eta = seconds(v).filter(|s| *s != 8640000);
                     row.output = v["content_path"].as_str().map(String::from);
+                    row.moving = matches!(
+                        state,
+                        "downloading" | "forcedDL" | "stalledDL" | "metaDL" | "forcedMetaDL"
+                    ) && status == "downloading";
+                    // The list has states but no messages.
+                    row.reason = match state {
+                        "missingFiles" => {
+                            Some("The downloaded files are missing from the client's folder.")
+                        }
+                        "stalledDL" => Some("No peer is sending data."),
+                        "metaDL" | "forcedMetaDL" => {
+                            Some("Still waiting for the torrent details from peers.")
+                        }
+                        _ => None,
+                    }
+                    .map(String::from);
                     updates.push(row)
                 }
             }
@@ -441,12 +521,19 @@ impl Remote {
                 .take()
                 .filter(|v| !v.is_empty())
                 .map(|v| mapped(&self.settings, v));
+            u.reason = u
+                .reason
+                .take()
+                .and_then(|text| reason::clean(&text, &self.settings));
+            if u.status == "failed" && u.reason.is_none() {
+                u.reason = Some(reason::fallback(&self.kind));
+            }
         }
         Ok(updates)
     }
 }
 impl Update {
-    fn new(id: &str, status: &'static str, progress: f64) -> Self {
+    pub(crate) fn new(id: &str, status: &'static str, progress: f64) -> Self {
         Self {
             id: id.into(),
             status,
@@ -454,6 +541,8 @@ impl Update {
             remaining: None,
             eta: None,
             output: None,
+            reason: None,
+            moving: false,
         }
     }
 }

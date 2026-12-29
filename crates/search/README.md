@@ -36,6 +36,14 @@ Queue checks have three further administrator endpoints.
 - POST `/api/v1/queue/deduplicate` with `{}` previews duplicate pairs on the same client with identical case-insensitive release titles and matching linked targets. Send one returned pair of `pauseId` and `keepId` to pause the less advanced transfer. Use **Resume** to reverse this action.
 - POST `/api/v1/queue/clear-failed` with an `ids` array of 1–200 failure IDs to archive those entries. Optional query parameter `severity` accepts `attention`, `routine` or `all`. In **Activity → Failed**, choose **Archived** and **Restore page** to restore entries, or include `restore: true` in the request. Archiving only changes the failure visibility flag.
 
+## Failed and stalled downloads
+
+A transfer is stalled when its client reports it as downloading but no data arrived for the configured time, two hours by default. Only time the monitor watched counts. Queued, paused, checking and post-processing downloads and those of an unreachable client are never stalled.
+
+- POST `/api/v1/queue/{id}/replace` works on a failed or stalled download. It takes the job out of the client and keeps its files, blocks the release for 90 days and grabs the best release that passes the same checks as an unattended search. NZBGet jobs are paused instead of removed. The response has an `outcome` of `grabbed`, `none`, `unavailable` or `unconfirmed` and a `message`. A second request during an attempt returns 409. If the client does not confirm the removal of a stalled job, nothing changes. A replaced failure moves to **Archived**.
+- GET and PUT `/api/v1/automation/recovery` hold `stallMinutes`, `autoRetry`, `maxAttempts` and `delayMinutes`. Automatic retries are off by default. They cover stalled downloads and failures of broken or incomplete releases that happen after they were switched on, never a full disk or a connection problem. Titles with a file are left alone. At most one retry runs per minute.
+
+Every attempt is a History event with its reason. `replace_download`, `grab_next` and `block_release` in this crate offer the same steps to other features, with or without a download.
 
 ## Download automation
 

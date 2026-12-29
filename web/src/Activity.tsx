@@ -27,6 +27,7 @@ import {
   Inbox,
   FolderSearch,
   Download,
+  Repeat2,
 } from 'lucide-react'
 import type { Api } from './api'
 import { useActivityCounts, type Counts } from './DownloadSummary'
@@ -36,6 +37,9 @@ import {
   type Entry,
   batchTargets,
   canControl,
+  canReplace,
+  duration,
+  replaceLabel,
   mediaTarget,
   filterTransfers,
   historyFilter,
@@ -87,7 +91,7 @@ function ActivityNavigation({
 }) {
   const review = location.hash.startsWith('#/tools/review')
   const outages = counts?.unreachable?.length ?? 0
-  const alert = counts && counts.failed + counts.stuckImporting + outages
+  const alert = counts && counts.failed + (counts.stalled ?? 0) + counts.stuckImporting + outages
   const queue = counts && counts.active + counts.importing + counts.failed + outages
   return (
     <>
@@ -163,6 +167,8 @@ const states: Record<string, [string, LucideIcon, string]> = {
   import_failed: ['Import failed', CircleAlert, 'red'],
   deleted: ['Deleted', Trash2, 'dim'],
   renamed: ['Renamed', FilePen, 'dim'],
+  stalled: ['Stalled', Clock3, 'amber'],
+  retry: ['Not replaced', CircleAlert, 'amber'],
   stuck: ['Import stalled', Clock3, 'amber'],
   info: ['In library', CircleCheck, 'dim'],
   warning: ['Skipped', ArrowRight, 'amber'],
@@ -191,6 +197,8 @@ export function EntryRow({
   change,
   archive,
   search,
+  replace,
+  replacing,
 }: {
   row: Entry
   admin: boolean
@@ -201,6 +209,8 @@ export function EntryRow({
   change: (endpoint: string, method?: string) => Promise<void>
   archive: (ids: string[]) => void
   search: (item: { target?: Target; title: string }) => void
+  replace?: (row: Entry) => void
+  replacing?: boolean
 }) {
   const media = mediaTarget(row.media)
   const source = row.title || row.sourceTitle
@@ -212,12 +222,25 @@ export function EntryRow({
   const failed = status === 'failed' || status.endsWith('_failed')
   const key = row.stuck
     ? 'stuck'
+    : row.stalled
+      ? 'stalled'
+      : row.data?.retry
+        ? 'retry'
     : status === 'failed' && (row.severity === 'info' || row.severity === 'warning')
       ? row.severity
       : status
   const [label, Icon, tone] = states[key] ?? [status.replaceAll('_', ' '), Clock3, 'dim']
+  const fixable = !!replace && manage && !archived && canReplace(row)
+  const looking = replacing || row.replacing
+  const find = () => search({ title: media?.query || title, target: media?.target })
   const error =
-    row.errorMessage ||
+    (row.stalled
+      ? admin
+        ? ['No progress for ' + duration(row.idleSeconds ?? 0) + '.', row.stallHint]
+            .filter(Boolean)
+            .join(' ')
+        : 'This download is not moving. An administrator can try another release.'
+      : row.errorMessage) ||
     (failed && typeof row.data?.error === 'string' ? row.data.error : null) ||
     (row.stuck
       ? 'No progress for over ten minutes.'
@@ -300,6 +323,42 @@ export function EntryRow({
           ) : (
             <p className="activity-error">{error}</p>
           ))}
+        {row.data?.replaces && (
+          <p className="activity-outcome">
+            {row.data.automatic ? 'Automatic retry. ' : ''}Replaces {row.data.replaces}:{' '}
+            {row.data.reason}
+          </p>
+        )}
+        {row.data?.retry && row.data.automatic && (
+          <p className="activity-outcome">Automatic retry</p>
+        )}
+        {fixable && !looking && row.recovery?.message && (
+          <p className="activity-outcome">{row.recovery.message}</p>
+        )}
+        {fixable && (
+          <div className="activity-fix">
+            <button
+              className="activity-swap"
+              disabled={busy || looking}
+              aria-label={replaceLabel(row) + ' · ' + title}
+              onClick={() => replace(row)}
+            >
+              <Repeat2 />
+              {looking ? 'Looking for another…' : replaceLabel(row)}
+            </button>
+            {/* A stalled download still holds its place in the queue. */}
+            {failed && (
+              <button
+                className="activity-find"
+                disabled={busy || looking}
+                aria-label={'Search again for ' + title}
+                onClick={find}
+              >
+                Choose a release
+              </button>
+            )}
+          </div>
+        )}
         {admin && importIssue && (
           <a className="activity-recovery" href="#/tools/imports">
             <FolderInput /> Inspect downloaded files <ArrowRight />
@@ -351,12 +410,12 @@ export function EntryRow({
             )}
           </>
         )}
-        {manage && failed && !archived && (media?.title || source) && (
+        {manage && failed && !fixable && !archived && (media?.title || source) && (
           <button
             className="icon activity-replace"
             title="Find another release"
             aria-label={'Search again for ' + title}
-            onClick={() => search({ title: media?.query || title, target: media?.target })}
+            onClick={find}
           >
             <Search />
             <span>Find releases</span>
@@ -525,6 +584,8 @@ export default function Activity({ request, writable, user }: Props) {
   const [notice, setNotice] = useState('')
   const [pendingSearch, setPendingSearch] = useState(false)
   useEffect(() => setPendingSearch(false), [term, tab])
+  const [replacing, setReplacing] = useState('')
+  const outcome = useRef<HTMLDivElement>(null)
   const [undo, setUndo] = useState<{ ids: string[]; restore: boolean } | { batch: string }>()
   const [result, setResult] = useState('')
   const [progress, setProgress] = useState('')
@@ -613,6 +674,23 @@ export default function Activity({ request, writable, user }: Props) {
   function change(endpoint?: string, method = 'POST', body?: object) {
     return run(async () => {
       if (endpoint) await request(endpoint, body, undefined, method)
+    })
+  }
+  function replace(row: Entry) {
+    if (!manage || busy) return
+    setReplacing(row.id)
+    void run(async () => {
+      const { message } = await request<{ message: string }>(
+        'queue/' + row.id + '/replace',
+        undefined,
+        undefined,
+        'POST'
+      )
+      setResult(message)
+    }).finally(() => {
+      setReplacing('')
+      // The row may be gone, so take the reader and the keyboard to what happened.
+      requestAnimationFrame(() => outcome.current?.focus())
     })
   }
   function batch(jobs: Entry[], action: 'pause' | 'resume') {
@@ -707,7 +785,8 @@ export default function Activity({ request, writable, user }: Props) {
   const render = (row: Entry) => (
     <EntryRow
       key={row.id}
-      {...{ row, manage, busy, archived, change, archive }}
+      {...{ row, manage, busy, archived, change, archive, replace }}
+      replacing={replacing === row.id}
       admin={user.isAdmin}
       scoped={!!scope || (history && !!term && !mediaTarget(row.media))}
       search={setSearch}
@@ -758,10 +837,16 @@ export default function Activity({ request, writable, user }: Props) {
       : undefined
   const focusTitle = scope?.key === 'tvShowId' ? entries[0]?.media?.tvShowTitle : focus?.title
   const imports = fullQueue && stats?.importing ? (importing.data?.data ?? []) : []
-  const stalled = imports.filter((i) => i.stuck)
+  const stuck = imports.filter((i) => i.stuck)
+  // Stalled transfers move up to what needs attention instead of showing twice.
+  const stalled = fullQueue ? entries.filter((row) => row.stalled) : []
+  const transfers = stalled.length ? entries.filter((row) => !row.stalled) : entries
   const moving = imports.filter((i) => !i.stuck)
   const issues =
-    (stats?.failed ?? 0) + (stats?.stuckImporting ?? 0) + (stats?.unreachable?.length ?? 0)
+    (stats?.failed ?? 0) +
+    stalled.length +
+    (stats?.stuckImporting ?? 0) +
+    (stats?.unreachable?.length ?? 0)
   const groups = new Map<string, Entry[]>()
   if (history)
     for (const entry of entries) {
@@ -914,7 +999,7 @@ export default function Activity({ request, writable, user }: Props) {
         </p>
       )}
       {(notice || progress || result) && (
-        <div className="activity-heading">
+        <div className="activity-heading" ref={outcome} tabIndex={-1}>
           <p role={notice ? 'alert' : 'status'}>{notice || progress || result}</p>
           {progress ? (
             <button
@@ -977,8 +1062,9 @@ export default function Activity({ request, writable, user }: Props) {
                   </div>
                 ))}
                 {!!stats.failed && attention.data?.data.map(render)}
-                {stalled.slice(0, 3).map(render)}
-                {stats.stuckImporting > 3 || stats.stuckImporting > stalled.length ? (
+                {stalled.map(render)}
+                {stuck.slice(0, 3).map(render)}
+                {stats.stuckImporting > 3 || stats.stuckImporting > stuck.length ? (
                   <a className="activity-note" href={queueHref('Importing')}>
                     {stats.stuckImporting} stalled imports <ArrowRight />
                   </a>
@@ -996,10 +1082,11 @@ export default function Activity({ request, writable, user }: Props) {
           )}
         </>
       )}
-      {overview && rows.data && (!!entries.length || !!selected) && (
+      {overview && rows.data && (!!transfers.length || !!selected) && (
         <Transfers
           key={selected}
-          {...{ entries, selected, manage, busy, batch, render }}
+          entries={transfers}
+          {...{ selected, manage, busy, batch, render }}
           admin={user.isAdmin}
         />
       )}

@@ -39,7 +39,7 @@ const destinations: Destination[] = [
     '/mediaservers',
   ],
   ['Users', 'Users & access', 'administrator permissions members household local network access login lan'],
-  ['Automation', 'Automation', 'downloads manual assisted automatic upgrades retry missing'],
+  ['Automation', 'Automation', 'downloads manual assisted automatic upgrades retry missing failed stalled block replace'],
   ['Storage', 'Storage', 'capacity copies duplicates largest disk space quality artwork'],
   ['System', 'Server health', 'system database status folders'],
   ['System', 'Scheduled tasks', 'system background jobs monitor', '/tasks'],

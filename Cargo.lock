@@ -740,6 +740,7 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-integrations",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

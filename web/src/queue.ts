@@ -11,6 +11,11 @@ export type Entry = {
   size?: string
   remaining?: string
   stuck?: boolean
+  stalled?: boolean
+  idleSeconds?: number
+  stallHint?: string
+  replacing?: boolean
+  recovery?: { outcome: string; message: string }
   severity?: string
   errorMessage?: string
   sourceTitle?: string
@@ -19,7 +24,15 @@ export type Entry = {
   eventType?: string
   coverUrl?: string
   quality?: string
-  data?: { error?: string; indexer?: string; filesImported?: number }
+  data?: {
+    error?: string
+    indexer?: string
+    filesImported?: number
+    retry?: boolean
+    replaces?: string
+    reason?: string
+    automatic?: boolean
+  }
   media?: {
     movieTitle?: string
     albumTitle?: string
@@ -141,6 +154,30 @@ export function historyFilter(row: Entry) {
   }
   const source = row.title || row.sourceTitle
   return source ? new URLSearchParams({ q: source.slice(0, 120) }).toString() : undefined
+}
+
+/** Failed and stalled transfers can be replaced. One whose title has a file needs nothing. */
+export function canReplace(row: Entry) {
+  return !row.eventType && (row.stalled || (row.status === 'failed' && row.severity !== 'info'))
+}
+
+/** Hamster can only pick a replacement for a single movie, episode, album or book. */
+export function replaceLabel(row: Entry) {
+  const media = row.media
+  const linked = media?.movieId || media?.albumId || media?.bookId || row.episodeId
+  if (!linked) return 'Block release'
+  return row.recovery ? 'Look again' : 'Block and try another'
+}
+
+export function duration(seconds: number) {
+  const minutes = Math.max(1, Math.floor(seconds / 60))
+  const [n, unit] =
+    minutes < 60
+      ? [minutes, 'minute']
+      : minutes < 1440
+        ? [Math.floor(minutes / 60), 'hour']
+        : [Math.floor(minutes / 1440), 'day']
+  return n + ' ' + unit + (n === 1 ? '' : 's')
 }
 
 const commands = ['sabnzbd', 'nzbget', 'transmission', 'qbittorrent', 'deluge']
