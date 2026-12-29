@@ -65,6 +65,10 @@
 .library-refinements button:hover {
   border-color: var(--accent);
 }
+.library-refine[data-active] {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--bg));
+}
 @container (min-width:951px) and (max-width:1070px) {
   .library-pick span {
     display: none;
@@ -98,17 +102,12 @@
   }
 }
 @container (max-width:410px) {
-  .library-collection .tabs:has(:nth-child(5)) > button {
-    flex-basis: 31%;
-    min-width: max-content;
-  }
   .library-collection .search {
     flex-basis: 145px;
   }
 }
 @container (max-width:340px) {
-  .library-refine svg,
-  .library-title:has(.subtabs :nth-child(3)) .library-pick span {
+  .library-refine svg {
     display: none;
   }
 }
@@ -324,12 +323,6 @@
   }
 }
 @container (max-width:520px) {
-  .library-collection .controls:has(.library-files):has(.select:not(.sort)) .library-files {
-    grid-column: 1/-1;
-  }
-  .library-collection .controls:has(.library-files):has(.select:not(.sort)) {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) auto;
-  }
   .library-collection .grid {
     gap: 14px 12px;
   }
@@ -807,4 +800,120 @@ dialog.trailer-player {
 .transfer-status progress::-moz-progress-bar,
 .watch-art progress::-moz-progress-bar {
   background: currentColor;
+}
+
+/* Phones: one row of search, Filters and Select, then the tabs, then covers.
+   App.tsx moves sorting, genre and layout into the Filters panel at this width. */
+@media (max-width: 639px) {
+  .library-collection .toolbar:has(.library-title) {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  /* The library tabs above already name a library without pages of its own. */
+  .library-title:not(:has(.subtabs)) {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .library-title .subtabs > :is(a, h1) {
+    height: 36px;
+    padding-inline: 12px;
+  }
+  .library-collection .toolbar:has(.library-title) > .search {
+    flex: 1 1 0;
+    width: auto;
+    max-width: none;
+  }
+  .library-collection .toolbar:has(.library-title) > :is(.search, button),
+  .library-collection .toolbar:has(.library-title) > .search input {
+    height: 44px;
+  }
+  .library-collection .search input {
+    padding-right: 8px;
+    text-overflow: ellipsis;
+  }
+  .library-collection .library-refine {
+    padding-inline: 10px;
+  }
+  .library-collection .library-select {
+    width: 44px;
+  }
+  .library-collection .choice-row {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    --fade-back: 0px;
+    --fade-next: 0px;
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--fade-back),
+      #000 calc(100% - var(--fade-next)),
+      transparent
+    );
+  }
+  .choice-row[data-back] {
+    --fade-back: 28px;
+  }
+  .choice-row[data-next] {
+    --fade-next: 28px;
+  }
+  .library-collection .choice-row > button {
+    flex: none;
+    height: 40px;
+  }
+  /* The row clips an outer ring. */
+  .choice-row > :focus-visible {
+    outline-offset: -2px;
+  }
+  .library-kinds {
+    margin-top: 6px;
+  }
+  .library-collection .tabs {
+    margin-block: 6px 10px;
+  }
+  .library-refinements:not([hidden]) {
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .library-refinements :is(select, button),
+  .library-refinements button:not(.library-reset) {
+    height: 40px;
+  }
+  .library-refinements label {
+    flex: 1 0 calc(50% - 4px);
+    min-width: 0;
+  }
+  .library-view {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .library-refinements .library-view button {
+    color: var(--ink);
+    background: var(--bg);
+    border: 1px solid var(--line);
+    padding-inline: 12px;
+  }
+  .library-refinements .library-view .toggle button {
+    width: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--dim);
+  }
+  .library-refinements .library-view .toggle [aria-pressed='true'] {
+    background: var(--bg);
+    color: var(--accent);
+  }
+  .library-refinements .library-view .library-files[aria-pressed='true'] {
+    color: var(--accent);
+    border-color: currentColor;
+  }
 }
