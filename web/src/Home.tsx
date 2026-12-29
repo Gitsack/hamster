@@ -2,6 +2,7 @@ import { HomeRows, Preview } from './HomeRows'
 import { StreamingBadges } from './StreamingBadges'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { NeedsYou, useFolderHealth } from './NeedsYou'
 import { BookOpen, ChevronRight, Disc3, Film, Tv } from 'lucide-react'
 import Recommendations from './Recommendations'
 import type { Context } from './Tools'
@@ -85,19 +86,9 @@ function Services({ context, summary }: { context: Context; summary?: Dashboard 
   const { request, user } = context
   // The setup checklist already lists these with a link to fix them.
   const setup = useSetup(request, user)
-  const health = useQuery({
-    queryKey: ['system', 'health-summary'],
-    queryFn: ({ signal }) =>
-      request<{ level: string; rootFolders: { name: string; status: string }[] }>(
-        'system/health-summary',
-        undefined,
-        signal
-      ),
-    enabled: user.isAdmin,
-    refetchInterval: 60000,
-  })
-  const problems = health.data?.rootFolders.filter((folder) => folder.status !== 'ok') ?? []
-  const warning = health.error || problems.length || !summary?.clients || !summary.indexers
+  // Needs you names the folders. This only says when the check itself fails.
+  const health = useFolderHealth(request, user.isAdmin)
+  const warning = health.error || !summary?.clients || !summary.indexers
   return (
     <section aria-label="Services">
       {health.error && (
@@ -105,11 +96,6 @@ function Services({ context, summary }: { context: Context; summary?: Dashboard 
           Health check unavailable
         </a>
       )}
-      {problems.map((folder, i) => (
-        <a key={i} href="#/tools/system" className="attention">
-          {folder.name} is unreachable · imports paused
-        </a>
-      ))}
       {summary && (
         <>
           {user.isAdmin && !summary.clients && !setup.missing('clients') && (
@@ -155,6 +141,7 @@ export default function Home({ context }: { context: Context }) {
     <section className="home" aria-label="Library overview">
       <div className="home-dashboard">
         {user.isAdmin && <SetupChecklist request={request} user={user} />}
+        {user.isAdmin && <NeedsYou context={context} stuck={summary?.stuck} />}
         <HomeRows
           context={context}
           recent={
@@ -181,7 +168,7 @@ export default function Home({ context }: { context: Context }) {
           <Recommendations compact request={request} writable={writable} user={user} />
         </HomeRows>
         <aside className="home-status" aria-label="Library status">
-          <DownloadSummary context={context} stuck={summary?.stuck ?? []} />
+          <DownloadSummary context={context} alerts={!user.isAdmin} />
           <section>
             <div className="home-heading">
               <h2>Library</h2>
