@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-from browser_helpers import check_width
+from browser_helpers import TIMEOUT, check_width
 
 BASE = 'http://127.0.0.1:43337/'
 
@@ -26,7 +26,7 @@ def load_checks():
 
 def watch_errors(page):
     errors = []
-    page.set_default_timeout(12000)
+    page.set_default_timeout(TIMEOUT)
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.on('response', lambda r: errors.append((r.url, r.status)) if r.status >= 400 and not r.url.endswith('/me') else None)
     return errors
