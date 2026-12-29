@@ -49,7 +49,7 @@ def check_calendar(page):
         # Everything is on the calendar until the user narrows it down.
         assert not only.is_checked()
         page.get_by_role('button', name='Previous month').click()
-        chip = page.locator('.release-entry').filter(has_text=title)
+        chip = page.get_by_title(title + ' · ')
         chip.wait_for()
         assert set(queries) == {'true'}, queries
 

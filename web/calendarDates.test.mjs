@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { key, monthGrid, calendarMatches, releaseStatus } from './src/calendarDates.ts'
+import { key, monthGrid, calendarMatches, episodeName, releaseStatus } from './src/calendarDates.ts'
 
 test('calendar grid contains complete local weeks across leap years and year boundaries', () => {
   const leap = monthGrid(new Date(2024, 1, 29))
@@ -39,4 +39,14 @@ test('calendar status separates overdue requests from upcoming and unrequested r
   assert.equal(status('2024-04-01'), 'upcoming')
   assert.equal(status('2024-04-01', { hasFile: true }), 'owned')
   assert.equal(status('2024-03-14', { hasFile: true, downloading: true }), 'downloading')
+})
+test('an episode is split from its show at the last episode number', () => {
+  const name = (title, mediaType = 'episode') => episodeName({ title, mediaType })
+  assert.deepEqual(name('Harbor - North - S01E02 - Low Tide - Part 2'), {
+    show: 'Harbor - North',
+    episode: 'S01E02 · Low Tide - Part 2',
+  })
+  assert.deepEqual(name('Harbor - S12E104 - '), { show: 'Harbor', episode: 'S12E104' })
+  assert.equal(name('Harbor'), undefined)
+  assert.equal(name('Harbor - S01E02 - Low Tide', 'movie'), undefined)
 })

@@ -1000,12 +1000,14 @@ function LibraryCard({
         movie.subtitle,
         movie.year,
         duration(movie.runtime),
-        movie.seasonCount
-          ? movie.seasonCount + ' season' + (movie.seasonCount === 1 ? '' : 's')
-          : null,
       ]
         .filter(Boolean)
         .join(' · ')
+  const seasons = movie.seasonCount
+    ? movie.seasonCount + ' season' + (movie.seasonCount === 1 ? '' : 's')
+    : ''
+  // Covers have room for the numbers only. The noun stays in the title and for screen readers.
+  const [, counted, noun] = (section === 'tvshows' && movie.progress?.match(/^(.*\d)( \D+)$/)) || []
   const extra = sortDetail(movie, sort, files)
   return (
     <div className="library-entry">
@@ -1019,7 +1021,19 @@ function LibraryCard({
         {pick && <span className="library-check">{picked && <Check />}</span>}
         <span className="library-caption">
           <strong title={movie.title}>{movie.title}</strong>
-          <span className="library-subtitle">{subtitle || '—'}</span>
+          <span
+            className="library-subtitle"
+            title={[subtitle, seasons].filter(Boolean).join(' · ') || undefined}
+          >
+            {seasons ? (
+              <>
+                <span>{subtitle}</span>
+                <span>{(subtitle && ' · ') + seasons}</span>
+              </>
+            ) : (
+              subtitle || '—'
+            )}
+          </span>
           <WatchedMark state={watch} />
           {extra && (
             <span className="library-sort-value" title={files ? movie.file?.path : extra}>
@@ -1047,7 +1061,12 @@ function LibraryCard({
               {Number(movie.rating).toFixed(1)}
             </span>
           )}
-          {movie.progress && !creator && <span>{movie.progress}</span>}
+          {movie.progress && !creator && (
+            <span title={movie.progress}>
+              {counted ?? movie.progress}
+              {noun && <span className="library-noun">{noun}</span>}
+            </span>
+          )}
         </span>
         {transfer ? (
           <span className="library-transfer">

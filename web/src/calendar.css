@@ -347,13 +347,21 @@
   background: var(--panel);
   border-radius: 50%;
 }
-.release-entry:has(.release-art) > span:last-child {
+.release-entry:has(.release-art) > span:last-child:not(.release-name) {
   white-space: normal;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow-wrap: normal;
   line-height: 1.35;
+}
+/* The show gets a line of its own, so its length never pushes the episode number out. */
+.release-entry > .release-name {
+  display: grid;
+  line-height: 1.35;
+}
+.release-name > span {
+  white-space: nowrap;
 }
 .calendar-inspector {
   min-width: 0;
