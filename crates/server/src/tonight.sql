@@ -10,6 +10,7 @@ WITH favorites AS (
  AND ($3='' OR strpos(lower(m.genres::text),lower($3))>0)
  AND NOT EXISTS (SELECT FROM recommendation_feedback f WHERE f.user_id=$1 AND f.media_type='movie'
   AND f.external_id=m.tmdb_id AND f.action='skipped')
+ AND NOT EXISTS (SELECT FROM user_watched w WHERE w.user_id=$1 AND w.kind='movie' AND w.item_id=m.id)
 )
 SELECT json_build_object('id',id,'title',title,'art',poster_url,'tmdbId',tmdb_id,'section','movies',
  'year',year,'runtime',runtime,'rating',rating,'fit',fit>0)
