@@ -6,7 +6,7 @@ Use the original Hamster 1.46.0 Compose directory, project name, PostgreSQL 16 v
 
 **Review local access before upgrading.** An enabled 1.x `localAccess` setting resumes password-free access on the LAN, including the oldest administrator if no member was selected. Check that any proxy forwards the actual client IP. Choose **Require sign-in** under **Settings → Users & access → Local network access** to disable it.
 
-Writable servers now need the `hamster_sessions` and `user_watched` tables. Both Compose configurations apply these additive migrations by default. If automatic migrations are off, back up first and run `hamster-server --migrate` with `HAMSTER_WRITABLE=true` before starting the new writer. Previous in-memory sessions cannot be imported. After the first sign-in, sessions survive rebuilds against the same database until expiry or revocation.
+Writable servers now need the `hamster_sessions`, `user_watched` and `problem_reports` tables. Both Compose configurations apply these additive migrations by default. If automatic migrations are off, back up first and run `hamster-server --migrate` with `HAMSTER_WRITABLE=true` before starting the new writer. Previous in-memory sessions cannot be imported. After the first sign-in, sessions survive rebuilds against the same database until expiry or revocation.
 
 Keep the same PostgreSQL volume and project name. Set `DB_PASSWORD` explicitly to the current password in `.env`. Do not generate a new one for an existing volume. Back up the database before enabling writes. Rust reads the existing accounts, password hashes and migration history. New installations use a native schema version and require a current image.
 

@@ -6,6 +6,7 @@ import type { Api } from './api'
 import type { ItemDetail } from './types'
 import { artworkUrl } from './artwork'
 import { useBookmark } from './Player'
+import { ReportItem } from './ReportProblem'
 import { preference } from './preferences'
 import { keyTurn, savedView, sideTurn, tapTurn, turned, type Turn, type View } from './reader'
 import './reader.css'
@@ -13,9 +14,9 @@ import './reader.css'
 /** Pages fetched before the reader needs them. */
 const AHEAD = 2
 
-type Props = { file: string; item: ItemDetail; request: Api; close: () => void }
+type Props = { file: string; item: ItemDetail; request: Api; report?: boolean; close: () => void }
 
-export default function Reader({ file, item, request, close }: Props) {
+export default function Reader({ file, item, request, report, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const frame = useRef<HTMLDivElement>(null)
   const { ready, page: bookmark, save } = useBookmark(file)
@@ -73,6 +74,7 @@ export default function Reader({ file, item, request, close }: Props) {
               <strong title={item.title}>{item.title}</strong>
               {item.creator && <small>{item.creator.title}</small>}
             </div>
+            {report && <ReportItem compact request={request} item={item} section="books" />}
             <button
               className="icon"
               aria-label="Reading options"

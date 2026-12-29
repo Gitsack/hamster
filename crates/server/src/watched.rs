@@ -141,7 +141,10 @@ async fn change(
 }
 
 // A read-only preview can run against a database that predates the table.
-fn or_empty(result: Result<Value, sqlx::Error>, empty: Value) -> Result<Json<Value>, StatusCode> {
+pub(crate) fn or_empty(
+    result: Result<Value, sqlx::Error>,
+    empty: Value,
+) -> Result<Json<Value>, StatusCode> {
     match result {
         Err(e)
             if e.as_database_error()

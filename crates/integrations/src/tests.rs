@@ -13,7 +13,9 @@ async fn mock() -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
             "/hook",
             post(|headers: HeaderMap, Json(body): Json<Value>| async move {
                 assert_eq!(headers["authorization"], "secret");
-                assert_eq!(body["eventType"], "grab");
+                let report = body["eventType"] == "problem.reported";
+                assert!(report || body["eventType"] == "grab");
+                assert_eq!(body["media"].get("detail").is_some(), report);
                 assert_eq!(body["media"]["title"], "Example");
                 assert!(body["media"].get("credential").is_none());
                 StatusCode::NO_CONTENT
@@ -22,7 +24,13 @@ async fn mock() -> (u16, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
         .route(
             "/notify",
             post(|Json(body): Json<Value>| async move {
-                assert!(body["content"].as_str().unwrap().contains("Example"));
+                assert!(
+                    [
+                        "Hamster · grab · Example",
+                        "Hamster · problem.reported · Example · Poor quality"
+                    ]
+                    .contains(&body["content"].as_str().unwrap())
+                );
                 StatusCode::OK
             }),
         )
@@ -153,10 +161,40 @@ async fn masked_updates_and_local_history() -> Result<(), sqlx::Error> {
         json!({"mediaType":"movies","title":"Example"}),
     )
     .await;
+    // Existing connections stay silent about reports until someone picks the event.
+    let report = json!({"mediaType":"tv","title":"Example","detail":"Poor quality"});
+    broadcast(&pool, "problem.reported", report.clone()).await;
+    for kind in [Webhook, Notification] {
+        let Json(list) = store::list(State(pool.clone()), Extension(kind))
+            .await
+            .unwrap();
+        let id = serde_json::from_value(list[0]["id"].clone()).unwrap();
+        let events = json!({"events":["grab","problem.reported"]});
+        let Json(saved) = store::save(&pool, kind, Some(id), events.clone())
+            .await
+            .unwrap();
+        assert_eq!(saved["events"], events["events"]);
+        assert_eq!(
+            log(&pool, kind, None)
+                .await
+                .unwrap()
+                .0
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    broadcast(&pool, "problem.reported", report).await;
     for kind in [Webhook, Notification] {
         let Json(rows) = log(&pool, kind, None).await.unwrap();
-        assert_eq!(rows.as_array().unwrap().len(), 1);
-        assert_eq!(rows[0]["success"], true);
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["success"] == true)
+        );
         assert!(!rows.to_string().contains("secret"));
         assert!(clear_log(&pool, kind, None, json!({})).await.is_err());
         assert_eq!(
@@ -176,7 +214,7 @@ async fn masked_updates_and_local_history() -> Result<(), sqlx::Error> {
                 .await
                 .unwrap()
                 .0["deleted"],
-            1
+            2
         );
         assert_eq!(log(&pool, kind, None).await.unwrap().0, json!([]));
     }
