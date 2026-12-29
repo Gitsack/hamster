@@ -108,13 +108,35 @@ try {
       [clientId, { localPath: env.HAMSTER_DOWNLOAD_ROOT }]
     )
     // Exercise a populated pre-versions schema in this disposable database only.
-    const run = (flag, expected, message) => {
-      const result = spawnSync(binary, [flag], { env, encoding: 'utf8', timeout: 15000 })
+    const run = (flag, expected, message, overrides = {}) => {
+      const result = spawnSync(binary, flag ? [flag] : [], { env: { ...env, ...overrides }, encoding: 'utf8', timeout: 15000 })
       assert.equal(result.status, expected, result.stderr)
       if (message) assert.match(result.stderr, message)
+      return result
+    }
+    // Scripts rely on exit status 0 and the leading "Hamster schema compatible" whenever a
+    // read-only server can start. Anything a writable server still needs must be named.
+    const checkReady = () => {
+      const { stdout, stderr } = run('--check', 0)
+      assert.equal(stdout, 'Hamster schema compatible\n')
+      assert.equal(stderr, '')
+    }
+    const checkPending = async (...tables) => {
+      for (const HAMSTER_WRITABLE of ['true', 'false']) {
+        const { stdout, stderr } = run('--check', 0, null, { HAMSTER_WRITABLE })
+        assert.equal(stdout, 'Hamster schema compatible with read-only mode\n')
+        assert.ok(stderr.includes(`Writable mode needs a migration. Missing tables: ${tables.join(', ')}.`), stderr)
+        assert.match(stderr, /Back up.*--migrate with HAMSTER_WRITABLE=true/)
+      }
+      // The check agrees with what each mode does on startup, and changed nothing.
+      run(null, 1, /Missing .+ table.*--migrate/, { HAMSTER_MIGRATE: 'false' })
+      await start({ HAMSTER_WRITABLE: 'false', HAMSTER_MIGRATE: 'false' })
+      await stop()
+      for (const table of tables)
+        assert.equal((await fresh.query('SELECT to_regclass($1) AS t', [table])).rows[0].t, null)
     }
     const count = async () => (await fresh.query('SELECT count(*)::int AS n FROM adonis_schema')).rows[0].n
-    run('--check', 0)
+    checkReady()
     assert.equal((await fresh.query("SELECT to_regclass('adonis_schema') AS t")).rows[0].t, null)
     const sessionTable = async () =>
       (await fresh.query("SELECT to_regclass('hamster_sessions') AS t")).rows[0].t
@@ -148,11 +170,13 @@ try {
         ALTER TABLE webhooks DROP COLUMN on_problem_reported;
         ALTER TABLE notification_providers DROP COLUMN on_problem_reported`)
     await dropAdded()
-    run('--check', 0)
+    await checkPending('user_watched', 'problem_reports')
     await fresh.query('DROP TABLE hamster_sessions')
+    await checkPending('hamster_sessions', 'user_watched', 'problem_reports')
     await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
     assert.equal(await fileIndexes(), 1)
     run('--migrate', 0)
+    checkReady()
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.equal(await fileIndexes(), 3)
     assert.deepEqual(await addedSchema(), expectedSchema)
@@ -167,7 +191,7 @@ try {
     run('--check', 1, /Ambiguous/)
     await fresh.query('DROP TABLE hamster_schema')
     await fresh.query('INSERT INTO adonis_schema(name,batch) SELECT unnest($1::text[]), 1', [history.trim().split(/\r?\n/)])
-    run('--check', 0)
+    await checkPending('hamster_sessions', 'user_watched', 'problem_reports')
     await fresh.query(`
       DROP TABLE media_versions, version_profiles;
       ALTER TABLE movie_files DROP COLUMN version_label;
@@ -196,7 +220,7 @@ try {
     await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
-    run('--check', 0)
+    checkReady()
     const { rows } = await fresh.query('SELECT password FROM users WHERE is_admin')
     const salt = Buffer.from(rows[0].password.split('$')[3], 'base64')
     assert.equal(salt.length, 16)
@@ -204,8 +228,8 @@ try {
   } finally {
     await fresh.end()
   }
-  async function start() {
-    server = spawn(binary, [], { env, stdio: 'inherit' })
+  async function start(overrides = {}) {
+    server = spawn(binary, [], { env: { ...env, ...overrides }, stdio: 'inherit' })
     for (let i = 0; i < 80; i++) {
       assert.equal(server.exitCode, null)
       if (await fetch(base + '/health').then((r) => r.ok).catch(() => false)) return
@@ -213,10 +237,13 @@ try {
     }
     throw new Error('Server did not start')
   }
-  async function restart() {
+  async function stop() {
     const stopped = once(server, 'exit')
     server.kill()
     await stopped
+  }
+  async function restart() {
+    await stop()
     await start()
   }
   await start()

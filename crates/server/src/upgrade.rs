@@ -123,7 +123,26 @@ async fn genre_names(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-pub async fn has_sessions(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+/// Additive tables that only a writable server requires, as (table, label).
+/// Startup and `--check` share this list so they cannot disagree.
+pub async fn missing_tables(
+    pool: &PgPool,
+) -> Result<Vec<(&'static str, &'static str)>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let mut missing = Vec::new();
+    if !has_sessions(&mut conn).await? {
+        missing.push(("hamster_sessions", "session"));
+    }
+    if !crate::watched::has_table(&mut conn).await? {
+        missing.push(("user_watched", "watched"));
+    }
+    if !crate::reports::has_table(&mut conn).await? {
+        missing.push(("problem_reports", "problem reports"));
+    }
+    Ok(missing)
+}
+
+async fn has_sessions(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT to_regclass('public.hamster_sessions') IS NOT NULL")
         .fetch_one(conn)
         .await
