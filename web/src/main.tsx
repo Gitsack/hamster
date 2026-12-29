@@ -93,6 +93,7 @@ function Library() {
         enabled,
         request,
         writable: capabilities.data?.writable ?? false,
+        ready: !capabilities.isPending,
         jobs: capabilities.data?.jobs ?? false,
         refresh: () => {
           void cache.invalidateQueries({ queryKey: ['library'] })

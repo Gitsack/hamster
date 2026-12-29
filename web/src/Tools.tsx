@@ -3,6 +3,7 @@ import { fileSize } from './FileRow'
 import { useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ReleaseDialog } from './ReleaseDialog'
+import { PlayAll } from './Player'
 import { reportsPath } from './ReportProblem'
 import { TvRemoval } from './TvRemoval'
 import {
@@ -64,6 +65,8 @@ const EditItem = lazy(() => import('./EditItem'))
 export type Context = {
   request: Api
   writable: boolean
+  /** False until the server has said whether it is writable. */
+  ready: boolean
   user: User
   jobs: boolean
   enabled: Section[]
@@ -356,7 +359,8 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
           const rect = trigger.current!.getBoundingClientRect()
           const above = rect.bottom > innerHeight - 310 && rect.top > innerHeight - rect.bottom
           const menu = e.currentTarget.style
-          menu.right = Math.max(12, innerWidth - rect.right) + 'px'
+          // The menu is up to 252px wide, which a button on the left leaves no room for.
+          menu.right = Math.max(12, Math.min(innerWidth - rect.right, innerWidth - 264)) + 'px'
           menu.top = above ? 'auto' : rect.bottom + 6 + 'px'
           menu.bottom = above ? innerHeight - rect.top + 6 + 'px' : 'auto'
           menu.maxHeight = Math.max(80, (above ? rect.top : innerHeight - rect.bottom) - 18) + 'px'
@@ -366,6 +370,7 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
             e.currentTarget.hidePopover()
         }}
       >
+        {section === 'tvshows' && <PlayAll item={item} />}
         {releases}
         {loaded && writable && !creator && (
           <Suspense fallback={<p role="status">Loading watchlist…</p>}>
@@ -453,7 +458,8 @@ export function Tools({ context, item, section }: ItemProps) {
   const { request, writable, user } = context
   const creator = section === 'authors' || section === 'artists'
   const [open, setOpen] = useState(false)
-  if (!user.isAdmin && (!writable || creator)) return null
+  const playAll = section === 'tvshows' && item.rows?.some((row) => row.media)
+  if (!user.isAdmin && (!writable || creator) && !playAll) return null
   const playable = item.media || item.downloadUrl || item.rows?.some((row) => row.media)
   const findReleases = user.isAdmin && (
     <button

@@ -23,7 +23,7 @@ export function continueRow(positions: Position[], next: NextEpisode[] = []): Ro
   })
   return [
     ...resumed,
-    ...next.filter((e) => !started.has(e.itemId)).map((e) => ({ ...e, next: true })),
+    ...next.filter((e) => !e.hidden && !started.has(e.itemId)).map((e) => ({ ...e, next: true })),
   ].sort((a, b) => active(b) - active(a))
 }
 

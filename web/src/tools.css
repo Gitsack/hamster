@@ -83,6 +83,10 @@ dialog.workspace[open] {
 .detail-controls .media-buttons .primary {
   order: -1;
 }
+/* Room for an episode number, so that little moves once it is known. */
+.show-play .primary {
+  min-width: 124px;
+}
 .detail-controls .detail-trailer-button {
   margin: 0;
 }
