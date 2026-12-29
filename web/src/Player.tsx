@@ -8,6 +8,9 @@ import { browserProbe, decodable } from './playable'
 import { isRemoteArtwork } from './artwork'
 import { chapterAt, chapterEnded, nextChapter, previousChapter } from './chapters'
 import { clock } from './clock'
+import { continueRow, minutes, type NextEpisode, type RowEntry } from './continuePlaying'
+import { parsePlace } from './epub'
+import { episodeCode } from './SeriesGuide'
 import { ChapterMarks, PlayerChapters, useChapters } from './PlayerChapters'
 import { isEpisode, PlayerUpNext, useAutoplay, useFollowing } from './PlayerUpNext'
 import { useMediaSession } from './mediaSession'
@@ -55,7 +58,14 @@ type Track = Media & {
   art?: string
 }
 type Queue = { tracks: Track[]; index: number; resume?: Bookmark }
-type Bookmark = { src: string; start: number; transcode: boolean; updated: number }
+// place is set for EPUBs, whose start is a percentage instead of a page.
+type Bookmark = {
+  src: string
+  start: number
+  transcode: boolean
+  updated: number
+  place?: string
+}
 const retention = 30 * 24 * 60 * 60 * 1000
 const validPath = (src: string) =>
   /^\/api\/v1\/playback\/(stream|movie|episode|audiobook|book)\/[a-zA-Z0-9_-]+$/.test(src)
@@ -72,7 +82,13 @@ const savedText = (text: unknown) => (typeof text === 'string' ? text.slice(0, 2
 // credential, query string or arbitrary URL received from another page.
 function historyFor(
   userId: string,
-  publish: (src: string, start: number, transcode: boolean, duration?: number) => void
+  publish: (
+    src: string,
+    start: number,
+    transcode: boolean,
+    duration?: number,
+    place?: string
+  ) => void
 ) {
   const key = 'hamster.playback.v1.' + userId
   let recent: Bookmark[] = []
@@ -92,7 +108,8 @@ function historyFor(
             fresh(b.updated) &&
             Number.isFinite(b.start) &&
             b.start > 0 &&
-            typeof b.transcode === 'boolean'
+            typeof b.transcode === 'boolean' &&
+            (b.place === undefined || !!parsePlace(b.place))
         )
         .slice(0, 50)
     }
@@ -170,17 +187,17 @@ function historyFor(
     played(src: string) {
       held.delete(src)
     },
-    mark(src: string, start: number, transcode: boolean, total = 0, ended = false) {
+    mark(src: string, start: number, transcode: boolean, total = 0, ended = false, place?: string) {
       if (!validPath(src) || !Number.isFinite(start) || (!ended && start < 1)) return
       if (held.has(src)) return
       // The server applies the same rule to mark a movie or episode as watched.
       const watched = /\/(movie|episode)\//.test(src) && total > 0 && start >= total * 0.9
       const finished = ended || watched
       recent = recent.filter((b) => b.src !== src)
-      if (!finished) recent.unshift({ src, start, transcode, updated: Date.now() })
+      if (!finished) recent.unshift({ src, start, transcode, updated: Date.now(), place })
       recent = recent.slice(0, 50)
       // A file that breaks off early is over, but it was not watched.
-      publish(src, finished && !watched ? 0 : start, transcode, total || undefined)
+      publish(src, finished && !watched ? 0 : start, transcode, total || undefined, place)
       // Finishing a book must not drop a queue of music.
       if (finished && saved?.tracks.at(-1)?.src === src && saved.index === saved.tracks.length - 1)
         saved = undefined
@@ -226,7 +243,10 @@ export function Playback({
   send.current = sync
   const [journal] = useState(() => {
     // Coalesce slow writes, retaining the final position after pause or completion.
-    const pending = new Map<string, { start: number; transcode: boolean; duration?: number }>()
+    const pending = new Map<
+      string,
+      { start: number; transcode: boolean; duration?: number; place?: string }
+    >()
     let writing = false
     async function flush() {
       writing = true
@@ -237,8 +257,10 @@ export function Playback({
         try {
           if (send.current) {
             await send.current('user/resume', { userId, kind, id, ...mark }, undefined, 'PUT')
-            void cache.invalidateQueries({ queryKey: ['resume', userId] })
-            if (mark.duration && mark.start >= mark.duration * 0.9)
+            const watched = !!mark.duration && mark.start >= mark.duration * 0.9
+            // Only a finished episode changes what comes next.
+            void cache.invalidateQueries({ queryKey: ['resume', userId], exact: !watched })
+            if (watched)
               void cache.invalidateQueries({ queryKey: ['watched', userId] })
           }
         } catch {
@@ -247,9 +269,9 @@ export function Playback({
       }
       writing = false
     }
-    return historyFor(userId, (src, start, transcode, duration) => {
+    return historyFor(userId, (src, start, transcode, duration, place) => {
       if (!send.current || !/\/[0-9a-f-]{36}$/i.test(src)) return
-      pending.set(src, { start, transcode, duration })
+      pending.set(src, { start, transcode, duration, place })
       if (!writing) void flush()
     })
   })
@@ -531,33 +553,54 @@ export function ReadButton({
   title: string
   row?: boolean
 }) {
-  const page = useContext(Commands)!.findPosition(readerPath(file))?.start
+  const mark = useContext(Commands)!.findPosition(readerPath(file))
+  const page = mark && bookPlace(mark)
   const label = page ? 'Continue' : 'Read'
   return (
     <button
       className={row ? 'icon' : 'primary'}
-      aria-label={label + ' ' + title + (page ? ' at page ' + page : '')}
-      title={page ? 'Continue at page ' + page : 'Read'}
+      aria-label={label + ' ' + title + (page ? ' at ' + page : '')}
+      title={page ? 'Continue at ' + page : 'Read'}
       onClick={() => (location.hash = readerRoute(book))}
     >
       <BookOpen />
       {!row && (
         <span>
           {label}
-          {page && <span className="resume-time"> page {page}</span>}
+          {page && <span className="resume-time"> {page}</span>}
         </span>
       )}
     </button>
   )
 }
 
+/** The page of a comic or PDF, or how much of an EPUB has been read. */
+const bookPlace = (mark: Pick<Bookmark, 'start' | 'place'>) =>
+  mark.place ? Math.round(mark.start) + '%' : 'page ' + mark.start
+
 /** Where the user stopped in a book, kept with the playback positions. */
 export function useBookmark(file: string) {
   const { journal, findPosition, positionsReady } = useContext(Commands)!
   const src = readerPath(file)
+  const mark = findPosition(src)
+  // Another device may have read on since this one last asked. Offline, open anyway.
+  const cache = useQueryClient()
+  const [asked, setAsked] = useState(false)
+  useEffect(() => {
+    const done = () => setAsked(true)
+    const limit = setTimeout(done, 3000)
+    void cache.invalidateQueries({ queryKey: ['resume'] }).then(done, done)
+    return () => clearTimeout(limit)
+  }, [cache])
   return {
-    ready: positionsReady,
-    page: findPosition(src)?.start,
+    ready: positionsReady && asked,
+    page: mark?.place ? undefined : mark?.start,
+    place: mark?.place,
+    /** The same for an EPUB, whose pages depend on the screen and the text size. */
+    savePlace: (percent: number, place: string, ended: boolean) => {
+      journal.played(src)
+      journal.mark(src, percent, false, 100, ended, place)
+    },
     // The first and the last page leave nothing to continue.
     save: (page: number, total: number) => {
       // Reading on after removing the bookmark by hand sets it again.
@@ -1195,7 +1238,15 @@ export type Position = {
   at: string
   start: number
   transcode: boolean
-  duration?: number
+  duration?: number | null
+  /** Set for episodes. */
+  show?: string | null
+  seasonNumber?: number | null
+  episodeNumber?: number | null
+  /** The show was removed from the dashboard after this position was saved. */
+  hidden?: boolean
+  /** Set for EPUBs, whose start is a percentage. */
+  place?: string
 }
 function playbackPath(i: Position) {
   return '/api/v1/playback/' + i.kind + '/' + i.id
@@ -1203,82 +1254,147 @@ function playbackPath(i: Position) {
 function newer(src: string, i: Position, local?: Bookmark) {
   return local && local.updated > Date.parse(i.at)
     ? local
-    : { src, start: i.start, updated: Date.parse(i.at), transcode: i.transcode }
+    : {
+        src,
+        start: i.start,
+        updated: Date.parse(i.at),
+        transcode: i.transcode,
+        place: i.place,
+      }
 }
+/** What a card says: the title, what exactly plays, and how it starts. */
+function cardText(i: RowEntry, start: number, place?: string) {
+  const code = i.show && i.seasonNumber != null && i.episodeNumber != null && episodeCode(i)
+  const left = i.duration && i.duration > start ? minutes(i.duration - start) : undefined
+  return {
+    name: code ? i.show! : i.title,
+    detail: code ? code + ' · ' + i.title : i.subtitle,
+    spoken: code ? [i.show, code, i.title].join(' ') : i.title,
+    status:
+      i.kind === 'book'
+        ? place
+          ? Math.round(start) + '% read'
+          : 'Page ' + start
+        : i.next
+          ? left
+          : left
+            ? left + ' left'
+            : 'At ' + clock(start),
+  }
+}
+
 export function ContinuePlaying({ context }: { context: Context }) {
   const { request, user, writable, enabled } = context
   const commands = useContext(Commands)!
+  const cache = useQueryClient()
   const [error, setError] = useState(false)
-  const { data, refetch } = useQuery({
+  const { data } = useQuery({
     queryKey: ['resume', user.id],
     enabled: writable,
     refetchInterval: 30000,
     queryFn: ({ signal }) => request<Position[]>('user/resume', undefined, signal),
   })
-  const items = data?.filter((i) => enabled.includes(i.section))
-  if (!items?.length) return null
+  // Refreshed together with the positions, which share the start of its key.
+  const { data: next, isLoading } = useQuery({
+    queryKey: ['resume', user.id, 'next'],
+    enabled: writable && enabled.includes('tvshows'),
+    refetchInterval: 60000,
+    queryFn: ({ signal }) => request<NextEpisode[]>('user/next', undefined, signal),
+  })
+  // A card that arrives late in front of the others would start out of view.
+  const row = isLoading || !data ? [] : continueRow(data, next)
+  const items = row.filter((i) => enabled.includes(i.section))
+
+  function play(i: RowEntry, resume?: Bookmark) {
+    if (i.kind === 'book') {
+      if (i.item) location.hash = readerRoute(i.item)
+      return
+    }
+    commands.play({
+      index: 0,
+      tracks: [
+        {
+          src: playbackPath(i),
+          title: i.title,
+          subtitle: i.subtitle || '',
+          kind: i.kind === 'stream' || i.kind === 'audiobook' ? 'audio' : 'video',
+          duration: i.duration ?? undefined,
+          art: i.art,
+        },
+      ],
+      resume,
+    })
+  }
+  // Removing a card takes the focused button with it. Stay in the row for keyboard users.
+  const neighbor = useRef<Element>(null)
+  useEffect(() => {
+    if (!neighbor.current || document.activeElement !== document.body) return
+    neighbor.current.querySelector('button')?.focus()
+    neighbor.current = null
+  })
+  async function remove(i: RowEntry, card: HTMLLIElement | null) {
+    neighbor.current = card?.nextElementSibling ?? card?.previousElementSibling ?? null
+    setError(false)
+    try {
+      await request(
+        'user/resume',
+        {
+          userId: user.id,
+          id: i.id,
+          kind: i.kind,
+          start: 0,
+          transcode: false,
+          hide: i.kind === 'episode',
+        },
+        undefined,
+        'PUT'
+      )
+      commands.journal.remove(playbackPath(i))
+      await cache.invalidateQueries({ queryKey: ['resume', user.id] })
+    } catch {
+      neighbor.current = null
+      setError(true)
+    }
+  }
+
+  if (!items.length) return null
   return (
     <>
       <DetailStrip variant="recent" title="Continue playing">
         {items.map((i) => {
           const src = playbackPath(i)
-          const local = commands.journal.find(src)
-          const resume = newer(src, i, local)
-          const place = i.kind === 'book' ? 'page ' + resume.start : clock(resume.start)
+          const resume = i.next ? undefined : newer(src, i, commands.journal.find(src))
+          const start = resume?.start ?? 0
+          const { name, detail, spoken, status } = cardText(i, start, resume?.place)
+          const place = i.kind === 'book' ? bookPlace({ start, place: resume?.place }) : clock(start)
           return (
             <li key={src} className="home-continue">
               <button
                 className="resume-title"
-                aria-label={'Resume ' + i.title + ' at ' + place}
-                onClick={() => {
-                  if (i.kind === 'book') {
-                    if (i.item) location.hash = readerRoute(i.item)
-                    return
-                  }
-                  commands.play({
-                    index: 0,
-                    tracks: [
-                      {
-                        src,
-                        title: i.title,
-                        subtitle: i.subtitle || '',
-                        kind: i.kind === 'stream' || i.kind === 'audiobook' ? 'audio' : 'video',
-                        duration: i.duration ?? undefined,
-                        art: i.art,
-                      },
-                    ],
-                    resume,
-                  })
-                }}
+                aria-label={
+                  i.next
+                    ? 'Play next episode ' + spoken
+                    : 'Resume ' + spoken + ' at ' + place + (i.duration && i.kind !== 'book' ? ', ' + status : '')
+                }
+                title={[name, detail].filter(Boolean).join(' · ')}
+                onClick={() => play(i, resume)}
               >
                 <CatalogCover section={i.section} src={i.art} />
                 {i.kind === 'book' ? <BookOpen /> : <Play />}
-                {i.duration && i.duration > 0 ? (
-                  <progress max={i.duration} value={resume.start} />
+                {i.next ? (
+                  <span className="resume-next">Next episode</span>
+                ) : i.duration && i.duration > 0 ? (
+                  <progress max={i.duration} value={start} />
                 ) : null}
-                <strong>{i.title}</strong>
-                <small>
-                  {i.kind === 'book' ? 'Page ' + resume.start : place} · {i.subtitle || 'Resume'}
-                </small>
+                <strong>{name}</strong>
+                {detail && <small>{detail}</small>}
+                {status && <small>{status}</small>}
               </button>
               <button
                 className="icon"
-                aria-label={'Remove ' + i.title + ' from Continue playing'}
-                onClick={async () => {
-                  setError(false)
-                  try {
-                    await request(
-                      'user/resume',
-                      { userId: user.id, id: i.id, kind: i.kind, start: 0, transcode: false },
-                      undefined,
-                      'PUT'
-                    )
-                    commands.journal.remove(src)
-                    await refetch()
-                  } catch {
-                    setError(true)
-                  }
-                }}
+                aria-label={'Remove ' + name + ' from Continue playing'}
+                title="Remove from Continue playing"
+                onClick={(event) => void remove(i, event.currentTarget.closest('li'))}
               >
                 <X />
               </button>

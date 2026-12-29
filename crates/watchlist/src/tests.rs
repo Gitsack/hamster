@@ -312,6 +312,7 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
         "artists",
         "tracks",
         "downloads",
+        "users",
     ] {
         sqlx::query(&format!(
             "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES)"
@@ -391,6 +392,7 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
     assert_eq!(page["defaults"]["qualityProfileId"], json!(generic));
     let member = lookup(&pool, Uuid::new_v4(), "movies", &["1"]).await;
     assert_eq!(member["defaults"], Value::Null);
+    members_only_see_their_own_requests(&pool).await?;
 
     let show: Uuid = sqlx::query_scalar(
         "INSERT INTO tv_shows(title,tmdb_id,created_at) VALUES('Skyline','10',now()) RETURNING id",
@@ -432,6 +434,62 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
     let authors = lookup(&pool, Uuid::nil(), "authors", &["/authors/OL1A"]).await;
     assert_eq!(authors["items"]["/authors/OL1A"]["status"], "partial");
     pool.close().await;
+    Ok(())
+}
+
+async fn members_only_see_their_own_requests(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let album: Uuid = sqlx::query_scalar(
+        "INSERT INTO albums(title,artist_id,musicbrainz_release_group_id,created_at)
+        VALUES('Encore',gen_random_uuid(),'0b6c4f8e-3c5a-4d3e-9a43-6c5b8d6a1f20',now()) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await?;
+    sqlx::query("INSERT INTO users(id,email,password,created_at) VALUES($1,'a@example.invalid','',now()),($2,'b@example.invalid','',now())")
+        .bind(a).bind(b).execute(pool).await?;
+    // Movie 3 is in the library without a file, movie 7 is unknown. The album request
+    // was made from its library page, so it carries the local ID.
+    sqlx::query("INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,title,created_at) VALUES
+        ($1,'movie','3','requested','Film',now()),($1,'movie','7','requested','Wish',now()),
+        ($1,'movie','4','requested','Film',now()),($1,'movie','8','interested','Saved',now()),
+        ($1,'album',$2,'requested','Encore',now())")
+        .bind(a).bind(album.to_string()).execute(pool).await?;
+    let ids = ["2", "3", "4", "5", "7", "8"];
+    let mine = lookup(pool, a, "movies", &ids).await["items"].clone();
+    let state = |items: &Value, id: &str| {
+        (
+            items[id]["status"].as_str().unwrap_or("-").to_owned(),
+            items[id]["request"].as_str().unwrap_or("-").to_owned(),
+        )
+    };
+    let is = |status: &str, request: &str| (status.to_owned(), request.to_owned());
+    assert_eq!(state(&mine, "2"), is("requested", "-"));
+    assert_eq!(state(&mine, "3"), is("requested", "pending"));
+    assert_eq!(state(&mine, "4"), is("downloading", "approved"));
+    assert!(mine["4"]["downloadId"].is_string());
+    assert_eq!(state(&mine, "7"), is("requested", "pending"));
+    // Saving is private and is not a request. Somebody else's request stays private too.
+    assert!(mine.get("5").is_none() && mine.get("8").is_none(), "{mine}");
+    let theirs = lookup(pool, b, "movies", &ids).await["items"].clone();
+    assert_eq!(state(&theirs, "3"), is("missing", "-"));
+    assert_eq!(state(&theirs, "4"), is("downloading", "-"));
+    assert_eq!(theirs["4"]["downloadId"], Value::Null);
+    assert!(theirs.get("7").is_none(), "{theirs}");
+    // Administrators keep seeing every request, without the personal field.
+    let admin = lookup(pool, Uuid::nil(), "movies", &ids).await["items"].clone();
+    assert_eq!(admin["7"]["status"], "requested");
+    assert!(admin["7"].get("request").is_none(), "{admin}");
+    let key = "0b6c4f8e-3c5a-4d3e-9a43-6c5b8d6a1f20";
+    let albums = lookup(pool, a, "albums", &[key]).await["items"].clone();
+    assert_eq!(state(&albums, key), is("requested", "pending"));
+    sqlx::query(include_str!("decline.sql"))
+        .bind("movie")
+        .bind("7")
+        .bind(None::<i32>)
+        .execute(pool)
+        .await?;
+    let mine = lookup(pool, a, "movies", &["7"]).await["items"].clone();
+    assert_eq!(state(&mine, "7"), is("missing", "declined"));
     Ok(())
 }
 

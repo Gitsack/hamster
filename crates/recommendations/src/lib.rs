@@ -271,7 +271,7 @@ async fn store_feedback(
     if changed.rows_affected() == 0 {
         return Err((
             StatusCode::CONFLICT,
-            Json(json!({"error":"Already requested. Manage your request in Watchlist."})),
+            Json(json!({"error":"Already requested. Manage your request in Requests."})),
         ));
     }
     sqlx::query("UPDATE for_you_pools SET stale=true WHERE user_id=$1 AND media_type=$2")

@@ -35,6 +35,17 @@ pub(super) fn label(files: i32, total: i32, wanted: bool, downloading: bool) -> 
     }
 }
 
+/// Key, entry, files on disk, files expected, wanted, transfer, and the member's own request.
+type Row = (
+    String,
+    Option<Uuid>,
+    i32,
+    i32,
+    bool,
+    Option<Uuid>,
+    Option<String>,
+);
+
 pub(super) async fn lookup(
     Extension(user): Extension<User>,
     State(pool): State<PgPool>,
@@ -51,24 +62,27 @@ pub(super) async fn lookup(
     {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    let rows = sqlx::query_as::<_, (String, Option<Uuid>, i32, i32, bool, Option<Uuid>)>(
-        include_str!("status.sql"),
-    )
-    .bind(section)
-    .bind(&ids)
-    .fetch_all(&pool)
-    .await
-    .map_err(db)?;
+    let rows = sqlx::query_as::<_, Row>(include_str!("status.sql"))
+        .bind(section)
+        .bind(&ids)
+        .bind(user.id)
+        .bind(user.is_admin)
+        .fetch_all(&pool)
+        .await
+        .map_err(db)?;
     let mut items = serde_json::Map::new();
-    for (key, id, files, total, wanted, download) in rows {
-        if id.is_none() && !wanted {
+    for (key, id, files, total, wanted, download, request) in rows {
+        if id.is_none() && !wanted && request.is_none() {
             continue;
         }
-        items.insert(
-            key,
-            json!({"status":label(files,total,wanted,download.is_some()),"libraryId":id,
-                "downloadId":download,"files":files,"total":total}),
-        );
+        // Members can only follow a transfer they asked for.
+        let transfer = download.filter(|_| user.is_admin || request.is_some());
+        let mut item = json!({"status":label(files,total,wanted,download.is_some()),"libraryId":id,
+                "downloadId":transfer,"files":files,"total":total});
+        if !user.is_admin {
+            item["request"] = json!(request);
+        }
+        items.insert(key, item);
     }
     // The same order household approvals use: the admin's saved default, then the
     // most specific and oldest compatible profile and folder.

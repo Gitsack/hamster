@@ -87,6 +87,10 @@ dialog.reader {
   /* Taps turn pages. Double-tap zoom would delay each of them. */
   touch-action: manipulation;
 }
+/* Sideways swipes turn pages too. */
+.reader-stage:not(.strip, .scrolling) {
+  touch-action: pan-y pinch-zoom;
+}
 .reader-page {
   position: relative;
 }
@@ -150,6 +154,154 @@ dialog.reader {
   padding: 24px;
   text-align: center;
   color: var(--dim);
+}
+/* Ebooks. The bars lie over two strips that hold the running title and the progress, so
+   showing them never moves the text. */
+.reader-over {
+  display: contents;
+}
+.overlaid .reader-over {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  height: 0;
+  z-index: 2;
+}
+.overlaid .reader-over:last-child {
+  justify-content: flex-end;
+}
+.overlaid .reader-over > * {
+  flex: none;
+}
+.overlaid .reader-options {
+  max-height: 60dvh;
+  overflow: auto;
+}
+.reader-running {
+  flex: none;
+  height: 49px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 0 16px;
+  background: var(--bg);
+  color: var(--dim);
+  font-size: 12px;
+}
+.reader-running span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reader-running .reader-percent {
+  font: 12px var(--mono);
+}
+.reader-back {
+  flex: none;
+  height: 32px;
+  font-size: 12px;
+}
+[data-paper] {
+  --reading-serif: 'Iowan Old Style', Charter, 'Bitstream Charter', Georgia, 'Noto Serif', serif;
+  --reading-sans: var(--sans);
+  color: var(--ink);
+}
+[data-paper='light'],
+[data-paper='sepia'] {
+  color-scheme: light;
+}
+[data-paper='dark'] {
+  color-scheme: dark;
+  --bg: #161618;
+  --ink: #d6d6da;
+}
+[data-paper='sepia'] {
+  --bg: #f6ecd8;
+  --panel: #efe3ca;
+  --tray: #e7d9bc;
+  --line: #d8c8a6;
+  --ink: #43341f;
+  --dim: #6d5a3d;
+  --accent: #7a3e12;
+}
+.reader-text {
+  background: var(--bg);
+}
+.reader-text.paged {
+  overflow: hidden;
+}
+.reader-text.paged .reader-flow {
+  height: 100%;
+  column-fill: auto;
+}
+.reader-text.scrolling .reader-flow {
+  padding: 8px 0 24px;
+}
+.reader-text > .reader-notice {
+  position: absolute;
+  inset: 0;
+}
+.reader-end {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 1px;
+}
+.reader-next {
+  display: flex;
+  margin: 16px auto 40px;
+}
+.reader-contents {
+  position: absolute;
+  z-index: 1;
+  inset: calc(49px + env(safe-area-inset-top)) 0 calc(49px + env(safe-area-inset-bottom)) auto;
+  width: min(100%, 400px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+.reader-contents ol {
+  margin: 0;
+  padding: 8px 0;
+  list-style: none;
+}
+.reader-contents button {
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  justify-content: flex-start;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 400;
+}
+.reader-contents button:hover {
+  background: var(--tray);
+}
+.reader-contents [aria-current] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.reader-contents button:focus-visible {
+  outline-offset: -3px;
+}
+.reader-choice output {
+  min-width: 28px;
+  text-align: center;
+  font: 12px var(--mono);
+  color: var(--ink);
+}
+.reader-choice [aria-disabled='true'] {
+  opacity: 0.4;
+}
+.reader-notice .reader-choice {
+  justify-content: center;
 }
 @media (prefers-reduced-motion: reduce) {
   .reader-page[aria-busy='true']::before {

@@ -2,6 +2,7 @@
 //! except album artwork and playlists. Only the database chooses paths.
 mod chapters;
 mod cover;
+mod epub;
 pub mod file;
 mod hls;
 mod music;
@@ -37,6 +38,9 @@ pub fn router() -> Router<PgPool> {
         .route("/playback/artwork/{section}/{id}", get(cover::serve))
         .route("/playback/book/{id}/pages", get(pages::count))
         .route("/playback/book/{id}/pages/{number}", get(pages::page))
+        .route("/playback/book/{id}/epub", get(epub::structure))
+        .route("/playback/book/{id}/epub/text/{*path}", get(epub::text))
+        .route("/playback/book/{id}/epub/image/{*path}", get(epub::image))
         .route("/files/{kind}/{id}/download", get(download))
 }
 

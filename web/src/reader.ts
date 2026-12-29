@@ -2,9 +2,12 @@
 export type View = { layout: 'pages' | 'strip'; rtl: boolean; fit: 'page' | 'width' }
 export type Turn = 'next' | 'previous' | 'first' | 'last'
 
-/** Formats the server splits into pages (crates/playback/src/pages.rs). */
+/** Formats the server splits into pages (crates/playback/src/pages.rs), and EPUB (epub.rs). */
 export function readable(path?: string | null) {
-  return /\.(cbz|cbr|cb7|pdf)$/i.test(path ?? '')
+  return /\.(cbz|cbr|cb7|pdf)$/i.test(path ?? '') || isEpub(path)
+}
+export function isEpub(path?: string | null) {
+  return /\.epub$/i.test(path ?? '')
 }
 
 /** The saved choice for a series. Manga reads right to left until told otherwise. */
@@ -40,4 +43,10 @@ export function tapTurn(x: number, width: number, rtl: boolean): Turn | undefine
 export function turned(page: number, turn: Turn, total: number) {
   const to = { next: page + 1, previous: page - 1, first: 1, last: total }[turn]
   return Math.min(total, Math.max(1, to))
+}
+
+/** A quick, mostly sideways swipe moves the page along with the finger. */
+export function swipeTurn(dx: number, dy: number, ms: number, rtl: boolean): Turn | undefined {
+  if (ms > 700 || Math.abs(dx) < 45 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+  return sideTurn(dx < 0 ? 'right' : 'left', rtl)
 }
