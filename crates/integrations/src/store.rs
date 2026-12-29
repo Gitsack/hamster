@@ -252,7 +252,7 @@ pub(super) async fn save(pool: &PgPool, kind: Kind, id: Option<Uuid>, b: Value) 
             .map(|(i, (_, col))| format!("{col}=${}", i + 2))
             .collect::<Vec<_>>();
         if kind == Webhook {
-            sets.push("events=$11".into())
+            sets.push(format!("events=${}", EVENTS.len() + 2))
         }
         let sql = format!("UPDATE {} SET {} WHERE id=$1", kind.table(), sets.join(","));
         let mut q = sqlx::query(&sql).bind(id);

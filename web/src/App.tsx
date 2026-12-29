@@ -54,6 +54,7 @@ import './library.css'
 import { Sheet } from './Sheet'
 import Episodes from './Episodes'
 import { RefreshShow } from './TvRemoval'
+import { OpenReports, ReportItem, useOpenReports } from './ReportProblem'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
 import { SettingsFinder } from './SettingsFinder'
@@ -122,7 +123,9 @@ function LibraryNav({
   page,
   close,
   logout,
+  reports,
 }: Pick<Props, 'page'> & {
+  reports: number
   library: string
   user: NonNullable<Props['user']>
   close: () => void
@@ -152,6 +155,7 @@ function LibraryNav({
       >
         <Icon />
         <span>{label}</span>
+        {key === 'Activity' && <OpenReports count={reports} />}
       </a>
     )
   }
@@ -668,6 +672,10 @@ function Details({
           overview={data.overview}
           request={request}
           tmdbId={data.tmdbId}
+          notice={
+            context?.writable &&
+            item && <ReportItem request={context.request} item={item} section={section} />
+          }
           contents={
             item &&
             (section === 'tvshows' ? (
@@ -738,6 +746,7 @@ function Details({
             file={item.readerFile}
             item={item}
             request={request}
+            report={context?.writable}
             close={() => {
               if (moved) history.back()
               else location.replace('#/' + section + '/' + encodeURIComponent(id))
@@ -1624,6 +1633,7 @@ export default function App({
     window.scrollTo(0, 0)
   }, [page, section])
   const library = useLastLibrary({ section, enabled, page })
+  const reports = useOpenReports(context?.request, user)
   const [scanning, setScanning] = useState(false)
   const views = useRef<Views>({})
   const [items, setItems] = useState<LibraryItem[]>([])
@@ -1646,6 +1656,7 @@ export default function App({
     <LibraryNav
       library={library}
       user={user}
+      reports={reports}
       page={page}
       close={() => drawer.current?.close()}
       logout={() => logout().catch((err) => setFailure(message(err)))}

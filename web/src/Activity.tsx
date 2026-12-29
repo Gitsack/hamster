@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RefreshCw,
+  Flag,
   History,
   ListVideo,
   FolderInput,
@@ -45,6 +46,7 @@ import {
 } from './queue'
 import { ReleaseDialog } from './ReleaseDialog'
 import { useSetup } from './SetupChecklist'
+import { OpenReports, reportsPath, useOpenReports } from './ReportProblem'
 import type { User, Target } from './types'
 import './activity.css'
 
@@ -73,19 +75,22 @@ function queueHref(view: (typeof queueViews)[number]) {
 
 export function ImportNavigation({ request, user }: Pick<Props, 'request' | 'user'>) {
   const counts = useActivityCounts(request, user)
-  return <ActivityNavigation tab="Imports" user={user} counts={counts.data} />
+  return <ActivityNavigation tab="Imports" user={user} counts={counts.data} request={request} />
 }
 
-function ActivityNavigation({
+export function ActivityNavigation({
+  request,
   user,
   tab,
   counts,
 }: {
+  request: Api
   user: User
-  tab: 'Queue' | 'Imports' | 'History'
+  tab: 'Queue' | 'Imports' | 'History' | 'Reports'
   counts?: Counts
 }) {
   const review = location.hash.startsWith('#/tools/review')
+  const reports = useOpenReports(request, user)
   const outages = counts?.unreachable?.length ?? 0
   const alert = counts && counts.failed + counts.stuckImporting + outages
   const queue = counts && counts.active + counts.importing + counts.failed + outages
@@ -107,6 +112,11 @@ function ActivityNavigation({
         <a href={historyPath} aria-current={tab === 'History' ? 'page' : undefined}>
           <History />
           History
+        </a>
+        <a href={reportsPath} aria-current={tab === 'Reports' ? 'page' : undefined}>
+          <Flag />
+          {user.isAdmin ? 'Reports' : 'My reports'}
+          <OpenReports count={reports} />
         </a>
       </nav>
       {tab === 'Imports' && user.isAdmin && (
@@ -810,7 +820,12 @@ export default function Activity({ request, writable, user }: Props) {
   return (
     <section className="activity-panel">
       <div className="activity-controls">
-        <ActivityNavigation tab={history ? 'History' : 'Queue'} user={user} counts={stats} />
+        <ActivityNavigation
+          tab={history ? 'History' : 'Queue'}
+          user={user}
+          counts={stats}
+          request={request}
+        />
         <div className="activity-sync">
           {!history && rows.dataUpdatedAt > 0 && (
             <small>

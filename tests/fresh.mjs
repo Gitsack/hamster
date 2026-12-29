@@ -125,22 +125,28 @@ try {
         )
       ).rows[0].i.length
     assert.equal(await fileIndexes(), 3)
-    // The table in schema.sql and the upgrade must stay identical.
-    const watchedTable = async () =>
+    // The tables in schema.sql and the upgrades must stay identical.
+    const tableDefinition = async (table) =>
       (
         await fresh.query(`
           SELECT a.attname AS name, format_type(a.atttypid,a.atttypmod) AS def, a.attnotnull AS required,
             pg_get_expr(d.adbin,d.adrelid) AS value
           FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
-          WHERE a.attrelid=to_regclass('user_watched') AND a.attnum>0
+          WHERE a.attrelid=to_regclass($1) AND a.attnum>0 AND NOT a.attisdropped
           UNION ALL SELECT conname, pg_get_constraintdef(oid), NULL, NULL FROM pg_constraint
-          WHERE conrelid=to_regclass('user_watched')
-          UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename='user_watched'
-          ORDER BY 1, 2`)
+          WHERE conrelid=to_regclass($1)
+          UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename=$1
+          ORDER BY 1, 2`, [table])
       ).rows
-    const watchedSchema = await watchedTable()
-    assert.ok(watchedSchema.length > 10)
-    await fresh.query('DROP TABLE user_watched')
+    const added = ['user_watched', 'problem_reports', 'webhooks', 'notification_providers']
+    const addedSchema = async () => Promise.all(added.map(tableDefinition))
+    const expectedSchema = await addedSchema()
+    assert.ok(expectedSchema.every((rows) => rows.length > 10))
+    const dropAdded = () =>
+      fresh.query(`DROP TABLE user_watched, problem_reports;
+        ALTER TABLE webhooks DROP COLUMN on_problem_reported;
+        ALTER TABLE notification_providers DROP COLUMN on_problem_reported`)
+    await dropAdded()
     run('--check', 0)
     await fresh.query('DROP TABLE hamster_sessions')
     await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
@@ -148,8 +154,9 @@ try {
     run('--migrate', 0)
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.equal(await fileIndexes(), 3)
-    assert.deepEqual(await watchedTable(), watchedSchema)
-    await fresh.query('DROP TABLE hamster_sessions, user_watched')
+    assert.deepEqual(await addedSchema(), expectedSchema)
+    await fresh.query('DROP TABLE hamster_sessions')
+    await dropAdded()
     await fresh.query('UPDATE hamster_schema SET version=67')
     run('--migrate', 1, /Unsupported/)
     await fresh.query('UPDATE hamster_schema SET version=66')
@@ -184,7 +191,7 @@ try {
     run('--migrate', 0)
     assert.equal(await count(), 66)
     assert.equal(await sessionTable(), 'hamster_sessions')
-    assert.deepEqual(await watchedTable(), watchedSchema)
+    assert.deepEqual(await addedSchema(), expectedSchema)
     await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
@@ -371,6 +378,31 @@ try {
   )
   await api('movies/' + movie.id, { monitored: true }, 'PUT')
   assert.equal((await api('movies/' + movie.id)).monitored, true)
+  // Members report problems and see only their own. The inbox is for administrators.
+  {
+    const asMember = (await api('login', { email: memberEmail, password })).token
+    const send = (session, reason, note) =>
+      api('reports', { section: 'movies', id: movie.id, reason, note }, 'POST', 200, session)
+    const own = await send(asMember, 'subtitles', 'Too late')
+    assert.equal((await send(asMember, 'subtitles')).merged, true)
+    await send(token, 'details')
+    await api('reports', { section: 'movies', id: movie.id, reason: 'nope' }, 'POST', 422, asMember)
+    for (const path of ['reports', 'reports?resolved=true', 'reports/count'])
+      await api(path, undefined, 'GET', 403, asMember)
+    for (const path of ['reports/resolve', 'reports/reopen'])
+      await api(path, { ids: [own.id] }, 'POST', 403, asMember)
+    assert.equal((await api('reports/count')).open, 1)
+    const inbox = await api('reports')
+    assert.equal(inbox.total, 2)
+    assert.deepEqual(inbox.items.map((r) => r.reporter).sort(), [email, memberEmail].sort())
+    await api('reports/resolve', { ids: [own.id], reply: 'Fixed.' })
+    const mine = await api('me/reports', undefined, 'GET', 200, asMember)
+    assert.deepEqual(
+      mine.items.map((r) => [r.id, r.note, r.reply, 'reporter' in r]),
+      [[own.id, 'Too late', 'Fixed.', false]]
+    )
+    assert.equal((await api('reports?resolved=true')).items[0].id, own.id)
+  }
   const source = 'Bright River (2025).mp4'
   const original = join(env.HAMSTER_DOWNLOAD_ROOT, source)
   execFileSync('ffmpeg', [

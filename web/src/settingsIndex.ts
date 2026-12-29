@@ -49,6 +49,7 @@ const destinations: Destination[] = [
   ['Activity', 'Failed downloads', 'activity errors archive', '/failed'],
   ['Activity', 'Importing', 'activity stuck imports', '/importing'],
   ['Activity', 'History', 'activity events', '/history'],
+  ['Activity', 'Problem reports', 'activity reported problems inbox', '/reports'],
   ['Imports', 'Imports', 'activity folders browse'],
   ['Review', 'Unmatched files', 'review activity imports'],
   ['Calendar', 'Calendar', 'releases agenda dates ical'],

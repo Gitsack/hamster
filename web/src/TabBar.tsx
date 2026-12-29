@@ -1,6 +1,7 @@
 import type { Context } from './Tools'
 import { pages, type Page, type Route } from './navigation'
 import { LibraryBig, Menu } from 'lucide-react'
+import { OpenReports, useOpenReports } from './ReportProblem'
 import { SettingsFinder } from './SettingsFinder'
 
 const tabs = {
@@ -30,6 +31,7 @@ export function TabBar({
   more: () => void
 }) {
   const active = tabFor(page)
+  const reports = useOpenReports(context?.request, context?.user ?? null)
   const Home = pages.Overview
   const Activity = pages.Activity
   const current = (tab: string) => (active === tab ? 'page' : undefined)
@@ -47,6 +49,7 @@ export function TabBar({
       <a href="#/tools/activity" aria-current={current('activity')}>
         <Activity />
         Activity
+        <OpenReports count={reports} />
       </a>
       <button aria-haspopup="dialog" data-active={active === 'more'} onClick={more}>
         <Menu />
