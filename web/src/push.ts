@@ -64,6 +64,25 @@ async function forget(only?: string) {
 const alone = async <T>(change: () => Promise<T>): Promise<T> =>
   await navigator.locks.request('hamster-push', change)
 
+/**
+ * Notes for sw.js whose messages may be shown here. Needs no server, so nothing arrives for an
+ * earlier account while its subscription still exists. With `leaving`, only ends that account:
+ * another tab may have signed in the next one. A session that expires changes nothing.
+ */
+export async function setOwner(next?: string, leaving?: string) {
+  if (!('caches' in window) || !('serviceWorker' in navigator)) return
+  await navigator.locks.request('hamster-push-owner', async () => {
+    const store = await caches.open('hamster-push')
+    const before = await (await store.match('/owner'))?.text()
+    if (before === next || (leaving && before !== leaving)) return
+    // First remove it: if storing fails, messages stay neutral.
+    await store.delete('/owner')
+    if (next) await store.put('/owner', new Response(next))
+    const worker = await navigator.serviceWorker.getRegistration('/')
+    for (const shown of (await worker?.getNotifications()) ?? []) shown.close()
+  })
+}
+
 // What the server said belongs to a session. In a tab that was left behind, the browser's
 // subscription may be the one of the next account.
 const own = new WeakMap<Api, string>()

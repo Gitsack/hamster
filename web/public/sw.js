@@ -1,6 +1,34 @@
-// Shows push messages and opens Hamster from them. It never touches requests or caches.
+// Shows push messages and opens Hamster from them. It never handles requests.
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
+
+/** A message can arrive long after it was sent. push.ts notes whose browser this is by then. */
+async function belongsTo(user) {
+  try {
+    const owner = await caches.match('/owner', { cacheName: 'hamster-push' })
+    return !!user && !!owner && (await owner.text()) === user
+  } catch {
+    return false
+  }
+}
+
+async function show(message) {
+  const { tag, user } = message
+  const display = (body, url) =>
+    self.registration.showNotification('Hamster', {
+      body,
+      tag,
+      icon: '/icon-192.png',
+      badge: '/badge-96.png',
+      data: { url },
+    })
+  const neutral = () => display('There is news in Hamster.', '/')
+  if (!(await belongsTo(user))) return neutral()
+  // The page opens the link only for this account.
+  await display(message.body || 'There is news about one of your requests.', `${message.url}?for=${user}`)
+  // The account may have changed in between. The same tag replaces what is on the screen.
+  if (!(await belongsTo(user))) return neutral()
+}
 
 self.addEventListener('push', (event) => {
   let message = {}
@@ -9,15 +37,7 @@ self.addEventListener('push', (event) => {
   } catch {
     // Browsers require a notification for every message, even one that cannot be read.
   }
-  event.waitUntil(
-    self.registration.showNotification('Hamster', {
-      body: message.body || 'There is news about one of your requests.',
-      tag: message.tag,
-      icon: '/icon-192.png',
-      badge: '/badge-96.png',
-      data: { url: message.url },
-    })
-  )
+  event.waitUntil(show(message))
 })
 
 self.addEventListener('notificationclick', (event) => {

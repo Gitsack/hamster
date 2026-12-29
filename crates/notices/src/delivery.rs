@@ -123,15 +123,15 @@ async fn deliver(pool: &PgPool, client: &Client) -> Result<(), sqlx::Error> {
         if !claim(&mut conn, &group, &answers).await? {
             continue;
         }
-        // Read the owner's devices now: one may have changed hands a moment ago.
-        for (device, titles) in devices(&mut conn, group[0].user, None).await? {
-            sending.push((device, message(&group[0], &answers, titles)));
+        for (device, _) in devices(&mut conn, group[0].user, None).await? {
+            let versions = [false, true].map(|titles| message(&group[0], &answers, titles));
+            sending.push((group[0].user, device.endpoint, versions));
         }
     }
     drop(conn);
-    let work = sending
-        .iter()
-        .map(|(device, (topic, body))| attempt(pool, client, &identity, device, topic, body));
+    let work = sending.iter().map(|(user, endpoint, versions)| {
+        attempt(pool, client, &identity, *user, endpoint, versions)
+    });
     for part in in_groups(work.collect(), 8) {
         join(part).await;
     }
@@ -227,7 +227,9 @@ fn message(fact: &Facts, answers: &[Answer], titles: bool) -> (String, Value) {
         (_, Some(section), Some(item)) => format!("/#/{section}/{item}"),
     };
     let topic = fact.request.simple().to_string();
-    let message = json!({"body":body.chars().take(300).collect::<String>(),"tag":topic,"url":url});
+    // Fits the fixed size of a message in any script. The browser shows it only to `user`.
+    let body: String = body.chars().take(200).collect();
+    let message = json!({"body":body,"tag":topic,"url":url,"user":fact.user});
     (topic, message)
 }
 
@@ -241,20 +243,35 @@ async fn forget(pool: &PgPool, device: &Device) {
     }
 }
 
+/// Asks for the device before every try: until then its owner may have signed out, handed it
+/// to another account or turned titles off. `versions` are without and with the title.
 // Addresses identify a browser, so none is ever logged.
 async fn attempt(
     pool: &PgPool,
     client: &Client,
     identity: &Identity,
-    device: &Device,
-    topic: &str,
-    body: &Value,
+    user: Uuid,
+    endpoint: &str,
+    versions: &[(String, Value); 2],
 ) -> bool {
     for wait in RETRIES.into_iter().map(Some).chain([None]) {
-        match push::send(client, identity, device, topic, body).await {
+        let found = match pool.acquire().await {
+            Ok(mut conn) => devices(&mut conn, user, Some(endpoint)).await,
+            Err(error) => Err(error),
+        };
+        let (device, titles) = match found.map(|mut devices| devices.pop()) {
+            Ok(Some(found)) => found,
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!(%error, "Could not send a request notice");
+                return false;
+            }
+        };
+        let (topic, body) = &versions[usize::from(titles)];
+        match push::send(client, identity, &device, topic, body).await {
             Outcome::Sent => return true,
             Outcome::Gone => {
-                forget(pool, device).await;
+                forget(pool, &device).await;
                 return false;
             }
             Outcome::Refused(status) => {
@@ -279,8 +296,7 @@ pub async fn test(pool: &PgPool, user: Uuid, endpoint: &str) -> Result<bool, sql
     let (Some(identity), Some((device, _)), Ok(client)) = (identity, device, push::client()) else {
         return Ok(false);
     };
-    let body =
-        json!({"body":"Notifications work on this device.","tag":"test","url":"/#/tools/account"});
+    let body = json!({"body":"Notifications work on this device.","tag":"test","url":"/#/tools/account","user":user});
     match push::send(&client, &identity, &device, "test", &body).await {
         Outcome::Sent => Ok(true),
         Outcome::Gone => {

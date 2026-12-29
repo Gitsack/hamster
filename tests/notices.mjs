@@ -260,6 +260,34 @@ export async function checkNotices(api, base, db, viewer, password, serve) {
   assert.ok(!JSON.stringify(tries).includes('German'))
   await laptopPush.take(0, key)
 
+  // While a message waits for its next try, the choice of titles, the sign-out and the next
+  // account all count. The laptop shows titles and belongs to the other member.
+  const again = async () => {
+    await other('me/requests/' + target, undefined, 'DELETE', 204)
+    await other('me/requests/' + target, {}, 'PUT', 204)
+    laptopPush.device.busy = 1
+    await api('requests/decline', refusal, 'POST', 204)
+    const [first] = await laptopPush.take(1, key)
+    return first
+  }
+  await ask(other)
+  const before = await again()
+  assert.equal(before.body, 'Long Night was declined.')
+  assert.equal(before.user, (await other('me')).id, 'The browser can tell whose message it is')
+  await add(other, laptopPush, false)
+  assert.equal((await laptopPush.take(1, key))[0].body, 'One of your requests was answered.')
+  await add(other, laptopPush, true)
+  await again()
+  await other('me/push', { endpoint }, 'DELETE', 204)
+  await sleep(4000)
+  await laptopPush.take(0, key)
+  await add(other, laptopPush, true)
+  await again()
+  await add(laptop, laptopPush, true)
+  await sleep(4000)
+  await laptopPush.take(0, key)
+  await add(other, laptopPush, true)
+
   // The browser unsubscribed: its address is forgotten.
   phonePush.device.gone = true
   await phone('me/push/test', { endpoint: phonePush.subscription.endpoint }, 'POST', 502)
@@ -268,7 +296,7 @@ export async function checkNotices(api, base, db, viewer, password, serve) {
   // Signing out removes the browser. In-app notices stay.
   await other('me/push', { endpoint }, 'DELETE', 204)
   assert.equal(await devices(), 0)
-  assert.equal((await notices(other)).length, 1)
+  assert.equal((await notices(other)).length, 2)
 
   await db.query("DELETE FROM app_settings WHERE key='tmdbApiKey'")
   await serve({ HAMSTER_JOBS: 'false', HAMSTER_PUSH_URL: '' })

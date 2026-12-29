@@ -3,7 +3,7 @@ import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
 import type { Api } from './api'
-import { checkPush, turnOffPush } from './push'
+import { checkPush, setOwner, turnOffPush } from './push'
 import { apiError } from './apiError'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -107,7 +107,10 @@ function Library() {
   }, [requestFor, become])
   useEffect(() => {
     // Another person may have turned notifications on in this browser. They end here.
-    if (user) void checkPush(request).catch(() => {})
+    if (!user) return
+    // Everyone on a trusted network shares that account, so it owns no private messages.
+    void setOwner(user.localAccess ? undefined : user.id).catch(() => {})
+    void checkPush(request).catch(() => {})
   }, [request, user])
   const capabilities = useQuery({
     queryKey: ['capabilities', user?.id],
@@ -143,7 +146,11 @@ function Library() {
       }
     : null
   const hash = useSyncExternalStore(subscribe, getRoute)
-  const [, part, id] = hash.split('?')[0].split('/')
+  const [route, query] = hash.split('?')
+  // A notification names its account. Someone else who clicks it does not get to the title.
+  const addressee = new URLSearchParams(query).get('for')
+  const allowed = !addressee || (addressee === user?.id && !user.localAccess)
+  const [, part, id] = route.split('/', allowed ? undefined : 2)
   const selectedId = /^[a-f0-9-]{36}$/i.test(id ?? '') ? id : undefined
   const inLibrary = sections.some((key) => key === part) && (!id || !!selectedId)
   const page = !part
@@ -197,6 +204,7 @@ function Library() {
           become(null)
           return
         }
+        await setOwner(undefined, user?.id).catch(() => {})
         await turnOffPush(request).catch(() => {})
         await request('logout', {})
         // Re-evaluate the network policy and discard the previous account's cache.
