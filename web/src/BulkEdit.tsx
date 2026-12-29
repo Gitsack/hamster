@@ -22,11 +22,11 @@ const profileMedia: Partial<Record<Section, string>> = {
   authors: 'books',
 }
 
-/** Titles a search can fill. The server refuses the ones that already have their file. */
+/** Titles a search can fill. Files on disk and unreleased films have nothing to find. */
 function searchable(section: Section, items: LibraryItem[]) {
   if (section === 'artists' || section === 'authors') return []
   if (section === 'tvshows') return items.filter((item) => !item.hasFile || item.partial)
-  return items.filter((item) => !item.hasFile && !item.partial)
+  return items.filter((item) => !item.hasFile && !item.partial && !item.upcoming)
 }
 
 function Menu({
@@ -282,7 +282,9 @@ export function BulkBar({
             aria-haspopup="dialog"
             title={
               selected.length && !missing.length
-                ? 'The selected titles have their files'
+                ? selected.some((item) => item.upcoming)
+                  ? 'The selected titles have their files or are not released yet'
+                  : 'The selected titles have their files'
                 : undefined
             }
             onClick={() => {

@@ -461,6 +461,8 @@ export function Tools({ context, item, section }: ItemProps) {
   const playAll = section === 'tvshows' && item.rows?.some((row) => row.media)
   if (!user.isAdmin && (!writable || creator) && !playAll) return null
   const playable = item.media || item.downloadUrl || item.rows?.some((row) => row.media)
+  // An unreleased film can still be searched on purpose, but does not ask for it.
+  const tucked = playable || (item.upcoming && writable)
   const findReleases = user.isAdmin && (
     <button
       className="find-releases"
@@ -475,13 +477,13 @@ export function Tools({ context, item, section }: ItemProps) {
   )
   return (
     <div className="item-actions" role="group" aria-label="Library actions">
-      {!playable && findReleases}
+      {!tucked && findReleases}
       {(writable || playable) && (
         <ItemTools
           context={context}
           item={item}
           section={section}
-          releases={playable ? findReleases : undefined}
+          releases={tucked ? findReleases : undefined}
         />
       )}
       {user.isAdmin && open && (

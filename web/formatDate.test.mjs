@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 // West of Greenwich, where reading a calendar day as UTC shows the day before.
 process.env.TZ = 'America/Los_Angeles'
 const { formatDate } = await import('./src/formatDate.ts')
-const { countdown } = await import('./src/releaseDay.ts')
+const { countdown, releaseLabel } = await import('./src/releaseDay.ts')
 const { asDetail } = await import('./src/catalog.ts')
 const { enumLabel } = await import('./src/labels.ts')
 
@@ -51,6 +51,16 @@ test('every library date shares the short format', () => {
   })
   assert.equal(show.facts.find((fact) => fact.label === 'First aired').value, short(2019, 8, 1))
   assert.equal(show.rows[0].meta, short(2019, 8, 1))
+})
+
+test('an upcoming film shows its date, or its year without one', () => {
+  assert.equal(releaseLabel({ releaseDate: '2999-03-02', year: 2999 }), short(2999, 2, 2))
+  assert.equal(releaseLabel({ releaseDate: null, year: 2999 }), '2999')
+  assert.equal(releaseLabel({}), '')
+  const film = { id: '1', title: 'Far', releaseDate: '2999-03-02' }
+  const facts = (upcoming) => asDetail('movies', { ...film, upcoming }).facts
+  assert.deepEqual(facts(true), [{ label: 'Releases', value: short(2999, 2, 2) }])
+  assert.deepEqual(facts(false), [{ label: 'Released', value: short(2999, 2, 2) }])
 })
 
 test('stored values read as words', () => {

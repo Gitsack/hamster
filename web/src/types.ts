@@ -60,6 +60,9 @@ export type LibraryItem = {
   requested: boolean
   monitored: boolean
   hasFile: boolean
+  /** A film without a file that is known to be unreleased. The server decides. */
+  upcoming?: boolean
+  releaseDate?: string | null
   addedAt: string
 }
 export type ItemDetail = LibraryItem &

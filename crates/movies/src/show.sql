@@ -7,6 +7,7 @@ SELECT json_build_object(
         CASE WHEN m.kind = 'music_video' AND m.has_file THEN '/api/v1/playback/artwork/movies/' || m.id END), 'backdropUrl', m.backdrop_url, 'rating', m.rating,
     'genres', m.genres, 'requested', m.requested, 'monitored', m.monitored,
     'hasFile', m.has_file, 'addedAt', m.added_at,
+    'upcoming', NOT coalesce(m.has_file,false) AND coalesce(m.release_date>current_date,m.year>extract(year FROM current_date),false),
     'qualityProfile', CASE WHEN q.id IS NOT NULL THEN json_build_object(
         'id', q.id, 'name', q.name, 'mediaType', q.media_type, 'cutoff', q.cutoff,
         'items', q.items, 'upgradeAllowed', q.upgrade_allowed, 'requirements', q.requirements,

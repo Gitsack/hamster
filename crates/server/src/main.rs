@@ -6,6 +6,8 @@ mod reports;
 mod review;
 mod storage;
 mod title_settings;
+#[cfg(test)]
+mod upcoming_tests;
 mod upgrade;
 mod watched;
 use axum::{

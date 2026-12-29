@@ -50,7 +50,8 @@ export function CoverAction({
       </a>
     )
 
-  if (user.isAdmin && (!item.hasFile || item.partial))
+  // Nothing to find yet. The details page still offers a search under More actions.
+  if (user.isAdmin && !item.upcoming && (!item.hasFile || item.partial))
     return (
       <>
         <button

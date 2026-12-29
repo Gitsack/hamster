@@ -1405,7 +1405,7 @@ function Maintenance({
       )}
       {status && (
         <div className="activity-maint-row">
-          <strong>{status.total} missing requests</strong>
+          <strong>{status.total} requests without a file</strong>
           {item && (
             <select
               aria-label="Library request"
