@@ -15,7 +15,7 @@ use tokio::{
     time::timeout,
 };
 
-const LIMIT: u64 = 32 * 1024 * 1024;
+pub(super) const LIMIT: u64 = 32 * 1024 * 1024;
 const SCALE: &str = "scale='min(500,iw)':-2";
 /// Reading archives and videos is slow. A grid of covers waits in line.
 static WORKERS: Semaphore = Semaphore::const_new(2);

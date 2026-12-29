@@ -1,14 +1,37 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Maximize2, Minimize2, SlidersHorizontal, X } from 'lucide-react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  List,
+  Maximize2,
+  Minimize2,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react'
 import type { Api } from './api'
+import { ApiError } from './apiError'
+import EpubBook from './EpubBook'
+import { savedText, type Epub, type TextView } from './epub'
 import type { ItemDetail } from './types'
 import { artworkUrl } from './artwork'
 import { useBookmark } from './Player'
 import { ReportItem } from './ReportProblem'
 import { preference } from './preferences'
-import { keyTurn, savedView, sideTurn, tapTurn, turned, type Turn, type View } from './reader'
+import {
+  isEpub,
+  keyTurn,
+  savedView,
+  sideTurn,
+  tapTurn,
+  turned,
+  type Turn,
+  type View,
+} from './reader'
+import { Choice, TextOptions } from './ReaderControls'
+import { useSwipe } from './useSwipe'
 import './reader.css'
 
 /** Pages fetched before the reader needs them. */
@@ -19,16 +42,22 @@ type Props = { file: string; item: ItemDetail; request: Api; report?: boolean; c
 export default function Reader({ file, item, request, report, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const frame = useRef<HTMLDivElement>(null)
-  const { ready, page: bookmark, save } = useBookmark(file)
-  const path = 'playback/book/' + encodeURIComponent(file) + '/pages'
+  const { ready, page: bookmark, place, save, savePlace } = useBookmark(file)
+  const epub = isEpub(item.file?.path)
+  const path = 'playback/book/' + encodeURIComponent(file) + (epub ? '/epub' : '/pages')
   const book = useQuery({
     queryKey: ['book-pages', file],
-    queryFn: ({ signal }) => request<{ pages: number }>(path, undefined, signal),
+    queryFn: ({ signal }) => request<{ pages: number } | Epub>(path, undefined, signal),
     staleTime: Infinity,
   })
   // One choice per series, so a manga and a webtoon keep their own layout.
   const key = 'reader.' + (item.creator?.id ?? item.id)
   const [view, setView] = useState(() => savedView(item.kind, preference(key)))
+  // Ebooks share one look, whoever wrote them.
+  const [text, setText] = useState(() => savedText(preference('reader.text')))
+  const paper = text.paper ?? displayMode()
+  const [contents, setContents] = useState(false)
+  const [chapter, setChapter] = useState<string>()
   const [controls, setControls] = useState(true)
   const [options, setOptions] = useState(false)
   const [full, setFull] = useState(false)
@@ -47,7 +76,15 @@ export default function Reader({ file, item, request, report, close }: Props) {
     setView(value)
     preference(key, JSON.stringify(value))
   }
-  const total = book.data?.pages ?? 0
+  function changeText(next: Partial<TextView>) {
+    const value = { ...text, ...next }
+    setText(value)
+    preference('reader.text', JSON.stringify(value))
+  }
+  const total = book.data && 'pages' in book.data ? book.data.pages : 0
+  const chapters = book.data && 'chapters' in book.data ? book.data : undefined
+  // Trying again cannot repair or unlock a file.
+  const hopeless = book.error instanceof ApiError && [413, 422].includes(book.error.status)
   return createPortal(
     <dialog
       ref={dialog}
@@ -56,7 +93,8 @@ export default function Reader({ file, item, request, report, close }: Props) {
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return
         event.preventDefault()
-        close()
+        if (contents) setContents(false)
+        else close()
       }}
       onKeyDown={(event) => {
         // Tab always reaches the controls, also after a tap has hidden them.
@@ -64,72 +102,132 @@ export default function Reader({ file, item, request, report, close }: Props) {
       }}
     >
       {/* A dialog itself cannot go full screen. */}
-      <div className="reader-frame" ref={frame}>
-        {controls && (
-          <div className="reader-bar">
-            <button className="icon" aria-label="Close reader" title="Close (Esc)" onClick={close}>
-              <X />
-            </button>
-            <div className="reader-title">
-              <strong title={item.title}>{item.title}</strong>
-              {item.creator && <small>{item.creator.title}</small>}
-            </div>
-            {report && <ReportItem compact request={request} item={item} section="books" />}
-            <button
-              className="icon"
-              aria-label="Reading options"
-              title="Reading options"
-              aria-expanded={options}
-              onClick={() => setOptions(!options)}
-            >
-              <SlidersHorizontal />
-            </button>
-            {document.fullscreenEnabled && (
+      <div
+        className={'reader-frame' + (chapters ? ' overlaid' : '')}
+        data-paper={epub ? paper : undefined}
+        ref={frame}
+      >
+        <div className="reader-over">
+          {controls && (
+            <div className="reader-bar">
               <button
                 className="icon"
-                aria-label={full ? 'Exit full screen' : 'Full screen'}
-                title={full ? 'Exit full screen' : 'Full screen'}
+                aria-label="Close reader"
+                title="Close (Esc)"
+                onClick={close}
+              >
+                <X />
+              </button>
+              <div className="reader-title">
+                <strong title={item.title}>{item.title}</strong>
+                {(chapter || item.creator) && <small>{chapter ?? item.creator!.title}</small>}
+              </div>
+              {report && <ReportItem compact request={request} item={item} section="books" />}
+              {chapters && (
+                <button
+                  className="icon"
+                  aria-label="Contents"
+                  title="Contents"
+                  aria-expanded={contents}
+                  onClick={() => {
+                    setOptions(false)
+                    setContents(!contents)
+                  }}
+                >
+                  <List />
+                </button>
+              )}
+              <button
+                className="icon"
+                aria-label="Reading options"
+                title="Reading options"
+                aria-expanded={options}
                 onClick={() => {
-                  const done = full ? document.exitFullscreen() : frame.current!.requestFullscreen()
-                  done.catch(() => {})
+                  setContents(false)
+                  setOptions(!options)
                 }}
               >
-                {full ? <Minimize2 /> : <Maximize2 />}
+                <SlidersHorizontal />
               </button>
-            )}
-          </div>
-        )}
-        {controls && options && (
-          <div className="reader-options">
-            <Choice
-              label="Layout"
-              value={view.layout}
-              choices={{ pages: 'Pages', strip: 'Vertical strip' }}
-              pick={(layout) => change({ layout })}
-            />
-            {view.layout === 'pages' && (
-              <>
-                <Choice
-                  label="Direction"
-                  value={view.rtl ? 'rtl' : 'ltr'}
-                  choices={{ ltr: 'Left to right', rtl: 'Right to left' }}
-                  pick={(direction) => change({ rtl: direction === 'rtl' })}
-                />
-                <Choice
-                  label="Fit"
-                  value={view.fit}
-                  choices={{ page: 'Whole page', width: 'Width' }}
-                  pick={(fit) => change({ fit })}
-                />
-              </>
-            )}
-          </div>
-        )}
+              {document.fullscreenEnabled && (
+                <button
+                  className="icon"
+                  aria-label={full ? 'Exit full screen' : 'Full screen'}
+                  title={full ? 'Exit full screen' : 'Full screen'}
+                  onClick={() => {
+                    const done = full
+                      ? document.exitFullscreen()
+                      : frame.current!.requestFullscreen()
+                    done.catch(() => {})
+                  }}
+                >
+                  {full ? <Minimize2 /> : <Maximize2 />}
+                </button>
+              )}
+            </div>
+          )}
+          {controls && options && epub && (
+            <div className="reader-options">
+              <TextOptions view={text} paper={paper} change={changeText} />
+            </div>
+          )}
+          {controls && options && !epub && (
+            <div className="reader-options">
+              <Choice
+                label="Layout"
+                value={view.layout}
+                choices={{ pages: 'Pages', strip: 'Vertical strip' }}
+                pick={(layout) => change({ layout })}
+              />
+              {view.layout === 'pages' && (
+                <>
+                  <Choice
+                    label="Direction"
+                    value={view.rtl ? 'rtl' : 'ltr'}
+                    choices={{ ltr: 'Left to right', rtl: 'Right to left' }}
+                    pick={(direction) => change({ rtl: direction === 'rtl' })}
+                  />
+                  <Choice
+                    label="Fit"
+                    value={view.fit}
+                    choices={{ page: 'Whole page', width: 'Width' }}
+                    pick={(fit) => change({ fit })}
+                  />
+                </>
+              )}
+            </div>
+          )}
+        </div>
         {book.error ? (
           <div className="reader-notice">
             <p role="alert">{book.error.message}</p>
-            <button onClick={() => void book.refetch()}>Retry</button>
+            <div className="reader-choice">
+              {!hopeless && <button onClick={() => void book.refetch()}>Retry</button>}
+              {item.downloadUrl && (
+                <a className="download" href={item.downloadUrl} download>
+                  <Download /> Download
+                </a>
+              )}
+            </div>
           </div>
+        ) : chapters && ready ? (
+          <EpubBook
+            file={file}
+            book={chapters}
+            view={text}
+            request={request}
+            start={place}
+            save={savePlace}
+            controls={controls}
+            toggle={() => {
+              if (contents) return setContents(false)
+              setOptions(false)
+              setControls(!controls)
+            }}
+            contents={contents}
+            setContents={setContents}
+            reading={setChapter}
+          />
         ) : total && ready ? (
           <Book
             src={(page) => artworkUrl('/api/v1/' + path + '/' + page)!}
@@ -151,29 +249,11 @@ export default function Reader({ file, item, request, report, close }: Props) {
   )
 }
 
-function Choice<T extends string>({
-  label,
-  value,
-  choices,
-  pick,
-}: {
-  label: string
-  value: T
-  choices: Record<T, string>
-  pick: (value: T) => void
-}) {
-  return (
-    <div className="reader-choice">
-      <span>{label}</span>
-      <div className="toggle" role="group" aria-label={label}>
-        {(Object.keys(choices) as T[]).map((key) => (
-          <button key={key} aria-pressed={key === value} onClick={() => pick(key)}>
-            {choices[key]}
-          </button>
-        ))}
-      </div>
-    </div>
-  )
+/** The display mode Hamster itself shows. */
+function displayMode() {
+  const mode = document.documentElement.dataset.theme
+  if (mode === 'dark' || mode === 'light') return mode
+  return matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
 function Book({
@@ -258,6 +338,7 @@ function Book({
     return () => window.removeEventListener('keydown', key)
   }, [turn, rtl, strip])
 
+  const swipe = useSwipe(!strip, rtl, turn)
   function follow() {
     if (!strip) return
     const node = stage.current!
@@ -305,6 +386,7 @@ function Book({
           if (by) turn(by)
           else toggle()
         }}
+        {...swipe}
       >
         {strip ? (
           Array.from({ length: total }, (_, index) => (

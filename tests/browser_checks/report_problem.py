@@ -1,6 +1,7 @@
 import io
 import wave
 
+from epub_helpers import BOOK, VISIBLE, EpubLibrary, reader_of
 from player_helpers import ranged, saved_queue
 
 def check_report_problem(page):
@@ -198,6 +199,41 @@ def check_report_problem(page):
                 'els=>els.map(e=>e.getBoundingClientRect()).map(b=>[b.left,b.right])')
             assert all(left>=0 and right<=width for left,right in boxes),boxes
         page.get_by_role('button',name='Close player').click()
+
+        # In an ebook, too: every control fits beside the title, and typing turns no page.
+        library=EpubLibrary()
+        page.route('**/api/v1/**',library.handle)
+        page.route('**/api/v1/reports',mock)
+        page.route('**/api/v1/me/reports',mock)
+        page.goto(base+'ebook#/books/'+BOOK+'?read')
+        reader=reader_of(page)
+        for width in (320,390):
+            page.set_viewport_size(dict(width=width,height=844))
+            boxes=reader.locator('.reader-bar').first.locator('button, .reader-title').evaluate_all(
+                'els=>els.map(e=>e.getBoundingClientRect()).map(b=>[b.left,b.right])')
+            assert all(left>=0 and right-left>=32 and right<=width for left,right in boxes),boxes
+            assert all(a[1]<=b[0] for a,b in zip(boxes,boxes[1:])),boxes
+        reader_of(page)
+        before=page.evaluate(VISIBLE)
+        reader.get_by_role('button',name='Report a problem').click()
+        form.get_by_label('Hard to read').check()
+        note=form.get_by_label('Anything to add? (optional)')
+        note.click()
+        page.keyboard.type('a b')
+        page.keyboard.press('ArrowLeft')
+        page.keyboard.press('PageDown')
+        assert note.input_value()=='a b' and page.evaluate(VISIBLE)==before
+        page.keyboard.press('Escape')
+        form.wait_for(state='detached')
+        assert reader.is_visible()
+        reader.get_by_role('button',name='Report a problem').click()
+        form.get_by_label('Won’t open').check()
+        form.get_by_role('button',name='Send report').click()
+        form.get_by_text('Thanks!').wait_for()
+        assert sent[-1]==dict(section='books',id=BOOK,partId=None,reason='wont_play',note=''),sent[-1]
+        page.unroute('**/api/v1/**',library.handle)
+        page.unroute('**/api/v1/reports',mock)
+        page.unroute('**/api/v1/me/reports',mock)
     finally:
         page.unroute('**/api/v1/**',mock)
         page.set_viewport_size(original)

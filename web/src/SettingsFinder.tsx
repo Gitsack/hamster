@@ -10,6 +10,7 @@ import { pageHref, pages, toolSlug, toolRoute } from './navigation'
 import { findSettings } from './settingsIndex'
 import { settingsArea } from './Settings'
 import { isSeries, kindNames } from './kinds'
+import { isRequestSection } from './requestState'
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
 const triggers = { header: 'icon finder-small', overview: 'finder-trigger', tab: 'finder-tab' }
@@ -195,13 +196,14 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
         }
       }
     results.push(...transfers)
-    if (user.isAdmin && submitted === term && !matches.isPending)
-      for (const section of enabled.filter((s) => s !== 'authors' && s !== 'artists')) {
+    if (submitted === term && !matches.isPending)
+      for (const section of enabled.filter(isRequestSection)) {
         const href = '#/tools/discover/' + section + '?lookup=1&q=' + encodeURIComponent(term)
         suggestions.push({
           id: href,
-          group: 'Search providers',
+          group: user.isAdmin ? 'Search providers' : 'Beyond your library',
           name: sections[section] + ' search · ' + term,
+          detail: !user.isAdmin && context.writable ? 'Find and request' : undefined,
           section,
           href,
         })
@@ -241,7 +243,7 @@ function FinderDialog({ close, context }: { close: () => void; context: Context 
           role="combobox"
           aria-label="Search Hamster"
           maxLength={120}
-          placeholder={user.isAdmin ? 'Library, pages and settings…' : 'Library and pages…'}
+          placeholder={user.isAdmin ? 'Library, pages and settings…' : 'Library, pages and new titles…'}
           aria-expanded="true"
           aria-controls="finder-results"
           aria-autocomplete="list"

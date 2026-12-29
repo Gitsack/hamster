@@ -56,6 +56,7 @@ export async function checkWorkflows(api, db, env, viewer, root, clip) {
       downloadId: null,
       files: 0,
       total: 1,
+      request: 'pending',
     })
     assert.equal(seen.items['777'], undefined)
     assert.equal(seen.defaults, null)

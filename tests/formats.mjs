@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const releases = [
   '[Group] Blue Harbor - 27 [1080p][A1B2C3D4]',
@@ -175,6 +176,63 @@ export async function checkFormats(api, base, db, env, viewer) {
         [reading.kind, reading.start, reading.section, reading.item, reading.duration],
         ['book', 2, 'books', shelf.books[1].id, null]
       )
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, viewer.token)
+      assert.deepEqual(await api('user/resume', undefined, 'GET', 200, viewer.token), [])
+    }
+    // An EPUB opens chapter by chapter, and its place comes with a percentage.
+    {
+      const [file] = (
+        await db.query('SELECT id,relative_path AS path FROM book_files WHERE book_id=$1', [
+          shelf.books[1].id,
+        ])
+      ).rows
+      await rm(join(shelfDir, file.path))
+      const source = fileURLToPath(new URL('epub/book', import.meta.url))
+      const members = ['mimetype', 'META-INF', 'OEBPS']
+      const path = 'Night Post 002.epub'
+      execFileSync('bsdtar', [
+        ...['--format', 'zip', '-cf', join(shelfDir, path)],
+        ...['-C', source, ...members],
+      ])
+      await db.query('UPDATE book_files SET id=gen_random_uuid(),relative_path=$2 WHERE id=$1', [
+        file.id,
+        path,
+      ])
+      const { bookFile } = await api('books/' + shelf.books[1].id)
+      const reader = 'playback/book/' + bookFile.id + '/epub'
+      const book = await api(reader, undefined, 'GET', 200, viewer.token)
+      assert.deepEqual(
+        book.contents.map((entry) => [entry.title, entry.chapter, entry.depth]),
+        [
+          ['Cover', 0, 0],
+          ['The Quiet Harbour', 1, 0],
+          ['Evening', 1, 1],
+          ['Storm', 2, 1],
+          ['Notes', 3, 0],
+        ]
+      )
+      const member = (path) => path.split('/').map(encodeURIComponent).join('/')
+      const get = (path) =>
+        fetch(base + '/api/v1/' + reader + path, {
+          headers: { Authorization: 'Bearer ' + viewer.token },
+        })
+      const chapter = await get('/text/' + member(book.chapters[2].path))
+      // Markup never leaves in a form a browser would run.
+      assert.equal(chapter.headers.get('content-type'), 'application/json')
+      assert.match((await chapter.json()).text, /The text of the storm survives/)
+      const map = await get('/image/OEBPS/images/map.svg')
+      assert.equal(map.headers.get('content-type'), 'image/svg+xml')
+      assert.match(map.headers.get('content-security-policy'), /default-src 'none'.*sandbox/)
+      await map.arrayBuffer()
+      for (const outside of ['..%2F..%2Fetc%2Fpasswd', '%2Fetc%2Fpasswd', 'OEBPS%2F..%2Fmimetype'])
+        assert.equal((await get('/text/' + outside)).status, 404)
+      assert.equal((await fetch(base + '/api/v1/' + reader)).status, 401)
+      const place = { userId: viewer.user.id, kind: 'book', id: bookFile.id, transcode: false }
+      const mark = { ...place, start: 42, duration: 100, place: '1:1204' }
+      await api('user/resume', mark, 'PUT', 204, viewer.token)
+      const [reading] = await api('user/resume', undefined, 'GET', 200, viewer.token)
+      assert.deepEqual([reading.start, reading.duration, reading.place], [42, 100, '1:1204'])
+      await api('user/resume', { ...mark, place: '1:x' }, 'PUT', 400, viewer.token)
       await api('user/resume', { ...place, start: 0 }, 'PUT', 204, viewer.token)
       assert.deepEqual(await api('user/resume', undefined, 'GET', 200, viewer.token), [])
     }

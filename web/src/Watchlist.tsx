@@ -82,6 +82,8 @@ function useChange(request: Api, user?: User) {
         for (const key of ['library', 'detail', 'missing', 'explore', 'queue', 'activity'])
           void cache.invalidateQueries({ queryKey: [key] })
       }
+      // Search and Explore show the same request.
+      void cache.invalidateQueries({ queryKey: ['library-status'] })
       await cache.invalidateQueries({
         queryKey: user ? ['recommendations', user.id] : ['recommendations'],
       })

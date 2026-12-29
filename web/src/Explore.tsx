@@ -39,6 +39,7 @@ type Props = {
   onAddError?: (item: Candidate, message: string) => void
   /** Household members get Request, which goes through approval, instead of Add. */
   requestable?: boolean
+  onRequested?: (item: Candidate) => void
 }
 
 export type Browser = Props & {
@@ -166,6 +167,7 @@ function PosterCards({ context, items }: { context: Browser; items: Video[] }) {
     onAdded,
     onAddError,
     requestable,
+    onRequested,
     saves: { mutation, isSaved },
   } = context
   const matches = previews(context, items)
@@ -174,7 +176,7 @@ function PosterCards({ context, items }: { context: Browser; items: Video[] }) {
     kind,
     matches.map((item) => item.providerId)
   )
-  const ask = useQuickRequest(request, kind, onAddError)
+  const ask = useQuickRequest(request, kind, onAddError, onRequested)
   const quick = useQuickAdd(
     request,
     kind,

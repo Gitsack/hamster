@@ -2,7 +2,7 @@ use super::*;
 use axum::body::to_bytes;
 use sqlx::postgres::PgPoolOptions;
 
-fn user() -> Extension<User> {
+pub(crate) fn user() -> Extension<User> {
     Extension(User {
         id: Uuid::nil(),
         full_name: None,
