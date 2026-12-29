@@ -66,18 +66,22 @@ def check_scan_folder(page):
         more.click()
         page.locator('.import-more [role=alert]').wait_for()
         assert rows.count() == 100
+        assert page.get_by_text('Page 1 of', exact=False).count() == 0
         more.click()
-        rows.nth(199).wait_for()
+        page.get_by_text('Page 2 of 2', exact=True).wait_for()
+        assert page.locator('.import-row code').first.inner_text() == names[100]
+        assert rows.count() == 100
 
-        # Matching by hand returns to the same list without the linked file.
-        page.get_by_role('button', name='Match manually').nth(150).click()
+        # Matching by hand returns to the same page without the linked file.
+        page.get_by_role('button', name='Match manually').nth(50).click()
         page.get_by_label('Destination library entry').select_option('t')
         page.get_by_role('button', name='Preview import').click()
         page.get_by_role('button', name='Confirm link').click()
         page.get_by_text('Linked Invented · 2001 in place.').wait_for()
         fits()
         page.get_by_role('button', name='Back to scan results').click()
-        assert rows.count() == 199
+        page.get_by_text('Page 2 of 2', exact=True).wait_for()
+        assert rows.count() == 99
         assert not page.get_by_text(names[150], exact=True).count()
 
         more.click()
@@ -85,7 +89,14 @@ def check_scan_folder(page):
         page.get_by_text('Folders nested more than 12 levels deep are not scanned.').wait_for()
         assert not more.count()
         assert asked == [None, names[99], names[99], names[199]], asked
-        shown = page.locator('.import-row code').all_inner_texts()
+        shown = []
+        while page.get_by_role('button', name='Previous').is_enabled():
+            page.get_by_role('button', name='Previous').click()
+        for number in (1, 2, 3):
+            page.get_by_text(f'Page {number} of 3', exact=True).wait_for()
+            shown += page.locator('.import-row code').all_inner_texts()
+            if number < 3:
+                page.get_by_role('button', name='Next', exact=True).click()
         assert shown == [name for name in names if name != names[150]]
 
         # A late file: the error of a failed link stays beside it, and a retry links it.
@@ -97,7 +108,7 @@ def check_scan_folder(page):
             if not attempt:
                 late.get_by_role('alert').wait_for()
         page.get_by_text('Linked Invented · 2001. Scan again').wait_for()
-        assert rows.count() == 248
+        assert rows.count() == 48
         assert page.locator('.import-summary').inner_text().split()[:4] == ['248', 'unregistered', '23', 'registered']
         fits()
     page.unroute('**/api/v1/**')

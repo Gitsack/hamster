@@ -1,8 +1,9 @@
 import PackImport, { type FolderSelection } from './PackImport'
+import { pageSize, scanSteps, withoutFile, type Report, type Scan } from './folderScan'
 import { formatDate } from './formatDate'
 import DownloadCleanup from './DownloadCleanup'
 import { SyncAvailability } from './MediaFiles'
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
 import { types, ImportRow, ImportEmpty, fileSize } from './ImportRows'
@@ -18,7 +19,10 @@ import {
   FolderOpen,
   Search,
   Folder,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  Square,
 } from 'lucide-react'
 import './imports.css'
 
@@ -101,7 +105,9 @@ export default function Imports({ request, writable }: Props) {
               initial={source}
               scanned={!!source?.rootId}
               onLinked={
-                source?.rootId ? () => setScan(withoutFile(scan, source.relativePath)) : undefined
+                source?.rootId
+                  ? () => setScan((scan) => withoutFile(scan, source.relativePath))
+                  : undefined
               }
             />
           </>
@@ -462,31 +468,13 @@ function Downloads({ request, writable, choose }: BrowseProps) {
 }
 
 type Folder = { id: string; name: string; media: string | null }
-type Candidate = { path: string; matches: { id: string; label: string }[] }
-type Report = {
-  files: Candidate[]
-  registered: number
-  skipped: number
-  /** Where the next step continues. Missing once the whole folder was scanned. */
-  next?: string | null
-  tooDeep?: boolean
-  targetsLimited?: boolean
-}
-type Scan = { selected: string; kind: string; report?: Report }
-/** Move a file that was just linked from the unregistered to the registered files. */
-function withoutFile(scan: Scan, path: string): Scan {
-  const { report } = scan
-  const files = report?.files.filter((file) => file.path !== path)
-  if (!report || !files || files.length === report.files.length) return scan
-  return { ...scan, report: { ...report, files, registered: report.registered + 1 } }
-}
 function FolderScan({
   request,
   writable,
   choose: manual,
   scan: state,
   setScan,
-}: BrowseProps & { scan: Scan; setScan: (scan: Scan) => void }) {
+}: BrowseProps & { scan: Scan; setScan: Dispatch<SetStateAction<Scan>> }) {
   const { selected, kind, report } = state
   const cache = useQueryClient()
   const roots = useQuery({
@@ -499,6 +487,29 @@ function FolderScan({
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
   const [review, setReview] = useState<Preview & { path: string }>()
+  // Scan remaining leaves the page usable. Anything else the user starts ends it.
+  const [auto, setAuto] = useState<'' | 'running' | 'stopping'>('')
+  const job = useRef<AbortController>(undefined)
+  const stopping = useRef(false)
+  useEffect(() => () => job.current?.abort(), [])
+  const list = useRef<HTMLDivElement>(null)
+  const [jump, setJump] = useState<{ row: number }>()
+  useEffect(() => {
+    if (jump) list.current?.children[jump.row]?.scrollIntoView()
+  }, [jump])
+  const filter = state.filter ?? ''
+  const files = useMemo(() => {
+    const words = filter.trim().toLowerCase()
+    const all = report?.files ?? []
+    return words ? all.filter((file) => file.path.toLowerCase().includes(words)) : all
+  }, [report, filter])
+  // Only one page is in the document, however long the scan gets.
+  const pages = Math.max(1, Math.ceil(files.length / pageSize))
+  const page = Math.min(state.page ?? 0, pages - 1)
+  function turn(page: number) {
+    setScan((scan) => ({ ...scan, page }))
+    setJump({ row: 0 })
+  }
   const scanStatus = useQuery({
     queryKey: ['imports', 'scan-status', selected],
     enabled: !!selected,
@@ -524,7 +535,13 @@ function FolderScan({
     })
   }
   const folder = roots.data?.find((row) => row.id === selected)
+  function halt() {
+    job.current?.abort()
+    job.current = undefined
+    setAuto('')
+  }
   function reset(next: Scan) {
+    halt()
     setScan(next)
     setError('')
     setSuccess('')
@@ -544,34 +561,60 @@ function FolderScan({
       setBusy(false)
     }
   }
-  /** One bounded step. With a report, continue where it stopped and keep its files. */
-  function scan(report?: Report) {
-    if (!report) reset({ selected, kind })
-    void run(async () => {
-      const step = await request<Report>(
-        'imports/candidates?rootId=' +
-          selected +
-          '&kind=' +
-          kind +
-          (report?.next ? '&after=' + encodeURIComponent(report.next) : '')
+  /** One bounded step, or with `all` one after another until the end or Stop. */
+  async function walk(from?: Report, all = false) {
+    if (from) halt()
+    else reset({ selected, kind })
+    const controller = new AbortController()
+    const { signal } = controller
+    job.current = controller
+    stopping.current = false
+    setError('')
+    setErrorAt(from ? 'continue' : '')
+    setSuccess('')
+    if (all) setAuto('running')
+    else setBusy(true)
+    try {
+      await scanSteps(
+        from,
+        (after) =>
+          request<Report>(
+            'imports/candidates?rootId=' +
+              selected +
+              '&kind=' +
+              kind +
+              (after ? '&after=' + encodeURIComponent(after) : ''),
+            undefined,
+            signal
+          ),
+        (report) => {
+          if (signal.aborted) return false
+          const row = from?.files.length ?? 0
+          // A manual step turns to its first new file. Scan remaining leaves the page alone.
+          const show = !all && !!from && !filter && report.files.length > row
+          setScan((scan) => ({
+            ...scan,
+            report,
+            steps: (scan.steps ?? 0) + 1,
+            paused: all || scan.paused,
+            page: show ? Math.floor(row / pageSize) : scan.page,
+          }))
+          if (show) setJump({ row: row % pageSize })
+          return all && !stopping.current
+        }
       )
-      setScan({
-        selected,
-        kind,
-        report: report
-          ? {
-              files: [...report.files, ...step.files],
-              registered: report.registered + step.registered,
-              skipped: report.skipped + step.skipped,
-              next: step.next,
-              tooDeep: report.tooDeep || step.tooDeep,
-              targetsLimited: report.targetsLimited || step.targetsLimited,
-            }
-          : step,
-      })
-    }, report && 'continue')
+    } catch (e) {
+      if (!signal.aborted) setError((e as Error).message)
+    } finally {
+      if (job.current === controller) {
+        job.current = undefined
+        setAuto('')
+        setBusy(false)
+      }
+    }
   }
   function choose(path: string, targetId: string) {
+    halt()
     void run(async () => {
       const plan = await request<Preview>('imports/preview', {
         source: path,
@@ -587,7 +630,7 @@ function FolderScan({
     if (!review || !report) return
     void run(async () => {
       await request('imports/confirm', { token: review.token })
-      setScan(withoutFile(state, review.path))
+      setScan((scan) => withoutFile(scan, review.path))
       setSuccess('Linked ' + review.title + '. Scan again to refresh suggestions.')
       setReview(undefined)
       void cache.invalidateQueries({ queryKey: ['library'] })
@@ -644,7 +687,7 @@ function FolderScan({
               ))}
             </select>
           </label>
-          <button className="primary" disabled={!folder} onClick={() => scan()}>
+          <button className="primary" disabled={!folder} onClick={() => void walk()}>
             <FolderSearch />
             {busy ? 'Working…' : 'Scan folder'}
           </button>
@@ -690,7 +733,7 @@ function FolderScan({
         {success && <p role="status">{success}</p>}
         {report && (
           <>
-            <div className="import-summary" role="status">
+            <div className="import-summary" role={auto ? undefined : 'status'}>
               <span>
                 <strong>{report.files.length}</strong> unregistered
               </span>
@@ -718,9 +761,21 @@ function FolderScan({
                 {report.next ? 'No unregistered files so far.' : 'No unregistered files found.'}
               </ImportEmpty>
             )}
-            {!!report.files.length && (
-              <div className="import-list">
-                {report.files.map((file) => (
+            {report.files.length > pageSize && (
+              <input
+                type="search"
+                aria-label="Filter scan results"
+                placeholder="Filter files…"
+                value={filter}
+                onChange={(e) => setScan({ ...state, filter: e.target.value, page: 0 })}
+              />
+            )}
+            {!!report.files.length && !files.length && (
+              <ImportEmpty>No files match your search.</ImportEmpty>
+            )}
+            {!!files.length && (
+              <div className="import-list" ref={list}>
+                {files.slice(page * pageSize, (page + 1) * pageSize).map((file) => (
                   <ImportRow
                     key={file.path}
                     path={file.path}
@@ -775,21 +830,64 @@ function FolderScan({
                 ))}
               </div>
             )}
-            {report.next ? (
-              <div className="import-more">
+            {pages > 1 && (
+              <div className="import-pages">
+                <button disabled={!page} onClick={() => turn(page - 1)}>
+                  <ChevronLeft />
+                  Previous
+                </button>
                 <span>
-                  <strong>More of this folder is left to scan.</strong> Checked up to{' '}
-                  <code>{report.next}</code>
+                  Page {page + 1} of {pages}
                 </span>
-                {error && errorAt === 'continue' && <span role="alert">{error}</span>}
-                <button disabled={!!review} onClick={() => scan(report)}>
-                  <FolderSearch />
-                  {busy ? 'Working…' : 'Continue scanning'}
+                <button disabled={page + 1 >= pages} onClick={() => turn(page + 1)}>
+                  Next
+                  <ChevronRight />
                 </button>
               </div>
-            ) : (
-              <small>End of folder. Scan again to pick up files added since.</small>
             )}
+            <div className="import-more" data-open={!!report.next}>
+              <p role="status">
+                {auto === 'stopping'
+                  ? 'Stopping after this step…'
+                  : auto
+                    ? 'Scanning the rest of this folder…'
+                    : !report.next
+                      ? 'End of folder. Scan again to pick up files added since.'
+                      : state.paused
+                        ? 'Scan paused.'
+                        : 'More of this folder is left to scan.'}
+              </p>
+              {report.next && (
+                <>
+                  {auto && <progress aria-label="Folder scan" />}
+                  <small>
+                    {(report.files.length + report.registered).toLocaleString('en')} files checked
+                    in {state.steps} {state.steps === 1 ? 'step' : 'steps'}, up to{' '}
+                    <code>{report.next}</code>
+                  </small>
+                  {error && errorAt === 'continue' && <span role="alert">{error}</span>}
+                  <div className="import-buttons">
+                    {/* The same button, so it keeps the focus. */}
+                    <button
+                      disabled={!!review || auto === 'stopping'}
+                      onClick={() => {
+                        if (!auto) return void walk(report, true)
+                        stopping.current = true
+                        setAuto('stopping')
+                      }}
+                    >
+                      {auto ? <Square /> : <FolderSearch />}
+                      {auto ? 'Stop' : state.paused ? 'Resume scan' : 'Scan remaining'}
+                    </button>
+                    {!auto && (
+                      <button disabled={!!review} onClick={() => void walk(report)}>
+                        {busy ? 'Working…' : 'Continue scanning'}
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </>
         )}
       </fieldset>

@@ -4,6 +4,10 @@ use std::{
     collections::{BTreeSet, HashSet},
     fs::File,
     io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 fn scope(user: &User) -> Result<PathBuf, Error> {
@@ -41,6 +45,15 @@ pub(super) struct Scan {
     pub(super) after: Option<String>,
 }
 
+/// Ends the walk early when the browser gives up on the request, so its place is free
+/// for the next scan.
+struct CancelOnDrop(Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed)
+    }
+}
+
 pub(super) async fn candidates(
     State(pool): State<PgPool>,
     Extension(user): Extension<User>,
@@ -71,8 +84,12 @@ pub(super) async fn candidates(
     })?;
     // Keep the permit in the worker if a NAS call stalls after the request times out.
     let after = scan.after.clone();
+    let cancel = CancelOnDrop(Arc::default());
+    let cancelled = cancel.0.clone();
     let task = tokio::task::spawn_blocking(move || {
-        (walk(Path::new(&path), scan.kind, after.as_deref()), permit)
+        let extensions = scan.kind.spec().extensions;
+        let walk = walk_from(Path::new(&path), extensions, after.as_deref(), cancelled);
+        (walk, permit)
     });
     let (result, _permit) = tokio::time::timeout(Duration::from_secs(8), task)
         .await
@@ -110,20 +127,27 @@ pub(super) struct Walk {
     stopped: bool,
     last: Option<String>,
     deadline: Instant,
+    cancelled: Arc<AtomicBool>,
 }
+#[cfg(test)]
 fn walk(root: &Path, kind: Kind, after: Option<&str>) -> io::Result<Walk> {
-    walk_from(root, kind.spec().extensions, after)
+    walk_from(root, kind.spec().extensions, after, Arc::default())
 }
 
 pub(super) fn walk_formats(root: &Path, extensions: &str) -> io::Result<Walk> {
-    let mut walk = walk_from(root, extensions, None)?;
+    let mut walk = walk_from(root, extensions, None, Arc::default())?;
     walk.paths.sort();
     Ok(walk)
 }
 
 /// Visit entries in name order, folder by folder, so that `after` marks one position.
 /// It is only compared with names read from disk and never opened.
-fn walk_from(root: &Path, extensions: &str, after: Option<&str>) -> io::Result<Walk> {
+fn walk_from(
+    root: &Path,
+    extensions: &str,
+    after: Option<&str>,
+    cancelled: Arc<AtomicBool>,
+) -> io::Result<Walk> {
     let mut walk = Walk {
         paths: vec![],
         visited: 0,
@@ -132,6 +156,7 @@ fn walk_from(root: &Path, extensions: &str, after: Option<&str>) -> io::Result<W
         stopped: false,
         last: None,
         deadline: Instant::now() + Duration::from_secs(6),
+        cancelled,
     };
     let after: Vec<_> = after
         .map(|path| path.split('/').collect())
@@ -147,6 +172,9 @@ impl Walk {
     pub(super) fn truncated(&self) -> bool {
         self.stopped || !self.deep.is_empty()
     }
+    fn expired(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed) || Instant::now() >= self.deadline
+    }
     fn skip(&mut self) {
         self.skips.push(self.paths.len())
     }
@@ -158,7 +186,7 @@ impl Walk {
         let room = MAX_VISITED.saturating_sub(self.visited) + 2;
         let mut names = BTreeSet::new();
         for entry in Dir::read_from(dir)? {
-            if Instant::now() >= self.deadline {
+            if self.expired() {
                 self.stopped = true;
                 return Ok(BTreeSet::new());
             }
@@ -203,10 +231,7 @@ impl Walk {
             let resumed = after.first() == Some(&name);
             let inner = if resumed { &after[1..] } else { &[] };
             if !resumed {
-                if self.visited >= MAX_VISITED
-                    || self.paths.len() >= MAX_FILES
-                    || Instant::now() >= self.deadline
-                {
+                if self.visited >= MAX_VISITED || self.paths.len() >= MAX_FILES || self.expired() {
                     self.stopped = true;
                     return Ok(());
                 }
@@ -435,6 +460,11 @@ mod tests {
         let scanned = walk(&folder, Kind::Movie, None).unwrap();
         assert_eq!(scanned.paths, ["films/movie.MKV"]);
         assert!(scanned.truncated() && !scanned.stopped);
+        // A request the browser gave up on stops reading at once.
+        let flag = Arc::<AtomicBool>::default();
+        drop(CancelOnDrop(flag.clone()));
+        let given_up = walk_from(&folder, "mkv", None, flag).unwrap();
+        assert!(given_up.stopped && given_up.visited == 0);
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]
