@@ -16,18 +16,18 @@ const tv = (...seasons) => ({
 })
 
 test('a season is only called complete when the server says so', () => {
-  assert.equal(noticeText(tv([2, 3, 10])), 'Season 2 · 3 of 10 episodes ready')
-  assert.equal(noticeText(tv([2, 1, 1])), 'Season 2 · 1 episode ready')
-  assert.equal(noticeText(tv([2, 10, 10])), 'Season 2 · 10 episodes ready')
+  assert.equal(noticeText(tv([2, 3, 10])), 'Season 2: 3 of 10 episodes ready')
+  assert.equal(noticeText(tv([2, 1, 1])), 'Season 2: 1 episode ready')
+  assert.equal(noticeText(tv([2, 10, 10])), 'Season 2: 10 episodes ready')
   assert.equal(noticeText(tv([2, 10, 10, true])), 'Season 2 complete · 10 episodes')
-  assert.equal(noticeText(tv([0, 2, 5])), 'Specials · 2 of 5 episodes ready')
+  assert.equal(noticeText(tv([0, 2, 5])), 'Specials: 2 of 5 episodes ready')
 })
 test('a whole show fits in one line', () => {
   const full = [1, 2, 3, 5].map((n) => [n, 8, 8, true])
   assert.equal(noticeText(tv(...full)), 'Seasons 1–3 and 5 complete')
   assert.equal(
     noticeText(tv([1, 8, 8, true], [2, 1, 8])),
-    'Season 1 complete · 8 episodes · Season 2 · 1 of 8 episodes ready'
+    'Season 1 complete · Season 2: 1 of 8 episodes ready'
   )
   assert.equal(
     noticeText(tv([0, 1, 8], [1, 1, 8], [2, 1, 8])),

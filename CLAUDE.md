@@ -55,6 +55,7 @@ Rust edition 2024 with axum and sqlx. Each crate exposes a `router()` that `serv
 - `music`, `movies`, `tv`, `books`, `catalog`: library reads. Larger queries live in `.sql` files next to the code
 - `discovery`: adding titles and metadata from TMDB, MusicBrainz and Open Library
 - `editions`: comics, manga, magazines, audiobooks and music videos ([README](crates/editions/README.md))
+- `notices`: answers to a person's own requests, and Web Push. Not for things an administrator has to solve
 - `titles`: matches release names against catalog entries. `formats`: quality scoring
 - `search`: indexer search, grabbing and automation. `jobs`: download monitoring
 - `imports`, `naming`, `versions`: files on disk

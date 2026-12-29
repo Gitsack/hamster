@@ -68,14 +68,18 @@ function seasonsText(seasons: NoticeSeason[]) {
   const started = seasons.filter((s) => !s.complete)
   const parts: string[] = []
   if (complete.length === 1)
-    parts.push(name(complete[0].season) + ' complete · ' + episodes(complete[0].present))
+    parts.push(
+      name(complete[0].season) +
+        ' complete' +
+        (started.length ? '' : ' · ' + episodes(complete[0].present))
+    )
   else if (complete.length)
     parts.push('Seasons ' + ranges(complete.map((s) => s.season)) + ' complete')
   if (started.length === 1) {
     const { season, present, total } = started[0]
     // Only a finished season is called complete, however many episodes are there.
     const count = total && total > present ? present + ' of ' + episodes(total) : episodes(present)
-    parts.push(name(season) + ' · ' + count + ' ready')
+    parts.push(name(season) + ': ' + count + ' ready')
   } else if (started.length) {
     const numbered = started.filter((s) => s.season > 0)
     const names = [

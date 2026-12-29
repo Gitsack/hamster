@@ -53,8 +53,8 @@ export default function Account({ request, writable, user }: Props) {
         profile={profile.data}
         refresh={() => profile.refetch()}
       />
-      <PushSettings request={request} user={user} writable={writable} />
       <Services request={request} writable={writable} />
+      <PushSettings request={request} user={user} writable={writable} />
       {user.localAccess ? (
         <p>Sign in with a password from the sidebar to manage account security.</p>
       ) : (

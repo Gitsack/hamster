@@ -158,15 +158,27 @@
   .request-notices > section {
     padding-inline: 12px;
   }
-  /* Details stay in reach on a narrow phone, with a full row for the buttons if needed. */
-  .request-notices > section li {
-    flex-wrap: wrap;
+  .request-notices li > .play-request {
+    padding-inline: 10px;
   }
-  .request-notices li > :first-child {
-    flex: 1 1 55%;
+}
+/* No room for three columns: the button goes below its title. */
+@media (max-width: 374px) {
+  .request-notices > section li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .request-notices li > .icon {
+    grid-area: 1 / 2;
+  }
+  .request-notices li > .play-request {
+    grid-area: 2 / 1 / auto / span 2;
   }
 }
 @media (pointer: coarse) {
+  .request-notices > section {
+    padding-top: 4px;
+  }
   .request-notices li > :is(.play-request, .icon) {
     height: 44px;
     min-width: 44px;
