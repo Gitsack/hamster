@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { apiError, canRetry } from './src/apiError.ts'
+import { apiError, canRetry, ConnectionError, loadAdvice } from './src/apiError.ts'
 
 test('provider errors keep the provider and the retry hint', () => {
   const busy = apiError(503, {
@@ -31,4 +31,17 @@ test('other API errors keep their message and are not retried', () => {
   assert.equal(canRetry(empty), false)
   assert.equal(canRetry(new Error('offline')), false)
   assert.equal(apiError(503, { error: 'x', retryable: 'yes' }).retryable, false)
+})
+
+test('a list that did not load blames the connection only when nothing answered', () => {
+  const lost = new ConnectionError()
+  assert.equal(loadAdvice(lost), lost.message)
+  assert.match(lost.message, /not answering.*server is running/)
+  const network = /not answering|connection|device|reach/i
+  for (const status of [400, 403, 404, 429, 500, 502, 503])
+    assert.doesNotMatch(loadAdvice(apiError(status, null)), network, String(status))
+  assert.match(loadAdvice(apiError(403, null)), /permission/)
+  assert.doesNotMatch(loadAdvice(apiError(500, null)), /permission/)
+  // A broken body or a bug in reading it is not a lost connection either.
+  assert.doesNotMatch(loadAdvice(new TypeError('rows.map is not a function')), network)
 })

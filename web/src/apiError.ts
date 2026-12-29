@@ -12,6 +12,32 @@ export class ApiError extends Error {
   }
 }
 
+/** The browser got no answer at all. Its own wording, such as "Failed to fetch", says little. */
+export class ConnectionError extends Error {
+  constructor() {
+    super(
+      'Hamster is not answering. Check that the server is running and that this device can reach it.'
+    )
+    this.name = 'ConnectionError'
+  }
+}
+
+/** Why a list did not load and what to do. Only a missing answer points at the connection. */
+export function loadAdvice(error: Error): string {
+  if (error instanceof ConnectionError) return error.message
+  if (!(error instanceof ApiError))
+    return 'Hamster’s answer could not be read. Try again in a moment.'
+  const { status } = error
+  if (status === 403)
+    return 'You do not have permission to see this. Ask the person who runs Hamster to check your access.'
+  if (status === 429) return 'Hamster received too many requests. Wait a moment, then try again.'
+  if (status >= 502 && status <= 504)
+    return `Hamster is not ready (error ${status}). It may be restarting, so try again in a moment.`
+  if (status >= 500)
+    return `Hamster ran into a problem (error ${status}). Try again. If it keeps happening, the server log has the details.`
+  return `Hamster could not answer this request (error ${status}). Try again in a moment.`
+}
+
 export function apiError(status: number, problem: unknown): ApiError {
   const body = (problem ?? {}) as { error?: unknown; provider?: unknown; retryable?: unknown }
   const error = body.error as { message?: unknown } | string | undefined

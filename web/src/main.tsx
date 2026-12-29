@@ -3,7 +3,7 @@ import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
 import type { Api } from './api'
-import { apiError } from './apiError'
+import { apiError, ConnectionError } from './apiError'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
@@ -46,6 +46,8 @@ function Library() {
         signal,
         redirect: 'error',
         credentials: 'same-origin',
+      }).catch((error) => {
+        throw error instanceof TypeError ? new ConnectionError() : error
       })
       if (!response.ok) {
         if (response.status === 401) {
@@ -123,6 +125,9 @@ function Library() {
   const movies = useQuery({
     queryKey: ['library', user?.id, section],
     enabled: !!user && !page,
+    // A lost connection should fail and say so, not wait on "Loading library…".
+    networkMode: 'always',
+    refetchOnReconnect: true,
     queryFn: async ({ signal }) => {
       const path = section === 'books' ? 'books?library=1' : section
       const result = await request<RecordData[]>(path, undefined, signal)
@@ -161,7 +166,8 @@ function Library() {
         location.replace('/')
       }}
       movies={movies.data}
-      error={page ? undefined : movies.error?.message}
+      error={page ? null : movies.error}
+      loading={movies.isFetching}
       refresh={() => {
         void movies.refetch()
       }}
