@@ -44,12 +44,14 @@ def check_phone(page):
             for chip in chips.all():
                 assert chip.locator('span').is_visible(), chip.inner_text()
                 assert chip.evaluate('el=>el.scrollWidth <= el.clientWidth+1'), chip.inner_text()
+            page.get_by_role('button',name='Filters',exact=True).click()
             page.get_by_role('button',name='Compact grid').click()
             rows=page.locator('.movie').evaluate_all('els=>els.map(e=>Math.round(e.getBoundingClientRect().top))')
             assert rows[0]==rows[2] and rows[3]>rows[2], rows
             fits()
             page.reload()
             page.locator('.grid.compact .movie').first.wait_for()
+            page.get_by_role('button',name='Filters',exact=True).click()
             page.get_by_role('button',name='Poster grid').click()
             assert page.locator('.movie').nth(2).bounding_box()['y'] > top(page.locator('.movie').nth(1))
         # One search: the tab opens the same finder as the header button on wider screens.

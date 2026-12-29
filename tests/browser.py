@@ -102,6 +102,7 @@ with sync_playwright() as pw:
     p.get_by_text('Run preview',exact=True).click()
     p.get_by_text('Silver River 2022',exact=True).wait_for()
     p.keyboard.press('Escape')
+    p.get_by_role('button', name='Filters', exact=True).click()
     p.get_by_label('List view').click()
     p.get_by_label('Search movies').fill('zzzz')
     p.get_by_text('No matching movies').wait_for()

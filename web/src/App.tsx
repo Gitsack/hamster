@@ -9,6 +9,8 @@ import { CoverAction } from './CoverAction'
 import { formatDate } from './formatDate'
 import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
+import { usePhone } from './usePhone'
+import { useOverflow } from './useOverflow'
 import {
   Fragment,
   Suspense,
@@ -18,6 +20,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react'
 import {
   ArrowDownToLine,
@@ -72,6 +75,8 @@ import {
   LibraryFilter,
   LibrarySort,
   LibraryRefinements,
+  activeFilters,
+  Choice,
   PickForMe,
 } from './LibraryControls'
 import {
@@ -1132,6 +1137,44 @@ function LibraryEmpty({
   )
 }
 
+/** A row of choices that scrolls sideways on phones and keeps the chosen one in sight. */
+function ChoiceRow({
+  label,
+  className,
+  chosen,
+  children,
+}: {
+  label: string
+  className: string
+  chosen?: string
+  children: ReactNode
+}) {
+  const row = useRef<HTMLDivElement>(null)
+  const { back, next } = useOverflow(row, children)
+  useLayoutEffect(() => {
+    const list = row.current!
+    const button = list.querySelector<HTMLElement>('[aria-pressed=true]')
+    if (!button) return
+    const { left, right } = button.getBoundingClientRect()
+    const box = list.getBoundingClientRect()
+    // Leave part of the neighbour showing. scrollIntoView could also move the page.
+    if (left < box.left) list.scrollLeft -= box.left - left + 32
+    else if (right > box.right) list.scrollLeft += right - box.right + 32
+  }, [chosen])
+  return (
+    <div
+      ref={row}
+      className={'choice-row subtabs ' + className}
+      role="group"
+      aria-label={label}
+      data-back={back || undefined}
+      data-next={next || undefined}
+    >
+      {children}
+    </div>
+  )
+}
+
 function Collection({
   movies: all,
   section,
@@ -1145,6 +1188,7 @@ function Collection({
   context?: Props['context']
   onItems: (items: LibraryItem[]) => void
 }) {
+  const phone = usePhone()
   const transfers = useTransfers(section, context)
   const watch = useWatchStates(section, context)
   const saved = views[section]
@@ -1162,7 +1206,6 @@ function Collection({
   const [filters, setFilters] = useState<Filters>(saved?.filters ?? stored.filters)
   const [expanded, setExpanded] = useState(false)
   const fields = useMemo(() => filterFields(section, movies, filters), [section, movies, filters])
-  const active = Object.values(filters).filter(Boolean).length
   const [group, setGroup] = useState(
     () =>
       ((saved?.group === 'Downloading' ? undefined : saved?.group) ??
@@ -1279,17 +1322,66 @@ function Collection({
     setGenre('')
     setQuery('')
     setLimit(60)
-    if (files && !movies.some((movie) => movie.file)) {
-      setFiles(false)
-      preference('library.books', 'titles')
-    }
+    // On phones this choice counts as a filter, so clearing has to drop it too.
+    if (files && (phone || !movies.some((movie) => movie.file))) showFiles(false)
+    focusFilters()
   }
+  const filterButton = useRef<HTMLButtonElement>(null)
+  // The pressed button is about to go, so keep the keyboard near it.
+  function focusFilters() {
+    filterButton.current?.focus({ preventScroll: true })
+  }
+  function changeFilters(next: Filters) {
+    setFilters(next)
+    remember({ filters: next })
+    setLimit(60)
+  }
+  function changeGenre(next: string) {
+    setLimit(60)
+    setGenre(next)
+  }
+  function showFiles(next: boolean) {
+    setFiles(next)
+    preference('library.books', next ? 'files' : 'titles')
+    setGroup('All')
+    setLimit(60)
+  }
+  const active = activeFilters(fields, filters, changeFilters)
+  // Wider screens show these two in the toolbar, where they speak for themselves.
+  if (phone && genre)
+    active.unshift({ key: 'genre', title: genre, remove: () => changeGenre('') })
+  if (phone && files)
+    active.unshift({ key: 'files', title: 'Files only', remove: () => showFiles(false) })
+  const filesOnly = section === 'books' && (
+    <button className="library-files" aria-pressed={files} onClick={() => showFiles(!files)}>
+      {files ? 'Show all titles' : 'Files only'}
+    </button>
+  )
+  const layoutToggle = (
+    <div className="toggle" role="group" aria-label="Layout">
+      {layouts.map(({ id, label, icon: Icon }) => (
+        <button
+          key={id}
+          aria-label={label}
+          title={label}
+          aria-pressed={view === id}
+          onClick={() => {
+            setView(id)
+            preference('view', id)
+          }}
+        >
+          <Icon />
+        </button>
+      ))}
+    </div>
+  )
+  const pick = <PickForMe items={visible} open={(id) => navigate(section, id)} />
   return (
     <div className="library-collection">
       <div className="toolbar">
         <div className="library-title">
           <Heading section={section} />
-          <PickForMe items={visible} open={(id) => navigate(section, id)} />
+          {!phone && pick}
         </div>
         <LibraryFilter
           noun={noun}
@@ -1301,13 +1393,15 @@ function Collection({
         />
         {!!movies.length && (
           <button
+            ref={filterButton}
             className="library-refine"
+            data-active={active.length > 0 || undefined}
             aria-expanded={expanded}
             aria-controls="library-refinements"
             onClick={() => setExpanded(!expanded)}
           >
             <SlidersHorizontal />
-            Filters{active ? ' (' + active + ')' : ''}
+            Filters{active.length ? ' (' + active.length + ')' : ''}
           </button>
         )}
         {manage && !!movies.length && (
@@ -1323,60 +1417,31 @@ function Collection({
             <span>Select</span>
           </button>
         )}
-        <div className="controls">
-          {section === 'books' && (
-            <button
-              className="library-files"
-              aria-pressed={files}
-              onClick={() => {
-                setFiles(!files)
-                preference('library.books', files ? 'titles' : 'files')
-                setGroup('All')
-                setLimit(60)
-              }}
-            >
-              {files ? 'Show all titles' : 'Files only'}
-            </button>
-          )}
-          {(genres.length > 0 || genre) && (
-            <label className="select">
-              <select
-                aria-label="Genre"
-                value={genre}
-                onChange={(e) => {
-                  setLimit(60)
-                  setGenre(e.target.value)
-                }}
-              >
-                <option value="">All genres</option>
-                {genres.map((name) => (
-                  <option key={name}>{name}</option>
-                ))}
-              </select>
-              <ChevronDown />
-            </label>
-          )}
-          <LibrarySort noun={noun} sort={sort} sortNames={sortNames} change={change} />
-          <div className="toggle">
-            {layouts.map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                aria-label={label}
-                title={label}
-                aria-pressed={view === id}
-                onClick={() => {
-                  setView(id)
-                  preference('view', id)
-                }}
-              >
-                <Icon />
-              </button>
-            ))}
+        {!phone && (
+          <div className="controls">
+            {filesOnly}
+            {(genres.length > 0 || genre) && (
+              <label className="select">
+                <select
+                  aria-label="Genre"
+                  value={genre}
+                  onChange={(e) => changeGenre(e.target.value)}
+                >
+                  <option value="">All genres</option>
+                  {genres.map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
+                </select>
+                <ChevronDown />
+              </label>
+            )}
+            <LibrarySort noun={noun} sort={sort} sortNames={sortNames} change={change} />
+            {layoutToggle}
           </div>
-        </div>
+        )}
       </div>
       {kinds.length > 0 && (
-        <div className="subtabs library-kinds" role="group" aria-label="Media type">
+        <ChoiceRow className="library-kinds" label="Media type" chosen={shown}>
           {kinds.map((choice) => (
             <button
               key={choice.kind}
@@ -1393,21 +1458,54 @@ function Collection({
               <span>{choice.count}</span>
             </button>
           ))}
-        </div>
+        </ChoiceRow>
       )}
       <LibraryRefinements
         fields={fields}
         filters={filters}
+        active={active.map((filter) => ({
+          ...filter,
+          remove: () => {
+            filter.remove()
+            focusFilters()
+          },
+        }))}
         expanded={expanded}
-        change={(next) => {
-          setFilters(next)
-          remember({ filters: next })
-          setLimit(60)
-        }}
+        change={changeFilters}
         clear={visible.length ? clearFilters : undefined}
+        before={
+          phone && (
+            <>
+              <Choice
+                label="Sort"
+                name={'Sort ' + noun}
+                value={sort}
+                choices={sortNames.map((name) => [name, name])}
+                change={change}
+              />
+              {(genres.length > 0 || genre) && (
+                <Choice
+                  label="Genre"
+                  value={genre}
+                  choices={[['', 'Any'], ...genres.map((name): [string, string] => [name, name])]}
+                  change={changeGenre}
+                />
+              )}
+            </>
+          )
+        }
+        after={
+          phone && (
+            <div className="library-view">
+              {layoutToggle}
+              {filesOnly}
+              {pick}
+            </div>
+          )
+        }
       />
       {sortError && <p role="alert">{sortError}</p>}
-      <div className="tabs subtabs" role="group" aria-label="Filter library">
+      <ChoiceRow className="tabs" label="Filter library" chosen={group}>
         {tabs.map(({ name, count }) => (
           <button
             key={name}
@@ -1422,7 +1520,7 @@ function Collection({
             <span>{count}</span>
           </button>
         ))}
-      </div>
+      </ChoiceRow>
       <p className="sr" role="status">
         {visible.length} {noun}
       </p>
