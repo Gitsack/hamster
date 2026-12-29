@@ -110,7 +110,7 @@ async fn move_item(
     let mut tx = pool.begin().await.map_err(db)?;
     let (key,stamp):(String,String)=sqlx::query_as("UPDATE recommendation_feedback SET action=$5,created_at=now()
         WHERE user_id=$1 AND media_type=$2 AND external_id=$3 AND action=$4 RETURNING id::text,extract(epoch from created_at)::text")
-        .bind(user).bind(&kind).bind(id).bind(from).bind(to).fetch_optional(&mut *tx).await.map_err(db)?
+        .bind(user).bind(&kind).bind(&id).bind(from).bind(to).fetch_optional(&mut *tx).await.map_err(db)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let note = json!({"stamp":stamp,"season":options.season,"share":options.share});
     sqlx::query(
@@ -126,6 +126,11 @@ async fn move_item(
     .execute(&mut *tx)
     .await
     .map_err(db)?;
+    if to == "requested" {
+        hamster_notices::asked(&mut tx, user, &kind, &id)
+            .await
+            .map_err(db)?;
+    }
     sqlx::query("UPDATE for_you_pools SET stale=true WHERE user_id=$1 AND media_type=$2")
         .bind(user)
         .bind(kind)
@@ -165,6 +170,8 @@ struct Decline {
     media_type: String,
     external_id: String,
     season: Option<i32>,
+    /// Shown to everyone who asked for it.
+    reason: Option<String>,
 }
 /// The answer lives in the requester's own note. Its stamp ties it to this request,
 /// so asking again is pending again. The shared library never changes.
@@ -179,19 +186,26 @@ async fn decline(
             Json(json!({"error":"Administrator access required."})),
         ));
     }
-    let changed = sqlx::query(include_str!("decline.sql"))
+    let reason = input.reason.as_deref().map(str::trim).unwrap_or_default();
+    if reason.chars().count() > 500 {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"error":"Use up to 500 characters for the reason."})),
+        ));
+    }
+    let changed = sqlx::query_scalar::<_, i64>(include_str!("decline.sql"))
         .bind(input.media_type)
         .bind(input.external_id)
         .bind(input.season)
-        .execute(&pool)
+        .bind(reason)
+        .fetch_one(&pool)
         .await
         .map_err(|e| {
             (
                 db(e),
                 Json(json!({"error":"Could not decline this request."})),
             )
-        })?
-        .rows_affected();
+        })?;
     if changed == 0 {
         return Err((
             StatusCode::CONFLICT,

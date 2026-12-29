@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+hamster-notices = { path = "../notices" }
 axum.workspace = true
 reqwest.workspace = true
 hamster-auth.workspace = true

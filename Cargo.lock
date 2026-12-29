@@ -814,6 +814,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hamster-notices"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "hamster-auth",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "hamster-playback"
 version = "0.1.0"
 dependencies = [
@@ -855,6 +874,7 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-discovery",
+ "hamster-notices",
  "reqwest",
  "serde",
  "serde_json",
@@ -922,6 +942,7 @@ dependencies = [
  "hamster-movies",
  "hamster-music",
  "hamster-naming",
+ "hamster-notices",
  "hamster-playback",
  "hamster-recommendations",
  "hamster-scanner",
@@ -1014,6 +1035,7 @@ name = "hamster-tv"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "hamster-auth",
  "hamster-catalog",
  "hamster-discovery",
@@ -1049,6 +1071,7 @@ dependencies = [
  "axum",
  "hamster-auth",
  "hamster-discovery",
+ "hamster-notices",
  "serde",
  "serde_json",
  "sqlx",
