@@ -13,10 +13,12 @@ use std::collections::HashSet;
 
 mod add;
 mod check;
+mod leftover;
 mod names;
 mod review;
 mod storage;
 mod undo;
+pub use leftover::{Evidence, Leftover, leftover};
 use review::{Entry, Library, Review};
 
 pub(super) fn router() -> Router<PgPool> {

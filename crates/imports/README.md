@@ -88,9 +88,21 @@ Saved titles and requests do not need the library, so they are kept even if the 
 These limits remain:
 
 - Problem reports and tags do not take turns. Undo looks for them right before each title goes, but one added in the very instant after that may not keep the title.
-- Approving a request after the undo adds the title as wanted, so automation may download it although the old file is still in the folder. Add the folder again to use that file instead.
+- The warning before an approval, described below, looks for a file where it was linked. One that was moved or renamed since is not found. Adding a title in another way, for example in Discover, does not warn.
 - Playback that is already running can stop once the title is gone.
 - Only undo takes turns. A position saved in the very instant a file is removed in another way can be lost.
+
+#### Approving a request for a title whose file is still there
+
+After an undo the file is still in the folder, but Hamster no longer knows it. Approving a request for that title would download it again. So Hamster looks at the disk when you press **Approve**, and asks first if it has a reason to:
+
+- **Already in your folder:** the very file that was linked is there now, by inode, change time and size.
+- **Maybe still in your folder:** something is in its place, but it changed since. That does not prove the title.
+- **Folder could not be checked:** the file was not found, but nothing shows that the storage is connected.
+
+If the storage is there and the file is not, the approval goes through without a question. **Check** opens **Add a folder** with the right folder chosen. The file is linked only after you review and confirm it there. For a show, approve the request afterwards to get only the missing episodes. **Approve anyway** adds the title as wanted. If the file turns up after you accepted something less certain, Hamster asks again.
+
+Only administrators see the warning and the paths. For API clients, `POST /requests/approve` answers 409 with `leftover`. Send its `state` back as `leftover` to approve anyway.
 
 Undo itself never searches or downloads. Only a request from before the addition can lead to a download, later and if automation is on.
 

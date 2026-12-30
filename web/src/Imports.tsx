@@ -49,7 +49,11 @@ type Pending = {
 }
 type Inventory = { entries: Source[]; importing: Pending[]; truncated: boolean; skipped: number }
 export default function Imports({ request, writable }: Props) {
-  const [page, setPage] = useState('Scan a folder')
+  // A warning elsewhere can lead straight to one folder.
+  const [folder] = useState(
+    () => new URLSearchParams(location.hash.split('?')[1]).get('folder') ?? ''
+  )
+  const [page, setPage] = useState(writable && folder ? 'Add a folder' : 'Scan a folder')
   const [source, setSource] = useState<Source>()
   // Kept here so that matching one file by hand does not lose the place in a long scan.
   const [scan, setScan] = useState<Scan>({ selected: '', kind: 'movie' })
@@ -96,7 +100,7 @@ export default function Imports({ request, writable }: Props) {
       ) : page === 'Browse client' ? (
         <BrowseClient request={request} writable={writable} choose={choose} />
       ) : page === 'Add a folder' ? (
-        <BulkImport request={request} writable={writable} />
+        <BulkImport request={request} writable={writable} folder={folder} />
       ) : (
         writable && (
           <>

@@ -5,6 +5,7 @@ mod client_files;
 pub use automatic::run;
 mod files;
 mod folder;
+pub use folder::{Evidence, Leftover, leftover};
 mod links;
 mod new_title;
 mod packs;

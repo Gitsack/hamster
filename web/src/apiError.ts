@@ -3,12 +3,21 @@ export class ApiError extends Error {
   status: number
   provider?: string
   retryable: boolean
-  constructor(message: string, status: number, provider?: string, retryable = false) {
+  /** The whole answer, for errors that carry more than a message. */
+  body: unknown
+  constructor(
+    message: string,
+    status: number,
+    provider?: string,
+    retryable = false,
+    body?: unknown
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.provider = provider
     this.retryable = retryable
+    this.body = body
   }
 }
 
@@ -25,7 +34,8 @@ export function apiError(status: number, problem: unknown): ApiError {
     message,
     status,
     typeof body.provider === 'string' ? body.provider : undefined,
-    body.retryable === true
+    body.retryable === true,
+    problem
   )
 }
 

@@ -10,6 +10,7 @@ import { CoverPreview } from './TrailerButton'
 import { Sheet } from './Sheet'
 import { countdown } from './releaseDay'
 import { DetailHero } from './DetailHero'
+import { LeftoverSheet, leftoverOf, type Leftover } from './LeftoverSheet'
 import { isNewRequest, markRequestsSeen } from './requestAlerts'
 import { Bell, Check, Users, Clock3 } from 'lucide-react'
 import './watchlist.css'
@@ -73,7 +74,13 @@ function useChange(request: Api, user?: User) {
   const cache = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  async function change(path: string, method: string, body?: object) {
+  /** `refused` may take over an error that needs more than a message. */
+  async function change(
+    path: string,
+    method: string,
+    body?: object,
+    refused?: (error: unknown) => boolean
+  ) {
     if (busy) return
     setBusy(true)
     setError('')
@@ -90,7 +97,7 @@ function useChange(request: Api, user?: User) {
       })
       return true
     } catch (e) {
-      setError((e as Error).message)
+      if (!refused?.(e)) setError((e as Error).message)
       return false
     } finally {
       setBusy(false)
@@ -301,6 +308,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
         ? 'requests/pending'
         : 'me/watchlist'
   const [dialog, setDialog] = useState<{ item: Item; options: boolean; video: boolean }>()
+  const [leftover, setLeftover] = useState<{ item: Item; found: Leftover }>()
   const [, refresh] = useState(0)
   const [feedback, message] = useState('')
   const [state, chooseState] = useState('')
@@ -336,6 +344,31 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
     setKind('')
     chooseState('')
     setLimit(48)
+  }
+  /** `accepted` is what the administrator was told about files that are still there. */
+  async function approveItem(item: Item, accepted?: Leftover['state']) {
+    const name = item.title || 'Untitled'
+    message('')
+    const done = await change(
+      'requests/approve',
+      'POST',
+      {
+        mediaType: item.mediaType,
+        externalId: item.externalId,
+        id: item.id,
+        season: item.season,
+        title: name,
+        year: item.year,
+        ...(accepted && { leftover: accepted }),
+      },
+      (error) => {
+        const found = leftoverOf(error)
+        if (found) setLeftover({ item, found })
+        return !!found
+      }
+    )
+    if (done) message(name + ' approved.')
+    return done
   }
   const saved = page === 'me/watchlist'
   const review = page === 'requests/pending'
@@ -457,7 +490,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
           <button onClick={() => void refetch()}>Retry</button>
         </p>
       )}
-      {notice && !dialog && <p role="alert">{notice}</p>}
+      {notice && !dialog && !leftover && <p role="alert">{notice}</p>}
       {isLoading ? (
         <p role="status">Loading…</p>
       ) : data && !list.length ? (
@@ -651,20 +684,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
                   <button
                     className="primary"
                     disabled={busy}
-                    onClick={async () => {
-                      message('')
-                      if (
-                        await change('requests/approve', 'POST', {
-                          mediaType: item.mediaType,
-                          externalId: item.externalId,
-                          id: item.id,
-                          season: item.season,
-                          title: name,
-                          year: item.year,
-                        })
-                      )
-                        message(name + ' approved.')
-                    }}
+                    onClick={() => void approveItem(item)}
                   >
                     <Check />
                     Approve
@@ -702,6 +722,22 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
             )
           })}
         </ul>
+      )}
+      {leftover && (
+        <LeftoverSheet
+          title={leftover.item.title || 'Untitled'}
+          show={leftover.item.mediaType === 'tv'}
+          found={leftover.found}
+          busy={busy}
+          notice={notice}
+          close={() => {
+            setLeftover(undefined)
+            setError('')
+          }}
+          approve={async () => {
+            if (await approveItem(leftover.item, leftover.found.state)) setLeftover(undefined)
+          }}
+        />
       )}
       {dialog && (
         <RequestCard

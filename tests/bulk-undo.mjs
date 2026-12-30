@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { mkdir, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -439,7 +439,9 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
         // Nothing is wanted until an administrator approves. Twice at once adds it once.
         const approval = { ...season, mediaType: kind, externalId: id, id: null, title, year: null }
         assert.equal((await ask('requests/approve', approval, 'POST')).status, 403)
-        const approve = () => ask('requests/approve', approval, 'POST', admin)
+        // Its file is still in the folder. checkLeftovers looks at that warning.
+        const informed = { ...approval, leftover: 'present' }
+        const approve = () => ask('requests/approve', informed, 'POST', admin)
         const both = await Promise.all([approve(), approve()])
         assert.deepEqual(both.map((a) => a.status).sort(), [200, 409], JSON.stringify(both))
         const added = await db.query(`SELECT requested FROM ${table} WHERE tmdb_id=$1`, [id])
@@ -575,6 +577,137 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
     await forget(file)
     await db.query('DROP FUNCTION stop_halfway() CASCADE')
     assert.deepEqual(await mine(), clean)
+  }
+
+  // A request for a title whose file an undo left behind. Approving it would download the
+  // title again, so the administrator is told what is on the disk right now, and decides.
+  async function checkLeftovers() {
+    const targets = [
+      ['movie', files.calm, 'Marble Static', '910010', {}],
+      ['tv', files.calmShow, 'Quiet Ferry', '920005', { season: 1 }],
+    ]
+    const send = async (body, token) => {
+      const response = await fetch(`http://${env.BIND_ADDR}/api/v1/requests/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify(body),
+      })
+      return { status: response.status, body: await response.json() }
+    }
+    for (const [kind, path, title, id, season] of targets) {
+      const table = kind === 'movie' ? 'movies' : 'tv_shows'
+      const count = async () =>
+        (await one(`SELECT count(*)::int AS n FROM ${table} WHERE tmdb_id=$1`, [id])).n
+      const pending = async () =>
+        (await api('requests/pending')).items.filter((row) => row.externalId === id)
+      const approve = async (leftover, token = admin) => {
+        const [row] = await pending()
+        const body = { mediaType: kind, externalId: id, id: row.id, title, year: null, ...season }
+        return send({ ...body, leftover }, token)
+      }
+      const refused = async (state, leftover) => {
+        const answer = await approve(leftover)
+        assert.equal(answer.status, 409, `${title} ${state}: ` + JSON.stringify(answer.body))
+        assert.deepEqual(answer.body.leftover, {
+          state,
+          count: 1,
+          paths: [path],
+          folders: [{ id: root, name: 'Shared shelf' }],
+        })
+        assert.equal(await count(), 0, 'A warning must not add the title')
+        assert.equal((await pending()).length, 1, 'The request stays open')
+      }
+      // Once approved, the title is wanted. Take it away again for the next case.
+      const approved = async (leftover) => {
+        const answer = await approve(leftover)
+        assert.equal(answer.status, 200, title + ': ' + JSON.stringify(answer.body))
+        assert.equal(await count(), 1)
+        assert.equal(await fileOf(path), undefined, 'An approval never links a file')
+        await db.query(`DELETE FROM ${table} WHERE tmdb_id=$1`, [id])
+      }
+
+      let batch = await settle((await begin()).id, 'added')
+      batch = await undo(batch)
+      await save(`${kind}/${id}`, title)
+      await member(`me/requests/${kind}/${id}`, season, 'PUT', 204)
+
+      await refused('present')
+      // Less than what is known now was accepted.
+      await refused('present', 'unknown')
+      await refused('present', 'changed')
+      // Members get neither the approval nor the paths.
+      const answer = await send(
+        { mediaType: kind, externalId: id, id: null, title, year: null, ...season },
+        viewer.token
+      )
+      assert.deepEqual([answer.status, answer.body.leftover], [403, undefined])
+      const name = path.split('/').pop()
+      for (const list of ['me/requests', 'me/watchlist'])
+        assert.ok(!JSON.stringify(await member(list)).includes(name))
+
+      // The storage is away: nobody can say whether the file is.
+      await rename(folder, folder + ' away')
+      await refused('unknown')
+      await mkdir(folder)
+      await refused('unknown')
+      await rm(folder, { recursive: true })
+      await rename(folder + ' away', folder)
+      await refused('present')
+
+      // The storage is there and the file is not, so there is nothing to warn about.
+      const place_ = join(folder, dirname(path))
+      await rename(place_, folder + ' title')
+      await approved()
+      await rename(folder + ' title', place_)
+
+      // Checking the folder only shows the file. It is linked when someone confirms that.
+      const review = await settle((await api(at, { rootId: root })).id, 'review')
+      assert.equal(await count(), 0)
+      await refused('present')
+      await api(`${at}/${review.id}/add`, { revision: review.revision })
+      batch = await settle(review.id, 'added')
+      const linkedNow = await fileOf(path)
+      assert.ok(linkedNow, 'The confirmed file is linked')
+      if (kind === 'movie') {
+        assert.deepEqual(await pending(), [], 'Nothing is left to approve')
+      } else {
+        // The rest of the season is still missing. Approving asks for that only.
+        const answer = await approve()
+        assert.equal(answer.status, 200, JSON.stringify(answer.body))
+        const { rows } = await db.query(
+          `SELECT episode_number AS n,has_file FROM episodes e JOIN tv_shows s ON s.id=e.tv_show_id
+           WHERE s.tmdb_id=$1 AND e.requested ORDER BY 1`,
+          [id]
+        )
+        assert.deepEqual(
+          rows,
+          [2, 3, 4].map((n) => ({ n, has_file: false }))
+        )
+        for (const table of ['episodes', 'seasons'])
+          await db.query(
+            `UPDATE ${table} SET requested=false WHERE tv_show_id=(SELECT id FROM tv_shows WHERE tmdb_id=$1)`,
+            [id]
+          )
+        await db.query('UPDATE tv_shows SET requested=false WHERE tmdb_id=$1', [id])
+      }
+      assert.equal(await count(), 1)
+      assert.equal((await linked()).filter((row) => row === path).length, 1)
+      const wanted = await wantedNow()
+      assert.ok(!wanted.some((row) => row.startsWith(title)), 'Linked, so not wanted: ' + wanted)
+
+      // Another file in its place is not proof of the title, and approving stays possible.
+      await db.query('DELETE FROM recommendation_feedback WHERE external_id=$1', [id])
+      batch = await undo(batch)
+      assert.equal(await count(), 0)
+      await save(`${kind}/${id}`, title)
+      await member(`me/requests/${kind}/${id}`, season, 'PUT', 204)
+      await place(path, 'something else')
+      await refused('changed')
+      await refused('changed', 'unknown')
+      await approved('changed')
+      await db.query('DELETE FROM recommendation_feedback WHERE external_id=$1', [id])
+    }
+    assert.deepEqual(heard, [], 'Warnings and checks must not search or download')
   }
 
   try {
@@ -713,6 +846,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
     await db.query('DROP FUNCTION wait_for_undo() CASCADE')
 
     await checkTurns()
+    await checkLeftovers()
 
     // Marking a season holds its episodes in any order. The undo must step back, not break
     // off, and must not make the mark fail. Here the mark holds the last episode first.

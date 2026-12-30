@@ -60,12 +60,12 @@ const PAGE = 100
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** Add a folder that already holds movies and shows. The files stay where they are. */
-export default function BulkImport({ request, writable }: Props) {
+export default function BulkImport({ request, writable, folder }: Props & { folder?: string }) {
   const [open, setOpen] = useState('')
   return open ? (
     <FolderCheck request={request} writable={writable} id={open} open={setOpen} />
   ) : (
-    <Setup request={request} writable={writable} open={setOpen} />
+    <Setup request={request} writable={writable} open={setOpen} wanted={folder} />
   )
 }
 
@@ -75,8 +75,13 @@ function useHeading() {
   return heading
 }
 
-function Setup({ request, writable, open }: Props & { open: (id: string) => void }) {
-  const [root, setRoot] = useState('')
+function Setup({
+  request,
+  writable,
+  open,
+  wanted = '',
+}: Props & { open: (id: string) => void; wanted?: string }) {
+  const [root, setRoot] = useState(wanted)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const list = useQuery({
@@ -84,7 +89,8 @@ function Setup({ request, writable, open }: Props & { open: (id: string) => void
     queryFn: ({ signal }) => request<Overview>('imports/folders', undefined, signal),
     staleTime: 0,
   })
-  const folder = root || (list.data?.roots.length === 1 ? list.data.roots[0].id : '')
+  const known = list.data?.roots.some((row) => row.id === root)
+  const folder = known ? root : list.data?.roots.length === 1 ? list.data.roots[0].id : ''
   async function start() {
     setBusy(true)
     setError('')
