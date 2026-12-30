@@ -6,7 +6,9 @@ import type { Api } from './api'
 import { checkPush, dropOwner, holdOwner, keepOwner, turnOffPush } from './push'
 import { apiError } from './apiError'
 import { timeLimit } from './timeLimit'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
+import { keepPlace } from './identity'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
@@ -182,12 +184,39 @@ function Library() {
   const enabled = sections.filter((key) => capabilities.data?.media?.includes(tabs[key]) ?? true)
   const hash = useSyncExternalStore(subscribe, getRoute)
   // Set while rendering, so that no page is ever drawn with the number of the one before.
-  const [visit, setVisit] = useState({ hash, count: 0 })
-  if (visit.hash !== hash) setVisit({ hash, count: visit.count + 1 })
+  const [route, query] = hash.split('?')
+  const [visit, setVisit] = useState(() => ({
+    route,
+    count: Number(document.hidden),
+    away: document.hidden,
+  }))
+  if (visit.route !== route) setVisit({ ...visit, route, count: visit.count + 1 })
+  useEffect(() => {
+    // Someone else may be the next to see this tab. Whatever is personal has to be out of the
+    // page before that, so it goes on leaving, while there is nothing to see.
+    function look(event: Event) {
+      const away = event.type === 'pagehide' || document.hidden
+      if (away) keepPlace()
+      flushSync(() =>
+        setVisit((old) =>
+          old.away === away ? old : { ...old, away, count: old.count + Number(away) }
+        )
+      )
+    }
+    document.addEventListener('visibilitychange', look)
+    addEventListener('pagehide', look)
+    addEventListener('pageshow', look)
+    return () => {
+      document.removeEventListener('visibilitychange', look)
+      removeEventListener('pagehide', look)
+      removeEventListener('pageshow', look)
+    }
+  }, [])
   const context = user
     ? {
         user,
         visit: visit.count,
+        away: visit.away,
         identify,
         enabled,
         request,
@@ -200,7 +229,6 @@ function Library() {
         },
       }
     : null
-  const [route, query] = hash.split('?')
   // A notification names its account. Someone else who clicks it does not get to the title.
   const addressee = new URLSearchParams(query).get('for')
   const allowed = !addressee || (addressee === user?.id && !user.localAccess)

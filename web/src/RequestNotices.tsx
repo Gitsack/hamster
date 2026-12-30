@@ -89,9 +89,10 @@ export function useReadOnOpen(context: Context | undefined, section: Section, it
 
 export function NoticeBadge({ context }: { context?: Context }) {
   const count = useNotices(context?.request, context?.user).data?.items.length ?? 0
+  const { veil } = useIdentity(context, count > 0)
   if (!count) return null
   return (
-    <span className="notice-badge">
+    <span className="notice-badge" {...veil}>
       {count}
       <span className="sr"> new {count === 1 ? 'answer' : 'answers'} to your requests</span>
     </span>
@@ -216,7 +217,7 @@ export function RequestNotices({ context, heading }: { context: Context; heading
   const { request, user, writable } = context
   const { data: saved, isError, refetch } = useNotices(request, user)
   const identity = useIdentity(context)
-  const { known } = identity
+  const { known, veil } = identity
   const data = known ? saved : undefined
   const items = saved?.items ?? []
   const read = useRead(request, user)
@@ -294,9 +295,10 @@ export function RequestNotices({ context, heading }: { context: Context; heading
           <button key="action" aria-disabled={retrying} onClick={() => void tryAgain()}>
             Retry
           </button>
-        ) : known && (open.length > 0 || items.length > 0) ? (
+        ) : open.length > 0 || items.length > 0 ? (
           <button
             key="action"
+            {...veil}
             aria-expanded={open.length > 0}
             onClick={() => {
               setProblem(false)
@@ -308,7 +310,7 @@ export function RequestNotices({ context, heading }: { context: Context; heading
         ) : null}
       </div>
       {open.length > 0 && (
-        <div className="notice-body" data-unverified={!known} inert={!known}>
+        <div className="notice-body" {...veil}>
           <ul className="notice-list">
             {shown.map((notice) => (
               <Row

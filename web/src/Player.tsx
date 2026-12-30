@@ -3,6 +3,7 @@ import type { Api } from './api'
 import type { Context } from './Tools'
 import { CatalogCover } from './CatalogCover'
 import { DetailStrip } from './DetailStrip'
+import { keepPlace, useIdentity } from './identity'
 import Subtitles from './Subtitles'
 import { browserProbe, decodable } from './playable'
 import { isRemoteArtwork } from './artwork'
@@ -1396,6 +1397,7 @@ export function ContinuePlaying({ context }: { context: Context }) {
   // A card that arrives late in front of the others would start out of view.
   const row = isLoading || !data ? [] : continueRow(data, next)
   const items = row.filter((i) => enabled.includes(i.section))
+  const identity = useIdentity(context, items.length > 0)
 
   function play(i: RowEntry) {
     if (i.kind !== 'book') player.start(i)
@@ -1434,9 +1436,27 @@ export function ContinuePlaying({ context }: { context: Context }) {
   }
 
   if (!items.length) return null
+  const retry = identity.failed && (
+    <>
+      <span className="resume-problem">Couldn’t load</span>
+      <button
+        className="resume-retry"
+        aria-label="Retry Continue playing"
+        aria-disabled={identity.checking}
+        onClick={(event) => {
+          if (identity.checking) return
+          // The button is gone afterwards. Keyboard users go on in the row.
+          keepPlace(event.currentTarget.closest('section')!.querySelector('ul'))
+          void identity.check()
+        }}
+      >
+        Retry
+      </button>
+    </>
+  )
   return (
     <>
-      <DetailStrip variant="recent" title="Continue playing">
+      <DetailStrip variant="recent" title="Continue playing" actions={retry}>
         {items.map((i) => {
           const src = playbackPath(i)
           const resume = player.place(i)
@@ -1444,7 +1464,7 @@ export function ContinuePlaying({ context }: { context: Context }) {
           const { name, detail, spoken, status } = cardText(i, start, resume?.place)
           const place = i.kind === 'book' ? bookPlace({ start, place: resume?.place }) : clock(start)
           return (
-            <li key={src} className="home-continue">
+            <li key={src} className="home-continue" {...identity.veil}>
               <button
                 className="resume-title"
                 aria-label={

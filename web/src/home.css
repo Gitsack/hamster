@@ -456,6 +456,33 @@
   position: relative;
   white-space: normal;
 }
+.resume-problem {
+  margin-right: 12px;
+  color: var(--red);
+  font-size: 13px;
+  white-space: nowrap;
+}
+/* Takes no height of its own, so the row below stays where it is. */
+.detail-strip .resume-retry {
+  height: 36px;
+  margin-block: -8px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 500;
+}
+.resume-retry[aria-disabled='true'] {
+  opacity: 0.55;
+}
+@media (pointer: coarse) {
+  .detail-strip .resume-retry {
+    height: 44px;
+    min-width: 44px;
+    margin-block: -12px;
+  }
+}
 .resume-title > svg {
   position: absolute;
   top: calc(var(--height) / 2);

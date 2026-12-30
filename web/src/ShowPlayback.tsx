@@ -1,11 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
-import { CalendarClock, CheckCircle2, Play, RotateCcw } from 'lucide-react'
+import { CalendarClock, CheckCircle2, Play, RotateCcw, RotateCw } from 'lucide-react'
 import type { Context } from './Tools'
 import type { DetailRow, ItemDetail } from './types'
 import { clock } from './clock'
 import { minutes, type NextEpisode, type RowEntry } from './continuePlaying'
 import { MediaActions, useEntryPlayer, type Position } from './Player'
 import { countdown } from './releaseDay'
+import { useIdentity } from './identity'
 import { episodeCode } from './SeriesGuide'
 import { showStart } from './showStart'
 import { upcoming } from './watched'
@@ -71,9 +72,11 @@ function useShowStart(item: ItemDetail, context?: Context) {
   const start = known ? showStart(item.id, rows, watched, places, next.data) : undefined
   const entry = start && ('entry' in start ? start.entry : rowEntry(item, start.row))
   const at = (entry && player.place(entry)?.start) || 0
+  const identity = useIdentity(context, !!start)
   return {
     loading,
     failed: !loading && !known,
+    identity,
     start,
     entry,
     at,
@@ -83,10 +86,10 @@ function useShowStart(item: ItemDetail, context?: Context) {
 }
 
 export function ShowActions({ item, context }: { item: ItemDetail; context?: Context }) {
-  const { loading, failed, start, entry, at, code, play } = useShowStart(item, context)
+  const { loading, failed, identity, start, entry, at, code, play } = useShowStart(item, context)
   if (!item.rows?.some((row) => row.media)) return null
   // Without the viewer's place, any single episode would be a guess.
-  if (failed) return <MediaActions item={item} />
+  if (failed || (start && identity.failed)) return <MediaActions item={item} />
   if (loading)
     return (
       <div className="media-buttons show-play">
@@ -104,6 +107,7 @@ export function ShowActions({ item, context }: { item: ItemDetail; context?: Con
     <div className="media-buttons show-play">
       <button
         className="primary"
+        {...identity.veil}
         aria-label={verb + ' ' + code + ' ' + entry.title + place}
         title={verb + ' ' + code + ' · ' + entry.title + place}
         onClick={play}
@@ -129,7 +133,7 @@ export function NextUp({
   /** Find an episode in the list. */
   show: (row: DetailRow) => void
 }) {
-  const { loading, start, entry, at, code, play } = useShowStart(item, context)
+  const { loading, identity, start, entry, at, code, play } = useShowStart(item, context)
   if (loading) return null
   const ahead = upcoming(item.rows ?? [])
   const airing = ahead && (
@@ -141,10 +145,28 @@ export function NextUp({
       </span>
     </button>
   )
-  if (start?.state === 'done')
+  // Before a viewer has started, the next air date matters more.
+  if (!start || (start.state === 'new' && ahead)) return airing ?? null
+  if (identity.failed)
     return (
       <>
-        <p className="episode-upcoming episode-done">
+        <button
+          key="next"
+          className="episode-upcoming"
+          aria-disabled={identity.checking}
+          onClick={() => !identity.checking && void identity.check()}
+        >
+          <RotateCw />
+          <strong>Couldn’t load what’s next</strong>
+          <span>{identity.checking ? 'Trying again…' : 'Retry'}</span>
+        </button>
+        {start.state === 'done' && airing}
+      </>
+    )
+  if (start.state === 'done')
+    return (
+      <>
+        <p className="episode-upcoming episode-done" {...identity.veil}>
           <CheckCircle2 />
           <strong>
             {start.all
@@ -157,22 +179,27 @@ export function NextUp({
         {airing}
       </>
     )
-  // Before a viewer has started, the next air date matters more.
-  if (!start || !entry || (start.state === 'new' && ahead)) return airing ?? null
+  if (!entry) return airing ?? null
   const left =
     start.state === 'resume' && entry.duration && entry.duration > at
       ? minutes(entry.duration - at) + ' left'
       : ''
   return (
-    <button className="episode-upcoming" onClick={play}>
-      <Play />
-      <strong>
-        {start.state === 'resume' ? 'Continue' : start.state === 'next' ? 'Next up' : 'Start with'}
-      </strong>
-      <span>
-        {code} · {entry.title}
-      </span>
-      {left && <small>{left}</small>}
-    </button>
+    <>
+      <button key="next" className="episode-upcoming" {...identity.veil} onClick={play}>
+        <Play />
+        <strong>
+          {start.state === 'resume'
+            ? 'Continue'
+            : start.state === 'next'
+              ? 'Next up'
+              : 'Start with'}
+        </strong>
+        <span>
+          {code} · {entry.title}
+        </span>
+        {left && <small>{left}</small>}
+      </button>
+    </>
   )
 }

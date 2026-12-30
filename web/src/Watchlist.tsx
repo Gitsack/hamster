@@ -331,7 +331,7 @@ export default function Watchlist({ request, writable, user, open, mine, context
   const { change, busy, error: notice, setError } = useChange(request, user)
   const identity = useIdentity(context)
   // Titles saved from before keep their place, but stay hidden until they are surely this person's.
-  const hidden = { 'data-unverified': !identity.known, inert: !identity.known }
+  const hidden = identity.veil
   const top = useRef<HTMLElement>(null)
   async function checkAgain() {
     // The button is gone then. Keyboard users go on from the top of the list.

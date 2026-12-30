@@ -75,7 +75,7 @@ def check_member_requests(page):
         # Saving is not a request, so a wanted title was never approved for this member.
         page.goto(base+'#/tools/watchlist')
         page.get_by_role('heading',name='Saved titles').wait_for()
-        assert page.locator('.watchlist li .watch-status').inner_text()=='Requested'
+        page.locator('.watchlist li .watch-status').get_by_text('Requested',exact=True).wait_for()
 
         # Only a title that is moving shows progress in its details.
         page.goto(base+'#/movies/'+ids[2])
