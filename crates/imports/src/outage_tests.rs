@@ -96,6 +96,23 @@ pub(super) async fn exercise(pool: &PgPool) {
             .unwrap(),
         );
     }
+    // What a scan of the folder offers for linking.
+    let scan = async |root: Uuid, path: &Path| -> Result<Vec<String>, String> {
+        let query = serde_json::from_value(json!({"kind":"movie","rootId":root})).unwrap();
+        let walk = scan::walk_formats(path, Kind::Movie.spec().extensions).unwrap();
+        match scan::suggestions(pool, query, walk).await {
+            Ok(Json(report)) => Ok(report["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| file["path"].as_str().unwrap().to_owned())
+                .collect()),
+            Err((code, Json(problem))) => {
+                assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+                Err(problem["error"].as_str().unwrap().to_owned())
+            }
+        }
+    };
     let tick = |id| attempt(pool, &src, &media, id);
     let status = async |id: Uuid| -> String {
         sqlx::query_scalar("SELECT status FROM downloads WHERE id=$1")
@@ -112,6 +129,9 @@ pub(super) async fn exercise(pool: &PgPool) {
             .unwrap()
     };
 
+    fs::write(share.join("Unlinked.mkv"), "found").unwrap();
+    assert_eq!(scan(roots[0], &share).await.unwrap(), ["Unlinked.mkv"]);
+
     // The share goes away and its mount point holds a leftover.
     fs::rename(&share, &away).unwrap();
     fs::create_dir_all(share.join("old")).unwrap();
@@ -123,6 +143,18 @@ pub(super) async fn exercise(pool: &PgPool) {
         assert!(text.contains("not mounted") && text.contains("System → Health"));
     }
     assert_eq!(tree(&share), ["old/notes.txt"]);
+    // A leftover video is not offered either. The reason is the same.
+    fs::write(share.join("old/Stray.mkv"), "leftover").unwrap();
+    for _ in 0..2 {
+        let text = scan(roots[0], &share).await.unwrap_err();
+        assert!(text.contains("not mounted") && text.contains("System → Health"));
+    }
+    // Other folders can be scanned, also a new one without registered files.
+    fs::write(media.join("new/First.mkv"), "found").unwrap();
+    let first = scan(roots[2], &media.join("new")).await;
+    assert_eq!(first.unwrap(), ["First.mkv"]);
+    fs::remove_file(media.join("new/First.mkv")).unwrap();
+    assert!(scan(roots[1], &local).await.unwrap().is_empty());
     assert_eq!(status(downloads[0]).await, "importing");
     assert_eq!(linked().await, 3);
     // Other folders go on, including a new and empty one.
@@ -134,6 +166,8 @@ pub(super) async fn exercise(pool: &PgPool) {
     // The share returns: the same download is imported once.
     fs::remove_dir_all(&share).unwrap();
     fs::rename(&away, &share).unwrap();
+    assert_eq!(scan(roots[0], &share).await.unwrap(), ["Unlinked.mkv"]);
+    fs::remove_file(share.join("Unlinked.mkv")).unwrap();
     assert!(tick(downloads[0]).await.unwrap());
     assert!(!tick(downloads[0]).await.unwrap());
     assert_eq!(status(downloads[0]).await, "completed");

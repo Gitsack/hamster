@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import pg from 'pg'
+import { checkOutage } from './outage.mjs'
 import { passwordHash } from './password.mjs'
 import { freePort } from './ports.mjs'
 import { setupSteps } from '../web/src/settingsStatus.ts'
@@ -473,6 +474,7 @@ try {
   const fixtures = new pg.Client({ connectionString: url.href })
   await fixtures.connect()
   try {
+    await checkOutage(api, fixtures, env)
     const viewer = await api('login', { email: memberEmail, password })
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
     await checkFormats(api, base, fixtures, env, viewer)

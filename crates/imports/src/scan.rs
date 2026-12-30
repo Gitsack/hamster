@@ -190,6 +190,16 @@ impl Match {
     }
 }
 pub(super) async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Reply {
+    // Never offer files that a link would refuse. Checking after the walk also
+    // notices a share that went away during it.
+    let mut conn = pool.acquire().await.map_err(db)?;
+    let root: String = sqlx::query_scalar("SELECT path FROM root_folders WHERE id=$1")
+        .bind(scan.root_id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(db)?;
+    online(&mut conn, &root).await?;
+    drop(conn);
     let mut known = HashSet::new();
     for kind in [Kind::Movie, Kind::Book, Kind::Episode, Kind::Track] {
         let spec = kind.spec();
