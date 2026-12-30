@@ -5,6 +5,7 @@ import { SyncAvailability } from './MediaFiles'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
+import { NewTitle, canAddTitle, newTitleKinds, type NewTitleChoice } from './NewTitle'
 import { types, ImportRow, ImportEmpty, fileSize } from './ImportRows'
 import {
   ArrowRight,
@@ -16,12 +17,14 @@ import {
   Download,
   FolderOpen,
   Search,
+  Plus,
   Folder,
   ChevronUp,
 } from 'lucide-react'
 import './imports.css'
 
 type Preview = { token: string; title: string; destination: string; bytes: number }
+type Track = { disc: number; number: number; title: string }
 type Props = { request: Api; writable: boolean }
 
 type Source = { relativePath: string; kind: string; rootId?: string; clientId?: string }
@@ -687,7 +690,12 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
                           </div>
                         ))
                       ) : (
-                        <small>No suggested matches.</small>
+                        <small>
+                          No suggested matches.
+                          {writable &&
+                            canAddTitle(kind) &&
+                            ' Match manually to add a title you do not have yet.'}
+                        </small>
                       )}
                     </div>
                   </ImportRow>
@@ -708,7 +716,8 @@ export function ImportForm({
 }: {
   request: Api
   initial?: Source
-  onLinked?: () => void
+  /** Called with a summary once the file is linked. */
+  onLinked?: (message: string) => void
 }) {
   const locked = !!(initial?.rootId || initial?.clientId)
   const cache = useQueryClient()
@@ -718,6 +727,10 @@ export function ImportForm({
   const [query, setQuery] = useState('')
   const [target, setTarget] = useState('')
   const [preview, setPreview] = useState<Preview>()
+  const [adding, setAdding] = useState(false)
+  const [fresh, setFresh] = useState<NewTitleChoice>()
+  const [tracks, setTracks] = useState<Track[]>([])
+  const [track, setTrack] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState('')
@@ -727,6 +740,8 @@ export function ImportForm({
     queryFn: ({ signal }) =>
       request<{ title: string; path: string }[]>('imports/sources', undefined, signal),
   })
+  // A title can only be added together with a file that is already in the library folder.
+  const newTitle = adding && linkInPlace && canAddTitle(kind)
   const targets = useQuery({
     queryKey: ['imports', 'targets', kind, query],
     queryFn: ({ signal }) =>
@@ -738,26 +753,59 @@ export function ImportForm({
   })
   function reset() {
     setPreview(undefined)
+    setTracks([])
+    setTrack('')
     setError('')
     setDone('')
+  }
+  function stopAdding() {
+    reset()
+    setAdding(false)
+    setFresh(undefined)
   }
   async function submit() {
     setError('')
     setDone('')
     setBusy(true)
     try {
-      if (preview) {
+      if (preview && newTitle && fresh) {
+        const chosen = tracks[Number(track)]
+        const linked = await request<{ title: string }>('imports/new-title/confirm', {
+          token: preview.token,
+          disc: chosen?.disc,
+          number: chosen?.number,
+        })
+        stopAdding()
+        if (!locked) setSource('')
+        const message =
+          'Added ' +
+          linked.title +
+          ' and linked its file in place. Nothing will be downloaded for this ' +
+          newTitleKinds[kind].one +
+          '.'
+        setDone(message)
+        void cache.invalidateQueries()
+        onLinked?.(message)
+      } else if (newTitle && fresh) {
+        const plan = await request<Preview & { tracks: Track[] }>('imports/new-title/preview', {
+          ...fresh,
+          kind,
+          source,
+        })
+        setTracks(plan.tracks)
+        setTrack('')
+        setPreview({ ...plan, title: plan.title ?? fresh.title })
+      } else if (preview) {
         await request('imports/confirm', { token: preview.token })
-        setDone(
-          linkInPlace
-            ? 'Linked ' + preview.title + ' in place.'
-            : 'Copied ' + preview.title + ' to your library.'
-        )
+        const message = linkInPlace
+          ? 'Linked ' + preview.title + ' in place.'
+          : 'Copied ' + preview.title + ' to your library.'
+        setDone(message)
         setPreview(undefined)
         setTarget('')
         if (!locked) setSource('')
         void cache.invalidateQueries()
-        onLinked?.()
+        onLinked?.(message)
       } else {
         setPreview(
           initial?.clientId
@@ -783,7 +831,10 @@ export function ImportForm({
     }
   }
   const problem =
-    error || (!linkInPlace && !locked && sources.error?.message) || targets.error?.message
+    error ||
+    (!linkInPlace && !locked && sources.error?.message) ||
+    (!newTitle && targets.error?.message)
+  const ready = newTitle ? fresh && (!preview || !tracks.length || track) : target
   if (locked && done) return <p role="status">{done}</p>
   return (
     <form
@@ -811,7 +862,7 @@ export function ImportForm({
                   key={String(link)}
                   aria-pressed={link === linkInPlace}
                   onClick={() => {
-                    reset()
+                    stopAdding()
                     setLink(link)
                     setSource('')
                   }}
@@ -869,13 +920,14 @@ export function ImportForm({
             />
           </label>
         )}
-        <strong>Library entry</strong>
-        <div className="import-filters">
+        <strong>{newTitle ? 'New title' : 'Library entry'}</strong>
+        <div className={newTitle ? undefined : 'import-filters'}>
           <select
             aria-label="Media type"
             value={kind}
             onChange={(e) => {
               reset()
+              setFresh(undefined)
               setKind(e.target.value)
               setTarget('')
               setQuery('')
@@ -886,52 +938,120 @@ export function ImportForm({
             <option value="track">Tracks</option>
             <option value="book">Books</option>
           </select>
-          <input
-            type="search"
-            aria-label="Search library entries"
-            placeholder="Find a title…"
-            value={query}
-            onChange={(e) => {
+          {!newTitle && (
+            <input
+              type="search"
+              aria-label="Search library entries"
+              placeholder="Find a title…"
+              value={query}
+              onChange={(e) => {
+                reset()
+                setTarget('')
+                setQuery(e.target.value)
+              }}
+            />
+          )}
+        </div>
+        {newTitle ? (
+          <NewTitle
+            key={kind}
+            request={request}
+            kind={kind}
+            source={source}
+            rootId={initial?.rootId}
+            onChange={(choice) => {
               reset()
+              setFresh(choice)
+            }}
+            onExisting={(title) => {
+              stopAdding()
               setTarget('')
-              setQuery(e.target.value)
+              setQuery(title)
             }}
           />
-        </div>
-        <select
-          aria-label="Destination library entry"
-          required
-          value={target}
-          onChange={(e) => {
-            reset()
-            setTarget(e.target.value)
-          }}
-        >
-          <option value="" disabled>
-            {targets.isFetching
-              ? 'Searching…'
-              : targets.data?.length
-                ? 'Choose a matching entry…'
-                : 'No matching entries'}
-          </option>
-          {targets.data?.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-        {linkInPlace && target && (
-          <code>{targets.data?.find((row) => row.id === target)?.root}</code>
+        ) : (
+          <>
+            <select
+              aria-label="Destination library entry"
+              required
+              value={target}
+              onChange={(e) => {
+                reset()
+                setTarget(e.target.value)
+              }}
+            >
+              <option value="" disabled>
+                {targets.isFetching
+                  ? 'Searching…'
+                  : targets.data?.length
+                    ? 'Choose a matching entry…'
+                    : 'No matching entries'}
+              </option>
+              {targets.data?.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            {linkInPlace && target && (
+              <code>{targets.data?.find((row) => row.id === target)?.root}</code>
+            )}
+            <small>
+              Only entries with a configured folder and no attached file appear. Search to narrow the
+              first 50 results.
+            </small>
+          </>
         )}
-        <small>
-          Only entries with a configured folder and no attached file appear. Search to narrow the
-          first 50 results.
-        </small>
+        {linkInPlace && canAddTitle(kind) && (
+          <button
+            type="button"
+            className="import-add-title"
+            onClick={() => {
+              if (adding) return stopAdding()
+              reset()
+              setTarget('')
+              setAdding(true)
+            }}
+          >
+            {adding ? <Search /> : <Plus />}
+            {adding ? 'Choose a library entry instead' : 'Not in your library yet? Add the ' + newTitleKinds[kind].one + ' and link this file'}
+          </button>
+        )}
         {preview && (
           <div className="import-plan">
             <strong>{preview.title}</strong>
             <span>{fileSize(preview.bytes)}</span>
             <code>{preview.destination}</code>
+            {newTitle && !!tracks.length && (
+              <select
+                aria-label="Track in this file"
+                required
+                value={track}
+                onChange={(e) => setTrack(e.target.value)}
+              >
+                <option value="" disabled>
+                  Choose the track in this file…
+                </option>
+                {tracks.map((item, i) => (
+                  <option key={i} value={i}>
+                    {(tracks.some((row) => row.disc !== tracks[0].disc) ? item.disc + '.' : '') +
+                      item.number +
+                      ' · ' +
+                      item.title}
+                  </option>
+                ))}
+              </select>
+            )}
+            {newTitle && (
+              <span>
+                {kind === 'movie'
+                  ? 'The movie is added without a request and not followed. Hamster will not download or upgrade it.'
+                  : kind === 'book'
+                    ? 'The book is added without a request. Hamster will not download it.'
+                    : 'The album is added without a request. Hamster will not download it or its other tracks.'}{' '}
+                Nothing is saved until you confirm.
+              </span>
+            )}
             <small>Review the path before confirming. This preview expires in five minutes.</small>
           </div>
         )}
@@ -943,7 +1063,7 @@ export function ImportForm({
               Cancel
             </button>
           )}
-          <button className="primary" type="submit" disabled={!target || !source.trim() || busy}>
+          <button className="primary" type="submit" disabled={!ready || !source.trim() || busy}>
             {preview ? linkInPlace ? <Link2 /> : <Copy /> : <ArrowRight />}
             {busy
               ? preview
@@ -953,7 +1073,9 @@ export function ImportForm({
                 : 'Checking…'
               : preview
                 ? linkInPlace
-                  ? 'Confirm link'
+                  ? newTitle
+                    ? 'Add and link'
+                    : 'Confirm link'
                   : 'Confirm copy'
                 : 'Preview import'}
           </button>
