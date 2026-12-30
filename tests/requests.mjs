@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { albumTracks } from './new-title.mjs'
+import { folderAnswer } from './bulk-import.mjs'
 
 const album = '0b6c4f8e-3c5a-4d3e-9a43-6c5b8d6a1f20'
 const artist = { id: '5b11f4ce-a62d-471e-81fc-a69a8278c7da', name: 'The Atlas' }
@@ -56,6 +57,11 @@ const answers = {
 export async function startProviders() {
   const server = createServer((req, res) => {
     const { pathname, searchParams } = new URL(req.url, 'http://localhost')
+    const own = folderAnswer(pathname, searchParams)
+    if (own) {
+      res.writeHead(own.status ?? 200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify(own.body ?? {}))
+    }
     const answer =
       answers[pathname + '?' + searchParams.get('release-group')] ?? answers[pathname]
     res.writeHead(answer ? 200 : 404, { 'Content-Type': 'application/json' })

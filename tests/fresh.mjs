@@ -6,6 +6,7 @@ import { checkLongPaths } from './long-paths.mjs'
 import { checkRegroup } from './regroup.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { checkFolderScan } from './scan.mjs'
+import { checkBulkImport } from './bulk-import.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -143,6 +144,7 @@ try {
           ORDER BY 1, 2`, [table])
       ).rows
     const added = ['user_watched', 'problem_reports', 'webhooks', 'notification_providers']
+    added.push('folder_checks', 'folder_check_titles', 'folder_check_files')
     const addedSchema = async () => Promise.all(added.map(tableDefinition))
     const expectedSchema = await addedSchema()
     assert.ok(expectedSchema.every((rows) => rows.length > 10))
@@ -150,7 +152,10 @@ try {
       fresh.query(`DROP TABLE user_watched, problem_reports;
         ALTER TABLE webhooks DROP COLUMN on_problem_reported;
         ALTER TABLE notification_providers DROP COLUMN on_problem_reported`)
+    const dropFolderChecks = () =>
+      fresh.query('DROP TABLE folder_check_files, folder_check_titles, folder_checks')
     await dropAdded()
+    await dropFolderChecks()
     run('--check', 0)
     await fresh.query('DROP TABLE hamster_sessions')
     await fresh.query('DROP INDEX episode_files_episode_id_index, track_files_track_id_index')
@@ -206,6 +211,7 @@ try {
     assert.deepEqual(await addedSchema(), expectedSchema)
     await fresh.query('DROP TABLE hamster_sessions')
     await dropAdded()
+    await dropFolderChecks()
     await fresh.query('UPDATE hamster_schema SET version=67')
     run('--migrate', 1, /Unsupported/)
     await fresh.query('UPDATE hamster_schema SET version=66')
@@ -539,6 +545,7 @@ try {
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkRequests(api, base, fixtures, viewer, password)
     await checkFolderScan(api, fixtures, env, viewer)
+    await checkBulkImport(api, fixtures, env, viewer)
   } finally {
     await fixtures.end()
   }
