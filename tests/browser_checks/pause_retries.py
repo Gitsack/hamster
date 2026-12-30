@@ -142,6 +142,8 @@ def taps(page):
         big('.automation-paused .automation-decision :is(a, button)', 4)
         tap(listed.get_by_role('button', name='Resume retries · Harbor Lights'), 'bottom')
         listed.get_by_text('Automatic retries resumed for Harbor Lights.').wait_for()
+        # The next one can be resumed once the list is refreshed, which ends with the focus on the result.
+        phone.wait_for_function("document.activeElement.textContent.startsWith('Automatic retries resumed for Harbor Lights')")
         tap(listed.get_by_role('button', name='Resume retries · Silver Coast'), 'top')
         listed.get_by_text('Automatic retries resumed for Silver Coast').wait_for()
         assert state['calls'] == [('archive', ['broken']), ('DELETE', 'harbor'), ('DELETE', 'tide')], state['calls']
@@ -223,7 +225,12 @@ def check_pause_retries(page):
     # Once archived, Automation is the place to resume.
     # The keyboard gets there without searching for it.
     focused = 'document.activeElement.textContent.startsWith'
-    row('Harbor Lights').get_by_role('button', name='Archive').focus()
+    # Pausing ends when the refreshed list is in and the focus is on the result, which can be well
+    # after the result shows. Until then Archive is disabled and cannot take the focus.
+    page.wait_for_function(focused + "('Automatic retries paused')")
+    archive = row('Harbor Lights').get_by_role('button', name='Archive')
+    assert archive.is_enabled()
+    archive.focus()
     page.keyboard.press('Enter')
     page.get_by_role('status').get_by_text('Archived 1 failure. Automatic retries stay paused.').wait_for()
     assert state['calls'][-1] == ('archive', ['broken']), state['calls']
