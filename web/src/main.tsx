@@ -8,7 +8,9 @@ import { apiError } from './apiError'
 import { timeLimit } from './timeLimit'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { keepPlace } from './identity'
+import { useReturn } from './identity'
+import { useLook } from './look'
+import { Withheld } from './Withheld'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
@@ -50,19 +52,27 @@ function Library() {
   // Settled once it is known whose session replaced the one that the server refused.
   const renewal = useRef<Promise<void>>(undefined)
   const renewed = useRef(false)
-  const become = useCallback((next: User | null) => {
-    session.current = next?.session
-    if (next && next.id === account.current) renewed.current = true
-    else cache.clear()
-    if (next) {
-      // A title that the previous person left open is not something the next one opened.
-      const [, part, id] = location.hash.split('?')[0].split('/')
-      if (account.current && account.current !== next.id && id)
-        if (sections.some((key) => key === part)) location.replace('#/' + part)
-      account.current = next.id
-    }
-    setUser(next)
-  }, [])
+  const { look, asking, settle } = useLook()
+  // The server has refused this page's session and not yet said whose it is now.
+  const [refused, setRefused] = useState(false)
+  const become = useCallback(
+    (next: User | null, asked: number) => {
+      session.current = next?.session
+      if (next && next.id === account.current) renewed.current = true
+      else cache.clear()
+      if (next) {
+        // A title that the previous person left open is not something the next one opened.
+        const [, part, id] = location.hash.split('?')[0].split('/')
+        if (account.current && account.current !== next.id && id)
+          if (sections.some((key) => key === part)) location.replace('#/' + part)
+        account.current = next.id
+      }
+      setUser(next)
+      setRefused(false)
+      settle(asked)
+    },
+    [settle]
+  )
   /** Requests of one session. */
   const requestFor = useCallback(
     (bound?: string): Api =>
@@ -95,19 +105,21 @@ function Library() {
           // The server refused, because the cookie is another session's. Continue as that one.
           session.current = undefined
           void holdOwner(account.current).catch(() => {})
+          flushSync(() => setRefused(true))
+          const asked = asking()
           renewal.current = timeLimit(
             (limit) => requestFor()<User>('me', undefined, limit),
             undefined,
             10000
           )
             // Naming the refused session again would only be refused again, without end.
-            .then((next) => become(next.session === bound ? null : next))
-            .catch(() => become(null))
+            .then((next) => become(next.session === bound ? null : next, asked))
+            .catch(() => become(null, asked))
           throw new SessionEnded()
         }
         if (!response.ok) {
           if (response.status === 401) {
-            if (!signal?.aborted && path !== 'login') become(null)
+            if (!signal?.aborted && path !== 'login') become(null, asking())
             throw new Error(
               path === 'login'
                 ? 'Invalid email or password.'
@@ -118,7 +130,7 @@ function Library() {
         }
         return current(response.status === 204 ? (undefined as T) : await response.json())
       },
-    [become]
+    [become, asking]
   )
   const { id: userId, session: name } = user ?? {}
   /** For the pages. Questions go on once in a new session, but only when it is the same person's. */
@@ -140,21 +152,26 @@ function Library() {
   }, [requestFor, name, userId])
   const identify = useCallback(
     async (signal: AbortSignal) => {
+      const asked = asking()
       const me = await request<User>('me', undefined, signal)
       // Local access has no session that the server could refuse.
-      if (me.id !== userId) become(me)
+      if (me.id !== userId) become(me, asked)
+      // It answers the same question of the page as well.
+      else if (settle(asked)) cache.setQueriesData({ queryKey: ['identity', me.id] }, me.id)
       return me.id
     },
-    [request, become, userId]
+    [request, become, userId, asking, settle]
   )
+  const back = useReturn(userId, look.turn, identify, look.open && !look.away)
   useEffect(() => {
     const abort = new AbortController()
+    const asked = asking()
     requestFor()<User>('me', undefined, abort.signal)
-      .then(become)
+      .then((me) => become(me, asked))
       .catch(() => {})
       .finally(() => setLoading(false))
     return () => abort.abort()
-  }, [requestFor, become])
+  }, [requestFor, become, asking])
   useEffect(() => {
     // Another person may have turned notifications on in this browser. They end here.
     if (!user) return
@@ -185,38 +202,12 @@ function Library() {
   const hash = useSyncExternalStore(subscribe, getRoute)
   // Set while rendering, so that no page is ever drawn with the number of the one before.
   const [route, query] = hash.split('?')
-  const [visit, setVisit] = useState(() => ({
-    route,
-    count: Number(document.hidden),
-    away: document.hidden,
-  }))
-  if (visit.route !== route) setVisit({ ...visit, route, count: visit.count + 1 })
-  useEffect(() => {
-    // Someone else may be the next to see this tab. Whatever is personal has to be out of the
-    // page before that, so it goes on leaving, while there is nothing to see.
-    function look(event: Event) {
-      const away = event.type === 'pagehide' || document.hidden
-      if (away) keepPlace()
-      flushSync(() =>
-        setVisit((old) =>
-          old.away === away ? old : { ...old, away, count: old.count + Number(away) }
-        )
-      )
-    }
-    document.addEventListener('visibilitychange', look)
-    addEventListener('pagehide', look)
-    addEventListener('pageshow', look)
-    return () => {
-      document.removeEventListener('visibilitychange', look)
-      removeEventListener('pagehide', look)
-      removeEventListener('pageshow', look)
-    }
-  }, [])
+  const [visit, setVisit] = useState({ route, count: 0 })
+  if (visit.route !== route) setVisit({ route, count: visit.count + 1 })
   const context = user
     ? {
         user,
         visit: visit.count,
-        away: visit.away,
         identify,
         enabled,
         request,
@@ -285,11 +276,11 @@ function Library() {
       key={user?.id ?? 'guest'}
       user={user}
       login={async (email, password) =>
-        become((await request<{ user: User }>('login', { email, password })).user)
+        become((await request<{ user: User }>('login', { email, password })).user, asking())
       }
       logout={async () => {
         if (user?.localAccess) {
-          become(null)
+          become(null, asking())
           return
         }
         await dropOwner(user?.id).catch(() => {})
@@ -318,6 +309,9 @@ function Library() {
     <>
       {user && <SkipLink />}
       {app}
+      {user && (look.away || look.open || refused) && (
+        <Withheld {...back} silent={refused || back.failed} failed={back.failed && !refused} />
+      )}
     </>
   )
 }

@@ -465,7 +465,8 @@ form input {
 .line {
   justify-content: space-between;
 }
-body:has(dialog[open]) {
+/* The cover of the whole page leaves the page as it was, including its scrollbar. */
+body:has(dialog[open]:not(.withheld)) {
   overflow: hidden;
 }
 dialog {

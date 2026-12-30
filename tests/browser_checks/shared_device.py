@@ -1,8 +1,8 @@
 """What one member left on the screen, when another one signs in elsewhere in the same browser.
 
 This tab never hears of it, as with blocked storage. Continue playing, what plays next in a show,
-the number beside Requests and answers that are already open wait for the server in every case:
-on the next page, and before anything is drawn when someone comes back to the tab.
+the number beside Requests and answers that were open wait for the server on every next page.
+Coming back to the tab covers all of it, see tab_return.py.
 """
 from urllib.parse import urlsplit
 
@@ -39,7 +39,9 @@ addEventListener('hashchange', () => { if (window.arriving) window.seen = []; wi
 const look = () => {
     if (shown === 'hidden') return
     for (const name of window.personal()) if (!window.seen.includes(name)) window.seen.push(name)
-    if (/%s/.test(document.body?.innerText)) window.seen.push('error')
+    const text = document.body?.innerText ?? ''
+    if (/%s/.test(text)) window.seen.push('error')
+    if (window.whole && /sam/i.test(text) && !window.seen.includes('page')) window.seen.push('page')
 }
 window.screen_ = state => {
     shown = state
@@ -93,12 +95,13 @@ class Home(Server):
         super().answer(route, user)
 
 def check_shared_device(page):
+    every = list(PAGES)
+    scenarios(page, {next_page: (every, ['dashboard']), no_answer: (['dashboard', 'show'], [])})
+
+def scenarios(page, runs):
+    """Each with its own server, on the pages named for a desktop and for a phone."""
     page.goto('about:blank')
     browser, cookies = page.context.browser, page.context.storage_state()
-    every, home = list(PAGES), ['dashboard']
-    # What does not depend on the screen or the page runs once.
-    runs = {next_page: (every, home), return_: (every, home), no_answer: (['dashboard', 'show'], []), no_connection: (home, []),
-        own_return: (every, home), own_session: (home, []), quiet: (home, []), behind: (home, [])}
     for run, pages in runs.items():
         for (size, viewport), names in zip(SIZES.items(), pages):
             for name in names:
@@ -133,12 +136,8 @@ def open_(tab, name):
     tab.goto(BASE + name.replace(' ', '-') + '#/' + PAGES[name])
     sams(tab, name)
     settle(tab)
-def leave(tab):
-    tab.evaluate("screen_('hidden')")
 def forget(tab):
     tab.evaluate('window.seen = []')
-def back(tab):
-    tab.evaluate("() => { window.seen = []; screen_('visible') }")
 def nothing(tab):
     settle(tab)
     assert tab.evaluate('window.seen') == [], tab.evaluate('window.seen')
@@ -190,26 +189,21 @@ def next_page(tab, state, name):
     nothing(tab)
     kims(tab, name)
 
-def return_(tab, state, name):
-    open_(tab, name)
-    before = boxes(tab)
-    leave(tab)
-    signed_in(state, 'kim')
-    tab.evaluate('window.late = 600')
-    back(tab)
-    nothing(tab)
-    unmoved(tab, before)
-    kims(tab, name)
-
 def no_answer(tab, state, name):
     """Hidden, then said, and tried again from the keyboard. It was still Sam."""
     open_(tab, name)
-    before = boxes(tab)
-    leave(tab)
+    go(tab, 'tools/account')
+    tab.locator('.push-settings').wait_for()
+    settle(tab)
     tab.clock.install()
     state.hold = ['GET me']
-    back(tab)
+    tab.evaluate('window.arriving = true')
+    go(tab, PAGES[name])
+    tab.wait_for_function('!window.arriving')
     nothing(tab)
+    # What plays next is not saved, so on this page it comes a moment later.
+    tab.locator('.show-play button.primary:not([disabled])' if name == 'show' else '.home-continue').first.wait_for(state='attached')
+    before = boxes(tab)
     tab.clock.run_for(10500)
     if name == 'show':
         # Without anyone's place, the main button is the one that everyone gets.
@@ -242,106 +236,3 @@ def no_answer(tab, state, name):
         tab.evaluate('window.shift = 0')  # The main button has another width in between.
     unmoved(tab, before)
     tab.wait_for_function('document.activeElement !== document.body')
-
-def no_connection(tab, state, name):
-    open_(tab, name)
-    leave(tab)
-    tab.context.unroute('**/api/v1/**', state.handle)
-    tab.context.route('**/api/v1/**', lambda route: route.abort('connectionfailed'))
-    back(tab)
-    tab.get_by_text('Couldn’t load').first.wait_for()
-    nothing(tab)
-    # Goes on by itself.
-    tab.context.unroute('**/api/v1/**')
-    tab.context.route('**/api/v1/**', state.handle)
-    tab.evaluate("dispatchEvent(new Event('offline')); dispatchEvent(new Event('online'))")
-    sams(tab, name)
-    settle(tab)
-    # The title itself has its own message, as before.
-    assert not tab.locator('.request-notices, .detail-strip, .episode-list, .watchlist').get_by_text('Couldn’t').count()
-
-def own_return(tab, state, name):
-    """The usual case. Everything is where it was, the keyboard as well."""
-    open_(tab, name)
-    if name == 'My requests':
-        tab.get_by_label('Filter titles').fill('Sam')
-        settle(tab)
-    focused = tab.locator({'dashboard': '.home-continue .resume-title', 'show': '.show-play button',
-        'My requests': '.request-notices li button.icon'}[name]).first
-    focused.focus()  # Scrolls there on a phone.
-    before = boxes(tab)
-    for held in (True, False):
-        focused.focus()
-        leave(tab)
-        calls = asked(state)
-        state.hold = ['GET me'] if held else []
-        back(tab)
-        if held:
-            nothing(tab)
-            unmoved(tab, before)
-            tab.keyboard.press('Enter')  # Nothing to press yet.
-            release(tab, state)
-        sams(tab, name)
-        assert focused.evaluate('e => e === document.activeElement'), tab.evaluate('document.activeElement.outerHTML')
-        unmoved(tab, before)
-        assert asked(state) == calls + 1, state.log[-20:]
-    if name == 'My requests':
-        assert tab.get_by_label('Filter titles').input_value() == 'Sam'
-    # Someone who already went on to something else stays there.
-    focused.focus()
-    leave(tab)
-    state.hold = ['GET me']
-    back(tab)
-    settle(tab)
-    other = tab.locator({'dashboard': 'main a:visible', 'show': '.episode-list button:visible',
-        'My requests': 'a[href="#/tools/overview"]:visible'}[name]).last
-    other.focus()
-    release(tab, state)
-    sams(tab, name)
-    assert other.evaluate('e => e === document.activeElement'), tab.evaluate('document.activeElement.outerHTML.slice(0, 500)')
-
-def own_session(tab, state, name):
-    """Sam signed in again elsewhere. That is refused once, and goes on without an error."""
-    open_(tab, name)
-    leave(tab)
-    signed_in(state, 'sam')
-    calls = len(state.log)
-    back(tab)
-    sams(tab, name)
-    settle(tab)
-    settle(tab)
-    assert 'error' not in tab.evaluate('window.seen')
-    assert any(entry[-1] == 412 for entry in state.log[calls:]), 'The control: the session was refused'
-    assert len(state.log) - calls < 40, state.log[calls:]
-
-def quiet(tab, state, name):
-    """One question for each page and each return. None by itself, and none for a filter."""
-    open_(tab, name)
-    tab.clock.install()
-    leave(tab)
-    calls = asked(state)
-    for _ in range(3):
-        tab.clock.fast_forward(60000)
-        settle(tab)
-    assert asked(state) == calls, 'Asked while nobody is looking'
-    back(tab)
-    sams(tab, name)
-    forget(tab)
-    tab.evaluate("location.hash += '?view=other'")
-    sams(tab, name)
-    for _ in range(3):
-        tab.clock.fast_forward(60000)
-        settle(tab)
-    assert asked(state) == calls + 1, asked(state) - calls
-
-def behind(tab, state, name):
-    """Opened in the background as Sam. By the first time anyone looks, it is Kim's browser."""
-    tab.evaluate("window.name = 'behind'")
-    tab.goto(BASE + 'behind#/' + PAGES[name])
-    tab.locator('.home-continue, .show-play button, .notice-badge').first.wait_for(state='attached')
-    settle(tab)
-    signed_in(state, 'kim')
-    tab.evaluate('window.late = 600')
-    back(tab)
-    nothing(tab)
-    kims(tab, name)
