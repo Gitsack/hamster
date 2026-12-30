@@ -516,7 +516,7 @@ async fn choose(
         } else {
             // Only what the lookup says counts, not what the request does.
             hit.set_imdb_id(None);
-            check::name_imdb(&pool, &mut hit).await?;
+            check::name_imdb(&pool, id, &mut hit).await?;
         }
         choice = Some(json!(hit));
     } else if let Some(show) = original.filter(|_| section == "tvshows" && !input.leave_out) {

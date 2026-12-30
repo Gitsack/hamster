@@ -261,6 +261,30 @@ struct Open {
 
 /// Someone may be waiting for their choice to be saved.
 const IMDB_TIME: std::time::Duration = std::time::Duration::from_secs(4);
+/// Failed IMDb ID lookups in a row after which a check does without them.
+const IMDB_MISSES: u32 = 3;
+/// How many of them each check has had since the last answer. Searches can work while these
+/// lookups do not, and each film would then wait for the whole time. A new check starts at
+/// none, and so does one that is continued.
+static MISSES: LazyLock<Mutex<HashMap<Uuid, u32>>> = LazyLock::new(Mutex::default);
+
+/// An answer without an IMDb ID is an answer.
+fn note_imdb(check: Uuid, answered: bool) {
+    let mut misses = MISSES.lock().unwrap();
+    if answered {
+        misses.remove(&check);
+        return;
+    }
+    let count = misses.entry(check).or_default();
+    *count += 1;
+    if *count == IMDB_MISSES {
+        tracing::info!(%check, "no more IMDb IDs are looked up for this folder check");
+    }
+}
+
+fn asks_imdb(check: Uuid) -> bool {
+    MISSES.lock().unwrap().get(&check).copied().unwrap_or(0) < IMDB_MISSES
+}
 
 struct Answer {
     /// The first option is the match.
@@ -288,7 +312,7 @@ pub(super) async fn guide(pool: &PgPool, id: &str) -> Result<Option<Value>, Erro
 
 /// Lists from IMDb know a film only by its IMDb ID, so it is kept while TMDB can be asked. A
 /// search does not tell it. The match is good without it, so a failed lookup changes nothing.
-pub(super) async fn name_imdb(pool: &PgPool, hit: &mut Metadata) -> Result<(), Error> {
+pub(super) async fn name_imdb(pool: &PgPool, check: Uuid, hit: &mut Metadata) -> Result<(), Error> {
     if hit.imdb_id().is_some() {
         return Ok(());
     }
@@ -308,18 +332,21 @@ pub(super) async fn name_imdb(pool: &PgPool, hit: &mut Metadata) -> Result<(), E
     // A movie that has its file is not added, so nobody needs to know.
     if hit.imdb_id().is_none()
         && !owned
+        && asks_imdb(check)
         && let Ok(id) = id.parse()
-        && let Ok(Ok(Some(found))) =
-            tokio::time::timeout(IMDB_TIME, video_by_id(pool, "movies", id)).await
     {
-        hit.set_imdb_id(found.imdb_id().map(str::to_owned));
+        let answer = tokio::time::timeout(IMDB_TIME, video_by_id(pool, "movies", id)).await;
+        note_imdb(check, matches!(answer, Ok(Ok(_))));
+        if let Ok(Ok(Some(found))) = answer {
+            hit.set_imdb_id(found.imdb_id().map(str::to_owned));
+        }
     }
     Ok(())
 }
 
 /// Only an exact title and year that a single entry has is clear. A TMDB number in the
 /// name is, too. Everything else keeps the candidates for a person to choose from.
-async fn answer(pool: &PgPool, open: &Open) -> Result<Answer, Error> {
+async fn answer(pool: &PgPool, check: Uuid, open: &Open) -> Result<Answer, Error> {
     let media = media(&open.section);
     let mut found = Answer {
         clear: false,
@@ -363,7 +390,7 @@ async fn answer(pool: &PgPool, open: &Open) -> Result<Answer, Error> {
         }
     }
     if open.section == "movies" && found.clear {
-        name_imdb(pool, &mut found.options[0]).await?;
+        name_imdb(pool, check, &mut found.options[0]).await?;
     }
     if open.section == "tvshows"
         && found.clear
@@ -404,13 +431,14 @@ pub(super) async fn lookup(pool: &PgPool, check: &Check) -> Result<(), Error> {
         });
         groups[at].push(title);
     }
+    MISSES.lock().unwrap().remove(&check.id);
     let mut failures = 0;
     for chunk in groups.chunks(4) {
         // The provider client keeps to the limits of TMDB.
         let mut tasks = tokio::task::JoinSet::new();
         for group in chunk {
-            let (pool, group) = (pool.clone(), group.clone());
-            tasks.spawn(async move { (answer(&pool, &group[0]).await, group) });
+            let (pool, check, group) = (pool.clone(), check.id, group.clone());
+            tasks.spawn(async move { (answer(&pool, check, &group[0]).await, group) });
         }
         while let Some(done) = tasks.join_next().await {
             let (result, group) = done.map_err(internal)?;
@@ -449,4 +477,21 @@ pub(super) async fn lookup(pool: &PgPool, check: &Check) -> Result<(), Error> {
         }
     }
     advance(pool, check.id, "review").await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_failures_in_a_row_stop_the_lookups_of_one_check() {
+        let (check, other) = (Uuid::new_v4(), Uuid::new_v4());
+        for answered in [false, false, true, false, false] {
+            note_imdb(check, answered);
+            assert!(asks_imdb(check));
+        }
+        note_imdb(check, false);
+        assert!(!asks_imdb(check));
+        assert!(asks_imdb(other), "Another check is not affected");
+    }
 }

@@ -15,6 +15,8 @@ const film = (id, title, year) => ({
   overview: 'Invented.',
   imdb_id: 'tt' + id,
 })
+/** In the order in which a check looks them up. */
+export const lookupTitles = [...'ABCDEFGHIJKLMNOP'].map((letter) => letter + ' Invented Reel')
 const films = [
   film(910001, 'Ashen Quay', 2012),
   film(910002, 'Twin Ferns', 1998),
@@ -34,6 +36,8 @@ const films = [
   film(910015, 'Paper Comet', 2018),
   film(910016, 'Velvet Anchor', 2015),
   film(910017, 'Copper Kite', 2015),
+  // For id-lookups.mjs.
+  ...lookupTitles.map((title, n) => film(910021 + n, title, 1961 + n)),
 ]
 const shows = [
   { id: 920001, name: 'Tidal Row', first_air_date: '2014-02-02', overview: 'Invented.' },
@@ -47,7 +51,8 @@ const episodes = { 0: ['Bonus'], 1: ['Slack', 'Neap', 'Spring', 'Ebb'], 2: ['Rip
 const asked = []
 let broken = ''
 
-/** 'find' makes lookups of an IMDb ID fail, 'ids' those of a film by its TMDB ID. */
+/** 'find' makes lookups of an IMDb ID fail, 'ids' those of a film by its TMDB ID. A function
+    gets 'search' or 'id' with the title or ID, and says what is sent instead of the answer. */
 export const breakLookup = (what) => (broken = what)
 /** The IMDb IDs that TMDB was asked for, and the films looked up by their TMDB ID. */
 export const finds = []
@@ -69,6 +74,11 @@ export function folderAnswer(path, params) {
   const named = list.filter((hit) => query && (hit.title ?? hit.name) === query && hit.id !== 910015)
   if (!id && !named.length && query !== 'Private Holiday Clip') return
   asked.push(query ?? id)
+  const instead = typeof broken === 'function' && !season && broken(query ? 'search' : 'id', query ?? id)
+  if (instead) {
+    if (path.startsWith('/tmdb/movie/')) byId.push(id)
+    return instead
+  }
   if (query && query === broken) return { status: 500 }
   if (season) return { body: { episodes: episodes[season].map((name, i) => ({ episode_number: i + 1, name })) } }
   if (id) {

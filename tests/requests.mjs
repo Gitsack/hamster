@@ -58,6 +58,8 @@ export async function startProviders() {
   const server = createServer((req, res) => {
     const { pathname, searchParams } = new URL(req.url, 'http://localhost')
     const own = folderAnswer(pathname, searchParams)
+    // No answer at all.
+    if (own?.hang) return
     if (own) {
       res.writeHead(own.status ?? 200, { 'Content-Type': 'application/json' })
       return res.end(JSON.stringify(own.body ?? {}))
