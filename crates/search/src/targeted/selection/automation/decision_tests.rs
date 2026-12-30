@@ -155,18 +155,32 @@ async fn episodes_use_their_own_runtime_and_packs_have_no_estimate() {
             );
         }
     }
-    // Two episodes in one file hold more than one runtime.
+    // Two episodes in one file hold more than one runtime. Only the list shows them for sure.
     library.sql("UPDATE tv_shows SET runtime=50").await;
     let double = (
         "Harbor.Lights.S01E02E03.1080p.WEBRip.AAC2.0.H.264-GRP",
         700 * MB,
     );
-    // Automatic leaves those to a person.
     assert_eq!(library.automatic(&[double]).await, None);
-    let found = preview(&library, Section::Tvshows, Some(episode)).await;
-    assert_eq!(found["release"]["title"], double.0);
+    let show: Uuid = sqlx::query_scalar("SELECT id FROM tv_shows")
+        .fetch_one(&library.pool)
+        .await
+        .unwrap();
+    let ids = serde_json::from_value(json!({"id":show,"episode":episode})).unwrap();
+    let Ok(Json(list)) = crate::targeted::releases(
+        Extension(Section::Tvshows),
+        Extension(admin(&library.pool).await),
+        State(library.pool.clone()),
+        Path(ids),
+        Query(serde_json::from_value(json!({})).unwrap()),
+    )
+    .await
+    else {
+        panic!("no list")
+    };
+    assert_eq!(list[0]["title"], double.0);
     assert_eq!(
-        (&found["release"]["bitrate"], &found["release"]["notes"]),
+        (&list[0]["bitrate"], &list[0]["notes"]),
         (&Value::Null, &json!([]))
     );
 }
