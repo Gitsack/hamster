@@ -188,6 +188,14 @@ export const otherEpisodes = 'Other and future episodes are not affected.'
 /** Opens Automation at its list of paused titles. */
 export const pausedRetriesPath = '#/tools/automation?view=paused'
 
+/** Follows what became of a replacement. The server does not mention pauses in its message. */
+export function afterReplacing(outcome: string, paused: boolean) {
+  if (!paused) return ''
+  return outcome === 'grabbed'
+    ? ' Automatic retries stay paused.'
+    : ' Hamster will not try again by itself while retries are paused.'
+}
+
 /** The job may be stalled, so this must not claim that it makes progress. */
 export function untouched(client: string) {
   return 'This does not change its download in ' + client + '.'

@@ -177,12 +177,30 @@ async fn find_and_send(pool: &PgPool, user: &User, subject: Subject) -> Result<N
     })
 }
 
+const NO_INDEXER: &str = "No indexer is set up.";
+const SILENT: &str = "No indexer answered.";
+
+/// Nothing was sent, and why. Ends with what the person can do in Activity.
+fn unsent(why: &str) -> String {
+    let step = match why {
+        NO_INDEXER => "Add one, then look again.",
+        SILENT => "Check your indexers, then look again.",
+        _ => "You can look again.",
+    };
+    let why = why.trim_end_matches('.');
+    if why.contains(". ") {
+        format!("Nothing was sent: {why}. {step}")
+    } else {
+        format!("{why}, so nothing was sent. {step}")
+    }
+}
+
 fn nothing(found: &Value) -> Next {
     let silent = found["skippedIndexers"].as_array().map_or(0, Vec::len) as u64;
     match found["sources"].as_u64() {
-        Some(0) => return Next::Unavailable("No indexer is set up.".into()),
+        Some(0) => return Next::Unavailable(NO_INDEXER.into()),
         Some(sources) if sources == silent => {
-            return Next::Unavailable("No indexer answered.".into());
+            return Next::Unavailable(SILENT.into());
         }
         _ => {}
     }
@@ -304,11 +322,12 @@ async fn attempt(
                 }
             ),
         ),
-        Next::None(why) => ("none", format!("{blocked} {why}")),
-        Next::Unavailable(why) => (
-            "unavailable",
-            format!("{blocked} No replacement yet: {why}"),
+        Next::None(why) if subject.is_none() => ("none", format!("{blocked} {why}")),
+        Next::None(why) => (
+            "none",
+            format!("{blocked} {why} You can choose a release yourself or look again later."),
         ),
+        Next::Unavailable(why) => ("unavailable", format!("{blocked} {}", unsent(why))),
         Next::Unconfirmed(why) => (
             "unconfirmed",
             format!("{blocked} The replacement is uncertain: {why}"),

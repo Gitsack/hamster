@@ -49,6 +49,7 @@ import {
   historyScope,
   transferCover,
   runBatch,
+  afterReplacing,
   retryItem,
   otherEpisodes,
   pausedMessage,
@@ -58,6 +59,7 @@ import {
   type PauseReply,
 } from './queue'
 import { ReleaseDialog } from './ReleaseDialog'
+import { StopDownload } from './StopDownload'
 import { useSetup } from './SetupChecklist'
 import { OpenReports, reportsPath, useOpenReports } from './ReportProblem'
 import type { User, Target } from './types'
@@ -645,6 +647,12 @@ export default function Activity({ request, writable, user }: Props) {
     location.hash = route + (next.size ? '?' + next : '')
   }
   const [busy, setBusy] = useState(false)
+  // Two presses can both arrive before `busy` reaches the buttons.
+  const working = useRef(false)
+  /** The stalled download someone is asked about. */
+  const [stopping, setStopping] = useState<Entry>()
+  /** What the result offers to look for again. */
+  const [again, setAgain] = useState<Entry>()
   const [notice, setNotice] = useState('')
   const [pendingSearch, setPendingSearch] = useState(false)
   useEffect(() => setPendingSearch(false), [term, tab])
@@ -662,6 +670,7 @@ export default function Activity({ request, writable, user }: Props) {
     setUndo(undefined)
     setResult('')
     setSearch(undefined)
+    setStopping(undefined)
     return () => {
       stop.current = true
     }
@@ -718,8 +727,10 @@ export default function Activity({ request, writable, user }: Props) {
     if (meta && meta.lastPage < page) update('page', String(Math.max(meta.lastPage, 1)))
   }, [meta, page])
   async function run(work: () => Promise<void>) {
-    if (busy) return
+    if (working.current) return
+    working.current = true
     setBusy(true)
+    setAgain(undefined)
     setNotice('')
     setUndo(undefined)
     setResult('')
@@ -735,6 +746,7 @@ export default function Activity({ request, writable, user }: Props) {
           cache.invalidateQueries({ queryKey: [key, user.id] })
         )
       )
+      working.current = false
       setBusy(false)
     }
   }
@@ -743,8 +755,14 @@ export default function Activity({ request, writable, user }: Props) {
       if (endpoint) await request(endpoint, body, undefined, method)
     })
   }
-  function replace(row: Entry) {
-    if (!manage || busy) return
+  /** The row as it is now. A download that left the lists is no longer stalled. */
+  function latest(row: Entry): Entry {
+    const listed = [...(rows.data?.data ?? []), ...(attention.data?.data ?? [])]
+    return listed.find((r) => r.id === row.id) ?? { ...row, stalled: false }
+  }
+  function replace(row: Entry, asked = false) {
+    if (!manage || working.current) return
+    if (row.stalled && !asked) return setStopping(row)
     if (
       row.recovery?.outcome === 'unconfirmed' &&
       !confirm(
@@ -754,13 +772,16 @@ export default function Activity({ request, writable, user }: Props) {
       return
     setReplacing(row.id)
     void run(async () => {
-      const { message } = await request<{ message: string }>(
+      const reply = await request<{ message: string; outcome: string }>(
         'queue/' + row.id + '/replace',
         undefined,
         undefined,
         'POST'
       )
-      setResult(message)
+      setResult(reply.message + afterReplacing(reply.outcome, !!row.retries?.paused))
+      // By now it failed, so it is not asked about again.
+      if (reply.outcome === 'unavailable')
+        setAgain({ ...row, status: 'failed', stalled: false, recovery: undefined })
     }).finally(() => {
       setReplacing('')
       // The row may be gone, so take the reader and the keyboard to what happened.
@@ -1114,6 +1135,16 @@ export default function Activity({ request, writable, user }: Props) {
             </button>
           ) : (
             <div className="transfer-actions">
+              {result && again && manage && (
+                <button
+                  className="activity-again"
+                  disabled={busy}
+                  aria-label={'Look again · ' + (mediaTarget(again.media)?.title || again.title)}
+                  onClick={() => replace(latest(again))}
+                >
+                  Look again
+                </button>
+              )}
               {result && stillPaused && (
                 <a className="activity-pauses" href={pausedRetriesPath}>
                   Paused retries <ArrowRight />
@@ -1366,6 +1397,16 @@ export default function Activity({ request, writable, user }: Props) {
             </button>
           )}
         </div>
+      )}
+      {stopping && (
+        <StopDownload
+          row={latest(stopping)}
+          stop={() => {
+            setStopping(undefined)
+            replace(latest(stopping), true)
+          }}
+          close={() => setStopping(undefined)}
+        />
       )}
       {search && (
         <ReleaseDialog

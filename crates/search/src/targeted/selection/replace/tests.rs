@@ -170,7 +170,8 @@ async fn a_failed_download_is_blocked_and_replaced_once() -> Result<(), sqlx::Er
     let message = none["message"].as_str().unwrap();
     assert!(
         message.contains("Basement no longer had it")
-            && message.contains("No other release qualifies"),
+            && message.contains("No other release qualifies")
+            && message.ends_with("You can choose a release yourself or look again later."),
         "{message}"
     );
     assert_eq!(f.count("blacklisted_releases").await, 2);
@@ -543,6 +544,79 @@ async fn pause_stops_automatic_replacement_only() -> Result<(), sqlx::Error> {
     assert_eq!(
         retry_next(&pool).await.unwrap().unwrap()["outcome"],
         "grabbed"
+    );
+    f.server.abort();
+    Ok(())
+}
+
+#[test]
+fn an_unavailable_search_says_that_nothing_was_sent() {
+    for (why, said) in [
+        (
+            NO_INDEXER,
+            "No indexer is set up, so nothing was sent. Add one, then look again.",
+        ),
+        (
+            SILENT,
+            "No indexer answered, so nothing was sent. Check your indexers, then look again.",
+        ),
+        (
+            "The search did not finish.",
+            "The search did not finish, so nothing was sent. You can look again.",
+        ),
+        (
+            "Basement is offline. Start it first.",
+            "Nothing was sent: Basement is offline. Start it first. You can look again.",
+        ),
+    ] {
+        assert_eq!(unsent(why), said);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn looking_again_after_the_indexer_returns_sends_one_release_and_keeps_the_pause()
+-> Result<(), sqlx::Error> {
+    let (pool, _serial) = automation::temporary_library().await?;
+    let f = fixture(&pool).await?;
+    sqlx::query(
+        "INSERT INTO app_settings(key,value,created_at) VALUES('retryPause:'||$1::text,'{}',now())",
+    )
+    .bind(f.movie)
+    .execute(&pool)
+    .await?;
+    let id = f
+        .download(
+            "River.2024.1080p.WEB-ONE",
+            "downloading",
+            "",
+            json!({"stalled":true,"idle":{"seconds":7260,"at":0}}),
+        )
+        .await;
+    sqlx::query("UPDATE indexers SET enabled=false")
+        .execute(&pool)
+        .await?;
+    let none = f.go(id).await.unwrap();
+    assert_eq!(none["outcome"], "unavailable", "{none}");
+    assert_eq!(
+        none["message"],
+        "Release blocked and removed from Basement. No indexer is set up, so nothing was sent. Add one, then look again."
+    );
+    assert_eq!(f.count("downloads WHERE status<>'failed'").await, 0);
+
+    // Two presses at once, one from the explanation and one from the row.
+    sqlx::query("UPDATE indexers SET enabled=true")
+        .execute(&pool)
+        .await?;
+    let (a, b) = tokio::join!(f.go(id), f.go(id));
+    let (done, refused) = if a.is_ok() { (a, b) } else { (b, a) };
+    assert_eq!(done.unwrap()["outcome"], "grabbed");
+    assert_eq!(refused.unwrap_err().0, StatusCode::CONFLICT);
+    assert_eq!(f.count("downloads WHERE status='queued'").await, 1);
+    assert_eq!(f.calls().len(), 1);
+    assert_eq!(
+        f.count("app_settings WHERE key LIKE 'retryPause:%'").await,
+        1
     );
     f.server.abort();
     Ok(())
