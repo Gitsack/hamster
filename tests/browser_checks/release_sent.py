@@ -6,8 +6,10 @@ BASE = 'http://127.0.0.1:43337/'
 TITLE = 'Harbor.Lights.S01E02.1080p.WEB-NEW'
 ITEM = 'tvshows/show/episodes/back'
 REFUSED = 'Attic refused the release. Check the client before trying again.'
-# Three failures for each tab and size.
-EXPECTED_ERRORS = [(BASE + 'api/v1/' + ITEM + end, 502) for end in ('/search', '/download')] * 6
+OTHER = 'Harbor.Lights.S01E02.1080p.WEB-OTHER'
+# Three failures for each tab and size, and one more in the list for the outdated match.
+EXPECTED_ERRORS = [(BASE + 'api/v1/' + ITEM + end, 502) for end in ('/search', '/download', '/search', '/download',
+                                                                   '/search', '/download', '/download')] * 2
 
 
 def check_release_sent(page):
@@ -20,6 +22,11 @@ def check_release_sent(page):
     release = dict(title=TITLE, token='pick', protocol='torrent', indexer='Pier', size=2**31, grabs=12, seeders=30, score=995,
                    accepted=True, rejections=[],
                    quality=dict(name='Web 1080p', resolution='1080p', codec='x264', hdr=None, audioCodec=None, languages=[]))
+    # What Best match finds. A refused release can be out of the running the next time.
+    other = dict(release, title=OTHER, token=None, score=700)
+    first = dict(confirmToken='best', release=release, runnerUp=other, considered=3, eligible=3)
+    second = dict(confirmToken='second', release=other, runnerUp=None, considered=2, eligible=1)
+    match = dict(first)
     sent, held, looked = [], [], []
 
     def mock(route):
@@ -41,8 +48,8 @@ def check_release_sent(page):
                 dict(id='back', episodeNumber=2, title='Back', requested=True, hasFile=False, downloading=False)])])
         elif path == ITEM + '/search' and 'confirmToken' not in body:
             looked.append(path)
-            data = dict(found=True, confirmToken='best', client=dict(name='Attic'), profile='HD', release=release, sources=1,
-                        considered=1, eligible=1, reasons=[], skippedIndexers=[], episodeId='back')
+            data = dict(match, found=True, client=dict(name='Attic'), profile='HD', sources=1, reasons=[], skippedIndexers=[],
+                        episodeId='back')
         elif path == ITEM + '/releases':
             looked.append(path)
             data = dict(sources=1, skippedIndexers=[], hasFile=False, results=[release],
@@ -218,4 +225,37 @@ def check_release_sent(page):
             dialog.wait_for(state='detached')
             answer(refused=True)
             assert at(opener) and not dialog.count() and len(sent) == 1, sent
+
+        # Best match was answered before the list failed. Going back looks again for the same episode and
+        # says nothing about the old release any more. Only confirming the new one sends it.
+        sent.clear()
+        page.keyboard.press('Enter')
+        dialog.get_by_text('Scores 295 points more than the next best of 3').wait_for()
+        tab_to(listed()[0])
+        page.keyboard.press('Enter')
+        sending.wait_for()
+        answer(refused=True)
+        looked.clear()
+        match.update(second)
+        back = dialog.get_by_role('button', name='Best match', exact=True)
+        back.focus()
+        page.keyboard.press('Enter')
+        confirm = dialog.get_by_role('button', name='Confirm download', exact=True)
+        dialog.locator('.best-proposal > strong').get_by_text(OTHER, exact=True).wait_for()
+        dialog.get_by_text('The only one of 2 releases that qualifies').wait_for()
+        shown = dialog.locator('.best-match').inner_text()
+        assert TITLE not in shown and '295 points' not in shown and REFUSED not in shown, shown
+        assert dialog.get_by_label('Episode', exact=True).input_value() == 'back' and at(back)
+        page.wait_for_timeout(150)
+        assert set(looked) == {ITEM + '/search'} and [path for path, _ in sent] == [ITEM + '/download'], (looked, sent)
+        tab_to(confirm)
+        page.keyboard.press('Enter')
+        page.keyboard.press('Enter')
+        sending.wait_for()
+        assert sent[1:] == [(ITEM + '/search', dict(confirmToken='second'))], sent
+        answer()
+        assert at(dialog.get_by_role('status').filter(has_text='Added to queue.'))
+        match.update(first)
+        page.keyboard.press('Escape')
+        dialog.wait_for(state='detached')
     page.emulate_media(color_scheme=None)

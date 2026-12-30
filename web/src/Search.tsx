@@ -192,9 +192,6 @@ export default function Search({
       const sent = result?.results.find((r) => r.token === chosen)?.title
       if (sent) setQueued((items) => [...items, sent])
       setChosen('')
-      // A match found earlier is out of date once this title is in the queue.
-      setRound((n) => n + 1)
-      setBestOpened(false)
     } catch (e) {
       unsent.current = result?.results.find((r) => r.token === chosen)?.title
       setError(e instanceof Error ? e.message : 'Check the download client before retrying.')
@@ -202,6 +199,9 @@ export default function Search({
     } finally {
       setSending(false)
       grabbing.current = false
+      // A match found earlier is out of date, sent or not. The tab looks again when it is opened.
+      setRound((n) => n + 1)
+      setBestOpened(false)
     }
   }
   const all = result?.results ?? []
