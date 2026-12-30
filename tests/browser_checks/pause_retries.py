@@ -200,7 +200,9 @@ def check_pause_retries(page):
     # It keeps its place in the queue, so its row offers a replacement and no choice of release.
     said = stalled.locator('.activity-retries p').inner_text()
     assert said.startswith('Automatic retries stay paused until you resume. You can still block this one and try another. '
-                           'Paused for S01E02 by Sam, '), said
+                           'That stops it in Attic, even if no other release is found. Paused for S01E02 by Sam, '), said
+    # The pause leaves the download alone, but blocking does not. Nothing here may suggest otherwise.
+    assert said.endswith('Other and future episodes are not affected.') and 'does not change' not in said, said
     assert 'hoose a release' not in stalled.inner_text() and stalled.locator('.activity-swap').is_enabled()
     for width, most in ((1280, 40), (1024, 60)):
         page.set_viewport_size(dict(width=width, height=844))

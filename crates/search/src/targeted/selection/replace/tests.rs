@@ -499,8 +499,40 @@ async fn pause_stops_automatic_replacement_only() -> Result<(), sqlx::Error> {
     // The button in Activity still works.
     assert_eq!(f.go(id).await.unwrap()["outcome"], "grabbed");
     assert_eq!(f.calls().len(), 1);
+    // It also stops a stalled download when there is nothing to replace it with. The pause
+    // outlasts both, so the schedule still leaves the title alone.
+    sqlx::query("DELETE FROM downloads WHERE status='queued'")
+        .execute(&pool)
+        .await?;
+    let last = f
+        .download(
+            "River.2024.1080p.WEB-TWO",
+            "downloading",
+            "",
+            json!({"stalled":true,"idle":{"seconds":7260,"at":0}}),
+        )
+        .await;
+    let done = f.go(last).await.unwrap();
+    assert_eq!(done["outcome"], "none", "{done}");
+    assert!(
+        done["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Release blocked and removed from Basement. No other release")
+    );
+    assert_eq!(f.calls().len(), 2);
+    assert_eq!(f.count("downloads WHERE status<>'failed'").await, 0);
+    assert_eq!(
+        f.count("app_settings WHERE key LIKE 'retryPause:%'").await,
+        1
+    );
+    sqlx::query("UPDATE downloads SET completed_at=now()-interval '1 hour'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(retry_next(&pool).await.unwrap(), None);
     // Without the pause, the same stall is replaced.
     sqlx::raw_sql("DELETE FROM downloads; DELETE FROM history; DELETE FROM blacklisted_releases; DELETE FROM app_settings WHERE key LIKE 'retryPause:%'").execute(&pool).await?;
+    f.calls.lock().unwrap().clear();
     f.download(
         "River.2024.1080p.WEB-TWO",
         "downloading",

@@ -479,11 +479,14 @@ export function EntryRow({
             {/* Sending one by hand does not end the pause. Name what this row offers for it. */}
             {failed
               ? 'You can still choose a release.'
-              : 'You can still block this one and try another.'}{' '}
+              : 'You can still block this one and try another. That stops it in ' +
+                (row.retries.running || 'the download client') +
+                ', even if no other release is found.'}{' '}
             Paused{row.episodeId && episodeCode(row.media) && ' for ' + episodeCode(row.media)} by{' '}
             {row.retries.by}, {formatDate(row.retries.at, 'relative')}.
             {row.episodeId && ' ' + otherEpisodes}
-            {row.retries.running && ' ' + untouched(row.retries.running)}
+            {/* Beside the sentence on blocking, this would sound as if that left it alone too. */}
+            {failed && row.retries.running && ' ' + untouched(row.retries.running)}
           </p>
           <button
             disabled={busy}
