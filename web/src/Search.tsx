@@ -99,6 +99,7 @@ export default function Search({
   const path = linked
     ? target.section + '/' + target.id + (episode ? '/episodes/' + episode : '')
     : ''
+  const original = episodeQuery(initialQuery, selectedCode)
   // The target comes from the library, never from the editable search string.
   const [submitted, submit] = useState<{ query: string; refresh?: boolean } | null>(
     !best && (linked || autoSearch) && query.trim() ? { query } : null
@@ -142,9 +143,12 @@ export default function Search({
       // Sorting and the other filters carry over to the next episode or spelling.
       setFilters((current) => ({ ...current, text: '' }))
     }
+    // Unless someone edited the text, the server searches for the stored title, as it does for
+    // Best match. It also knows the artist, the author and other numbering.
+    const text = submitted.query.trim()
+    const q = path && text === original.trim() ? '' : 'q=' + encodeURIComponent(text)
     request<Result>(
-      (path ? path + '/releases?includeClients=true&q=' : 'indexers/search?q=') +
-        encodeURIComponent(submitted.query.trim()),
+      (path ? path + '/releases?includeClients=true' + (q && '&') : 'indexers/search?') + q,
       undefined,
       ctrl.signal
     )
@@ -202,7 +206,6 @@ export default function Search({
   const nobody = !!result?.sources && silent.length === result.sources
   // An edited search also applies to Best match. A whole show picks its own episode, so
   // there the text would not name the right one.
-  const original = episodeQuery(initialQuery, selectedCode)
   const wholeShow = target?.section === 'tvshows' && !episode
   const searched = (submitted?.query ?? query).trim()
   const edited = !wholeShow && searched && searched !== original.trim() ? searched : undefined
@@ -509,7 +512,8 @@ export default function Search({
                       <div className="release-confirm">
                         {clients.length === 1 ? (
                           <span>
-                            {r.accepted === false && 'Does not meet the profile. '}
+                            {r.accepted === false &&
+                              (r.rejections?.[0] ?? 'Does not meet the profile') + '. '}
                             Sends to {clients[0].name}
                           </span>
                         ) : (

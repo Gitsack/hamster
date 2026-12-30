@@ -2,9 +2,11 @@
 //! pattern: absolute anime numbering, comic and manga issues, magazine dates,
 //! audiobooks and music videos. Prefer no match over a guess.
 mod anime;
+mod episodes;
 mod issue;
 mod load;
 pub use anime::Episode;
+pub use episodes::has_more_episodes;
 pub use issue::{Issue, Series};
 pub use load::{absolute_sql, identities, identity};
 

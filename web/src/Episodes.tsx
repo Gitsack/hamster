@@ -382,7 +382,7 @@ export default function Episodes({
         <ReleaseDialog
           request={request}
           writable
-          initialQuery={releaseQuery(item)}
+          initialQuery={releaseQuery(item, 'tvshows')}
           initialEpisode={{ id: release.episodeId, code: code(release) }}
           image={item.posterUrl}
           target={{ section: 'tvshows', id: item.id }}

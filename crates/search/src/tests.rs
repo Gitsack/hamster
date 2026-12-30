@@ -354,6 +354,8 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
         log.lock().unwrap().push(v["q"].clone());
         r#"<rss><channel>
  <item><title>North.S01E01.1080p.WEB</title><enclosure length="123" url="/file?apikey=private"/></item>
+ <item><title>North.S01E01-E03.1080p.WEB.x265</title><enclosure length="123" url="/file?apikey=private"/></item>
+ <item><title>North.S01E02E03.1080p.WEB.x265</title><enclosure length="123" url="/file?apikey=private"/></item>
  <item><title>North.S01E02.1080p.WEB.x265</title><enclosure length="123" url="/file?apikey=private"/><attr name="grabs" value="1204"/></item>
  </channel></rss>"#}).post(|body:Bytes|async move{let id=if String::from_utf8_lossy(&body).contains("S01E01"){"SAB-1"}else{"SAB-2"};Json(json!({"status":true,"nzo_ids":[id]}))})).route("/file",get(||async{"<nzb/>"}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -397,7 +399,16 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
             .json()
             .await
             .unwrap();
-        assert_eq!(data.as_array().unwrap().len(), 2);
+        assert_eq!(data.as_array().unwrap().len(), 4);
+        if section == "tvshows" {
+            // For the entire show every release counts, however many episodes it holds.
+            assert!(
+                data.as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|r| r["accepted"] == true)
+            );
+        }
         assert!(data[0]["score"].is_number());
         assert!(!data.to_string().contains("private"));
     }
@@ -432,10 +443,11 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
     assert_eq!(selected["client"]["id"], json!(client));
     assert!(selected["release"]["token"].is_null());
     assert_eq!(selected["release"]["grabs"], 1204);
-    assert_eq!(selected["considered"], 2);
+    assert_eq!(selected["considered"], 4);
     assert_eq!(selected["eligible"], 1);
     assert!(selected["runnerUp"].is_null());
-    let other = json!([{"reason":"Expected episode number missing","count":1}]);
+    let other = json!([{"reason":"Contains several episodes","count":2},
+        {"reason":"Expected episode number missing","count":1}]);
     assert_eq!(selected["reasons"], other);
     let movie: Uuid = sqlx::query_scalar("SELECT id FROM movies")
         .fetch_one(&pool)
@@ -460,8 +472,14 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
     // Without a match, say why and name the closest release without a usable token.
     let nothing = preview().await;
     assert_eq!(nothing["found"], false);
-    assert_eq!(nothing["considered"], 2);
-    assert_eq!(nothing["closest"].as_array().unwrap().len(), 1);
+    assert_eq!(nothing["considered"], 4);
+    let closest = nothing["closest"].as_array().unwrap();
+    assert_eq!(closest.len(), 3);
+    assert!(
+        closest[1..]
+            .iter()
+            .all(|r| r["reason"] == "Contains several episodes")
+    );
     assert_eq!(
         nothing["closest"][0]["title"],
         "North.S01E02.1080p.WEB.x265"
@@ -747,6 +765,37 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
         StatusCode::CREATED
     );
     assert_eq!(status().await["total"], 0);
+    // A range stays available for this episode, but only for someone who accepts the warning.
+    sqlx::query("UPDATE downloads SET status='failed' WHERE episode_id=$1")
+        .bind(missing)
+        .execute(&pool)
+        .await?;
+    let path = format!("{base}/tvshows/{show}/episodes/{missing}");
+    for allow in [false, true] {
+        let rows: Vec<Value> = http
+            .get(format!("{path}/releases"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let range = rows
+            .iter()
+            .find(|r| r["title"].as_str().unwrap().contains("E01-E03"))
+            .unwrap();
+        assert_eq!(range["accepted"], false);
+        assert_eq!(range["rejections"][0], "Contains several episodes");
+        let sent = send(format!("{path}/download"), range, allow)
+            .await
+            .unwrap();
+        let expected = if allow {
+            StatusCode::CREATED
+        } else {
+            StatusCode::CONFLICT
+        };
+        assert_eq!(sent.status(), expected);
+    }
     api.abort();
     mock_task.abort();
     Ok(())

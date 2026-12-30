@@ -48,8 +48,13 @@ export function detailTitle(section: Section, item: { kind?: string } | undefine
     return kindNames[item!.kind!] + ' series details'
   return (kindNames[item?.kind ?? ''] ?? name) + ' details'
 }
-/** Words to look for on indexers. Issue titles already contain the series name. */
-export function releaseQuery(item: LibraryItem & Partial<ItemDetail>) {
+/**
+ * Words to look for on indexers, the same as the server uses for Best match. Only movie releases
+ * reliably name their year, and many indexers require every word. Issue titles already contain
+ * the series name.
+ */
+export function releaseQuery(item: LibraryItem & Partial<ItemDetail>, section: Section) {
   if (isSeries(item.kind)) return item.title
-  return [item.creator?.title, item.title, item.year].filter(Boolean).join(' ')
+  const year = section === 'movies' && item.year
+  return [item.creator?.title, item.title, year].filter(Boolean).join(' ')
 }

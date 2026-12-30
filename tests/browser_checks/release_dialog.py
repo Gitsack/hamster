@@ -29,7 +29,7 @@ def check_release_dialog(page):
             options.append(path)
             return route.fulfill(json=[dict(id='option',name='Custom',enabled=True)])
         if path.endswith('/releases'):
-            searches.append((path,parse_qs(url.query)['q'][0]))
+            searches.append((path,parse_qs(url.query).get('q')))
             if '/episodes/1/' in path:
                 pending.append(route)
                 return
@@ -55,7 +55,7 @@ def check_release_dialog(page):
         assert posts==[(prefix+'/search',{})] and not searches
         press('All releases')
         dialog.locator('.release-item').first.wait_for()
-        assert searches==[(prefix+'/releases','Harbor Lights 2026')]
+        assert searches==[(prefix+'/releases',None)]
         assert not dialog.get_by_role('checkbox').count() and not options and len(posts)==1
         check_width(page)
         episode=dialog.get_by_label('Episode',exact=True)
@@ -63,7 +63,7 @@ def check_release_dialog(page):
             episode.select_option('1')
         episode.select_option('1b')
         dialog.locator('.release-item').first.wait_for()
-        assert searches[-1]==(prefix+'/episodes/1b/releases','Harbor Lights 2026 S01E02')
+        assert searches[-1]==(prefix+'/episodes/1b/releases',None)
         pending.pop().fulfill(json=dict(sources=1,results=[],clients=[],skippedIndexers=[]))
         posts.clear()
         press('Edit search')
@@ -76,7 +76,7 @@ def check_release_dialog(page):
         press('Sort direction: Largest first')
         with page.expect_response('**/episodes/1b/releases?*'):
             press('Refresh releases')
-        assert searches[-2:]==[(prefix+'/episodes/1b/releases','Other spelling')]*2
+        assert searches[-2:]==[(prefix+'/episodes/1b/releases',['Other spelling'])]*2
         assert dialog.get_by_label('Filter results').input_value()=='480p'
         assert dialog.get_by_label('Sort releases').input_value()=='size'
         dialog.get_by_role('button',name='Sort direction: Smallest first').wait_for()

@@ -197,6 +197,8 @@ export function dayLabel(value?: string) {
     year: 'numeric',
   })
 }
+/** Which title, or which of its episodes, to choose a release for. */
+type ReleaseSearch = { target?: Target; title: string; episode?: { id: string; code: string } }
 export function EntryRow({
   row,
   admin,
@@ -218,7 +220,7 @@ export function EntryRow({
   archived: boolean
   change: (endpoint: string, method?: string) => Promise<void>
   archive: (ids: string[]) => void
-  search: (item: { target?: Target; title: string }) => void
+  search: (item: ReleaseSearch) => void
   replace?: (row: Entry) => void
   replacing?: boolean
 }) {
@@ -242,7 +244,10 @@ export function EntryRow({
   const [label, Icon, tone] = states[key] ?? [status.replaceAll('_', ' '), Clock3, 'dim']
   const fixable = !!replace && manage && !archived && canReplace(row)
   const looking = replacing || row.replacing
-  const find = () => search({ title: media?.query || title, target: media?.target })
+  // The failed episode, not the first missing one of its show.
+  const episodeId = row.episodeId || row.media?.episodeId
+  const episode = episodeId && media?.code ? { id: episodeId, code: media.code } : undefined
+  const find = () => search({ title: media?.query || title, target: media?.target, episode })
   const error =
     (row.stalled
       ? admin
@@ -600,7 +605,7 @@ export default function Activity({ request, writable, user }: Props) {
   const [result, setResult] = useState('')
   const [progress, setProgress] = useState('')
   const stop = useRef(false)
-  const [search, setSearch] = useState<{ target?: Target; title: string }>()
+  const [search, setSearch] = useState<ReleaseSearch>()
   useEffect(() => {
     setNotice('')
     setUndo(undefined)
@@ -1284,6 +1289,7 @@ export default function Activity({ request, writable, user }: Props) {
       {search && (
         <ReleaseDialog
           initialQuery={search.title}
+          initialEpisode={search.episode}
           target={search.target}
           request={request}
           writable={writable}

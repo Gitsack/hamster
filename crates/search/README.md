@@ -4,6 +4,8 @@ Administrators can use **Find releases** from a movie, show, album or book. The 
 
 **All releases** can be sorted by grabs, seeders, size, age, title or indexer in both directions, and filtered by name, resolution, size, indexer, protocol and profile match. Newznab, Torznab and Prowlarr report grabs, seeders and dates voluntarily. A missing number is shown as a dash, comes last in both directions and is never treated as zero.
 
+When searching for one episode, releases that hold it together with others, such as `S01E01-E03` or `S01E01E02`, are marked **Contains several episodes**. They stay in the list to choose by hand and are never the best match. This does not apply to a search for the entire show.
+
 **Best match** looks for a match when the tab is opened and explains the choice, or why nothing qualifies. It uses the stored library title, or the edited search text if there is one. A whole show always uses the title and number of the episode it picked. Results are checked against the library item either way. It requires an assigned or explicitly selected quality profile. The default client is the first enabled, supported client by priority that matches the protocol of the best eligible release. Selecting a specific client limits eligible results to its protocol. Preview makes indexer requests. In this manual flow, **Confirm download** sends the release to a client.
 
 - **Preview best match** checks for an item without a recorded file. At show level, it selects the first requested missing episode outside the active queue.

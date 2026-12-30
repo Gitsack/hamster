@@ -993,6 +993,7 @@ dependencies = [
 name = "hamster-titles"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "serde_json",
  "sqlx",
  "tokio",
