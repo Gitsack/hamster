@@ -1,17 +1,21 @@
-import { Fragment, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  Search as Lens,
-  ArrowDownToLine,
-  Check,
-  SlidersHorizontal,
-  ChevronDown,
-  WandSparkles,
-  Pencil,
-  RefreshCw,
-} from 'lucide-react'
+import { Search as Lens, ArrowDownToLine, Check, Pencil, RefreshCw } from 'lucide-react'
 import type { Api } from './api'
 import type { Target } from './types'
+import {
+  DEFAULT_SORT,
+  NO_FILTERS,
+  SORTS,
+  activeFilters,
+  filterReleases,
+  sortReleases,
+  withoutValue,
+  type Release,
+} from './releases'
+import { BestMatch, type Preference } from './BestMatch'
+import { ReleaseColumns, ReleaseControls } from './ReleaseControls'
+import { ReleaseMetrics, ReleaseQuality, ReleaseTitle } from './ReleaseFacts'
 import './search.css'
 
 type Props = {
@@ -22,24 +26,6 @@ type Props = {
   target?: Target
   hasFile?: boolean
   autoSearch?: boolean
-}
-type Release = {
-  title: string
-  token: string | null
-  indexer: string
-  size: number | null
-  protocol: 'usenet' | 'torrent'
-  score?: number
-  quality?: {
-    name: string | null
-    codec: string | null
-    audioCodec: string | null
-    hdr: string | null
-    languages: string[]
-  }
-  customFormats?: { name: string; score: number }[]
-  accepted?: boolean
-  rejections?: string[]
 }
 type Show = {
   seasons: {
@@ -61,16 +47,8 @@ type Result = {
   results: Release[]
   skippedIndexers: string[]
   clients: { id: string; name: string; protocol: string }[]
-}
-
-function size(bytes: number | null) {
-  if (!bytes || bytes < 0) return '—'
-  const unit = Math.min(4, Math.floor(Math.log(bytes) / Math.log(1024)))
-  return (
-    (bytes / 1024 ** unit).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
-    ' ' +
-    ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit]
-  )
+  /** Null for a whole show, which has no single file. */
+  hasFile?: boolean | null
 }
 
 function episodeQuery(base: string, code?: string) {
@@ -89,9 +67,12 @@ export default function Search({
   const cache = useQueryClient()
   const linked = target && !['artists', 'authors'].includes(target.section)
   const [best, setBest] = useState(false)
+  // Stays mounted once opened, so a match and its options survive a look at the list.
+  const [bestOpened, setBestOpened] = useState(false)
+  const [round, setRound] = useState(0)
+  const [preference, setPreference] = useState<Preference>({ profile: '', client: '' })
   const [query, setQuery] = useState(() => episodeQuery(initialQuery, initialEpisode?.code))
   const [editing, setEditing] = useState(!linked || !initialQuery.trim())
-  const [filtersOpen, setFiltersOpen] = useState(false)
   const [episode, setEpisode] = useState(initialEpisode?.id ?? '')
   const show = useQuery({
     queryKey: ['episode-editor', target?.id],
@@ -142,17 +123,8 @@ export default function Search({
   }
   const [result, setResult] = useState<Result>()
   const [busy, setBusy] = useState(false)
-  const [filter, setFilter] = useState('')
-  const [provider, setProvider] = useState('')
-  const [text, setText] = useState('')
-  function clearFilters() {
-    setChosen('')
-    setText('')
-    setProvider('')
-    setFilter('')
-    setSort('')
-  }
-  const [sort, setSort] = useState('')
+  const [filters, setFilters] = useState(NO_FILTERS)
+  const [sort, setSort] = useState(DEFAULT_SORT)
   const [chosen, setChosen] = useState('')
   const [client, setClient] = useState('')
   const [sending, setSending] = useState(false)
@@ -166,8 +138,8 @@ export default function Search({
     setChosen('')
     if (!submitted.refresh) {
       setResult(undefined)
-      setFiltersOpen(false)
-      clearFilters()
+      // Sorting and the other filters carry over to the next episode or spelling.
+      setFilters((current) => ({ ...current, text: '' }))
     }
     request<Result>(
       (path ? path + '/releases?includeClients=true&q=' : 'indexers/search?q=') +
@@ -183,7 +155,6 @@ export default function Search({
       })
       .catch((e) => {
         if (!ctrl.signal.aborted) {
-          setResult(undefined)
           setError(e instanceof Error ? e.message : 'Search unavailable')
         }
       })
@@ -208,8 +179,12 @@ export default function Search({
         overrideProfile: path ? rejected : undefined,
       })
       refreshQueue()
-      setQueued((items) => [...items, chosen])
+      const sent = result?.results.find((r) => r.token === chosen)?.title
+      if (sent) setQueued((items) => [...items, sent])
       setChosen('')
+      // A match found earlier is out of date once this title is in the queue.
+      setRound((n) => n + 1)
+      setBestOpened(false)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Check the download client before retrying.')
       setChosen('')
@@ -217,9 +192,19 @@ export default function Search({
       setSending(false)
     }
   }
-  const filterCount = [provider, text, filter, sort].filter(Boolean).length
-  const providers = [...new Set(result?.results.map((r) => r.indexer))].sort()
-  if (provider && !providers.includes(provider)) providers.push(provider)
+  const all = result?.results ?? []
+  const filterCount = activeFilters(filters)
+  const seeders = all.some((r) => r.protocol === 'torrent')
+  const releases = sortReleases(filterReleases(all, filters), sort)
+  const unknown = withoutValue(releases, sort.key)
+  const silent = result?.skippedIndexers ?? []
+  const nobody = !!result?.sources && silent.length === result.sources
+  // An edited search also applies to Best match. A whole show picks its own episode, so
+  // there the text would not name the right one.
+  const original = episodeQuery(initialQuery, selectedCode)
+  const wholeShow = target?.section === 'tvshows' && !episode
+  const searched = (submitted?.query ?? query).trim()
+  const edited = !wholeShow && searched && searched !== original.trim() ? searched : undefined
   const refresh = submitted && (
     <button
       className="icon refresh-releases"
@@ -231,43 +216,46 @@ export default function Search({
       <RefreshCw />
     </button>
   )
-  const words = text.toLocaleLowerCase().trim().split(/\s+/)
-  const releases =
-    result?.results.filter(
-      (r) =>
-        (!filter || r.protocol === filter) &&
-        (!provider || r.indexer === provider) &&
-        words.every((word) => r.title.toLocaleLowerCase().includes(word))
-    ) ?? []
-  if (sort)
-    releases.sort((a, b) => {
-      if (sort === 'title') return a.title.localeCompare(b.title, undefined, { numeric: true })
-      if (sort === 'provider') return a.indexer.localeCompare(b.indexer)
-      if (a.size === null || b.size === null)
-        return Number(a.size === null) - Number(b.size === null)
-      return (a.size - b.size) * (sort === 'small' ? 1 : -1)
-    })
+  const retry = submitted && (
+    <button
+      disabled={busy || sending}
+      onClick={() => submit({ query: submitted.query, refresh: true })}
+    >
+      Try again
+    </button>
+  )
+  // Keyboard users keep their place when a row swaps its button for a confirmation.
+  const confirming = useRef<HTMLButtonElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (chosen) confirming.current?.focus()
+  }, [chosen])
+  function cancel(title: string) {
+    setChosen('')
+    requestAnimationFrame(() =>
+      list.current
+        ?.querySelector<HTMLElement>(`[aria-label="${CSS.escape('Download ' + title)}"]`)
+        ?.focus()
+    )
+  }
+  function showAll() {
+    if (!submitted && query.trim()) submit({ query })
+    setBest(false)
+  }
   return (
     <section className="release-view">
       {linked && (
         <div className="release-tools">
           {writable && (
             <div role="group" aria-label="Search mode" className="release-modes">
-              <button
-                disabled={sending}
-                aria-pressed={!best}
-                onClick={() => {
-                  if (best && !submitted && query.trim()) submit({ query })
-                  setBest(false)
-                }}
-              >
+              <button disabled={sending} aria-pressed={!best} onClick={showAll}>
                 All releases
               </button>
               <button
                 disabled={sending}
                 aria-pressed={best}
                 onClick={() => {
-                  setChosen('')
+                  setBestOpened(true)
                   setBest(true)
                 }}
               >
@@ -282,11 +270,8 @@ export default function Search({
               aria-expanded={editing}
               disabled={sending}
               onClick={() => {
-                if (editing && !submitted) {
-                  const original = episodeQuery(initialQuery, selectedCode)
-                  setQuery(original)
-                  submit({ query: original })
-                }
+                // Hiding the field drops text that was never searched for.
+                if (editing) setQuery(submitted?.query ?? original)
                 setEditing(!editing)
               }}
             >
@@ -319,25 +304,36 @@ export default function Search({
         </div>
       )}
       {show.error && <p role="alert">Couldn’t load the episode list.</p>}
-      {best && writable && path && target && (
+      {bestOpened && writable && path && target && (
         <BestMatch
-          key={path}
+          key={[path, edited, round].join('|')}
           path={path}
+          query={edited}
           request={request}
           section={target.section}
-          disabled={sending || show.isLoading}
-          setBusy={setSending}
+          active={best}
+          ready={!show.isLoading && !busy}
+          sending={sending}
+          setSending={setSending}
           seasons={episode ? undefined : show.data?.seasons}
           hasFile={
             selected
               ? selected.hasFile || !!selected.episodeFileId
-              : target.section === 'tvshows'
-                ? undefined
-                : hasFile
+              : (result?.hasFile ?? (target.section === 'tvshows' ? undefined : hasFile))
           }
-          onQueued={() => {
-            reset()
+          preference={preference}
+          setPreference={setPreference}
+          episodeName={(id) => {
+            const e = episodes.find((e) => e.id === id)
+            return e && [e.code, e.title].filter(Boolean).join(' ')
+          }}
+          onQueued={(title) => {
+            setQueued((items) => [...items, title])
             refreshQueue()
+          }}
+          onCompare={() => {
+            setFilters((current) => ({ ...current, matchesOnly: false }))
+            showAll()
           }}
         />
       )}
@@ -357,10 +353,7 @@ export default function Search({
               placeholder="Title, artist or release name"
               value={query}
               disabled={sending}
-              onChange={(e) => {
-                reset()
-                setQuery(e.target.value)
-              }}
+              onChange={(e) => setQuery(e.target.value)}
             />
             <button
               className="primary"
@@ -375,465 +368,185 @@ export default function Search({
         {busy && !result && <p role="status">Searching indexers…</p>}
         {error && (
           <p role="alert">
-            {error} {!result && refresh}
+            {error} {retry}
           </p>
         )}
-        {result && (
+        {result && !result.sources && (
+          <p>
+            No active search indexers. Enable one in <a href="#/tools/indexers">Settings</a>.{' '}
+            {refresh}
+          </p>
+        )}
+        {result && nobody && !all.length && (
+          <div className="release-empty">
+            <strong>No indexer answered</strong>
+            <p>{silent.join(', ')} did not respond. This says nothing about the title.</p>
+            {retry}
+          </div>
+        )}
+        {result && result.sources > 0 && !(nobody && !all.length) && (
           <>
-            {!result.sources ? (
-              <p>
-                No active search indexers. Enable one in <a href="#/tools/indexers">Settings</a>.{' '}
-                {refresh}
+            {silent.length > 0 && (
+              <p className="release-partial" role="status">
+                <span>{silent.join(', ')} did not answer. More releases may exist.</span>
+                {retry}
               </p>
-            ) : (
-              <>
-                {result.skippedIndexers.length > 0 && (
-                  <p role="status">Unavailable · {result.skippedIndexers.join(', ')}</p>
+            )}
+            <div className="release-summary">
+              <div role="status">
+                {busy ? (
+                  'Searching indexers…'
+                ) : (
+                  <strong>
+                    {filterCount > 0 && releases.length + ' of '}
+                    {all.length} {all.length === 1 ? 'release' : 'releases'}
+                  </strong>
                 )}
-                <div className="release-summary">
-                  <div role="status">
-                    {busy ? (
-                      'Searching indexers…'
-                    ) : (
-                      <strong>
-                        {releases.length} {releases.length === 1 ? 'release' : 'releases'}
-                      </strong>
-                    )}
-                    {path && result.profile && <span> · {result.profile}</span>}
-                  </div>
-                  {(result.results.length > 1 || filterCount > 0) && (
-                    <button
-                      aria-expanded={filtersOpen}
-                      onClick={() => setFiltersOpen(!filtersOpen)}
-                    >
-                      <SlidersHorizontal />
-                      Filters{filterCount > 0 && ' · ' + filterCount}
-                    </button>
-                  )}
-                  {refresh}
-                </div>
-                {filtersOpen && (
-                  <div className="release-filters">
-                    <input
-                      type="search"
-                      aria-label="Filter results"
-                      value={text}
-                      placeholder="Filter results"
-                      disabled={sending}
-                      onChange={(e) => {
-                        setChosen('')
-                        setText(e.target.value)
-                      }}
-                    />
-                    {(providers.length > 1 || provider) && (
-                      <select
-                        aria-label="Filter by indexer"
-                        value={provider}
-                        disabled={sending}
-                        onChange={(e) => {
-                          setChosen('')
-                          setProvider(e.target.value)
-                        }}
-                      >
-                        <option value="">All indexers</option>
-                        {providers.map((name) => (
-                          <option key={name}>{name}</option>
+                {path && result.profile && <span> · {result.profile}</span>}
+                {editing && submitted && query.trim() !== submitted.query.trim() && (
+                  <span> · for “{submitted.query}”</span>
+                )}
+              </div>
+              {refresh}
+            </div>
+            {(all.length > 1 || filterCount > 0) && (
+              <ReleaseControls
+                releases={all}
+                filters={filters}
+                setFilters={setFilters}
+                sort={sort}
+                setSort={setSort}
+                seeders={seeders}
+                ranked={!!path}
+                disabled={sending}
+              />
+            )}
+            {!all.length && (
+              <div className="release-empty">
+                <strong>No releases found</strong>
+                <p>Try a shorter title or another spelling.</p>
+                {linked && !editing && (
+                  <button onClick={() => setEditing(true)}>
+                    <Pencil />
+                    Change search
+                  </button>
+                )}
+              </div>
+            )}
+            {all.length > 0 && !releases.length && (
+              <div className="release-empty">
+                <p>No releases match these filters.</p>
+                <button onClick={() => setFilters(NO_FILTERS)}>Clear filters</button>
+              </div>
+            )}
+            {unknown > 0 && (
+              <p className="release-unknown">
+                {unknown === releases.length
+                  ? 'The indexers did not report ' + SORTS[sort.key].label.toLowerCase() + '.'
+                  : unknown +
+                    ' without reported ' +
+                    SORTS[sort.key].label.toLowerCase() +
+                    (unknown === 1 ? ' comes last.' : ' come last.')}
+              </p>
+            )}
+            <div className="release-list" data-seeders={seeders} ref={list}>
+              {releases.length > 1 && (
+                <ReleaseColumns sort={sort} setSort={setSort} seeders={seeders} />
+              )}
+              {releases.map((r, i) => {
+                const clients = result.clients.filter((c) => c.protocol === r.protocol)
+                const token = r.token
+                return (
+                  <div key={token ?? r.title + i} className="release-item">
+                    <div className="release-name">
+                      <ReleaseTitle title={r.title} />
+                      {r.quality && (
+                        <p className="release-quality">
+                          <b data-rejected={r.accepted === false}>
+                            {r.accepted ? 'Match' : 'Review'} · {r.score} pts
+                          </b>
+                          <ReleaseQuality release={r} />
+                        </p>
+                      )}
+                      <p className="release-meta">
+                        <span>{r.protocol === 'usenet' ? 'Usenet' : 'Torrent'}</span>
+                        <span>{r.indexer}</span>
+                        {r.customFormats?.map((f) => (
+                          <span key={f.name}>
+                            {f.name} {f.score > 0 ? '+' : ''}
+                            {f.score}
+                          </span>
                         ))}
-                      </select>
-                    )}
-                    {(filter || new Set(result.results.map((r) => r.protocol)).size > 1) && (
-                      <select
-                        aria-label="Protocol"
-                        disabled={sending}
-                        value={filter}
-                        onChange={(e) => {
-                          setFilter(e.target.value)
-                          setChosen('')
+                      </p>
+                      {Boolean(r.rejections?.length) && (
+                        <p className="release-reason">{r.rejections?.join(' · ')}</p>
+                      )}
+                    </div>
+                    <ReleaseMetrics release={r} seeders={seeders} />
+                    {!writable ? null : !token ? (
+                      <small className="release-action">External link</small>
+                    ) : queued.includes(r.title) ? (
+                      <span role="status" className="release-action release-queued">
+                        <Check />
+                        Queued
+                      </span>
+                    ) : !clients.length ? (
+                      <small className="release-action">No matching client</small>
+                    ) : chosen === token ? (
+                      <div className="release-confirm">
+                        {clients.length === 1 ? (
+                          <span>
+                            {r.accepted === false && 'Does not meet the profile. '}
+                            Sends to {clients[0].name}
+                          </span>
+                        ) : (
+                          <select
+                            disabled={sending}
+                            aria-label="Download client"
+                            value={client}
+                            onChange={(e) => setClient(e.target.value)}
+                          >
+                            {clients.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                        <button ref={confirming} disabled={sending} onClick={() => cancel(r.title)}>
+                          Cancel
+                        </button>
+                        <button className="primary" disabled={sending} onClick={grab}>
+                          {sending
+                            ? 'Sending…'
+                            : r.accepted === false
+                              ? 'Queue anyway'
+                              : 'Add to queue'}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="release-action release-download"
+                        title="Download"
+                        aria-label={'Download ' + r.title}
+                        disabled={busy || sending}
+                        onClick={() => {
+                          setChosen(token)
+                          setClient(clients[0].id)
+                          setError('')
                         }}
                       >
-                        <option value="">All protocols</option>
-                        <option value="usenet">Usenet</option>
-                        <option value="torrent">Torrent</option>
-                      </select>
-                    )}
-                    <select
-                      aria-label="Sort releases"
-                      value={sort}
-                      onChange={(e) => setSort(e.target.value)}
-                    >
-                      <option value="">{path ? 'Best matches' : 'Indexer order'}</option>
-                      <option value="title">Title (A–Z)</option>
-                      <option value="provider">Indexer</option>
-                      <option value="small">Smallest first</option>
-                      <option value="large">Largest first</option>
-                    </select>
-                    {filterCount > 0 && (
-                      <button disabled={sending} onClick={clearFilters}>
-                        Clear filters
+                        <ArrowDownToLine />
+                        <span>Download</span>
                       </button>
                     )}
                   </div>
-                )}
-                {!releases.length && (
-                  <p>
-                    {result.results.length
-                      ? 'No releases match these filters.'
-                      : 'No releases found. Try a shorter title.'}
-                  </p>
-                )}
-                {releases.map((r, i) => {
-                  const clients = result.clients.filter((c) => c.protocol === r.protocol)
-                  const token = r.token
-                  return (
-                    <div key={token ?? i} className="release-item">
-                      <div>
-                        <strong>
-                          {r.title.split(/(?<=[._])/).map((part, i) => (
-                            <Fragment key={i}>
-                              {part}
-                              <wbr />
-                            </Fragment>
-                          ))}
-                        </strong>
-                        <p className="release-meta">
-                          <b>{r.protocol === 'usenet' ? 'Usenet' : 'Torrent'}</b>
-                          <span>{r.indexer}</span>
-                          <span>{size(r.size)}</span>
-                        </p>
-                        {r.quality && (
-                          <div className="release-verdict">
-                            <p className="release-quality">
-                              <b data-rejected={r.accepted === false}>
-                                {r.accepted ? 'Match' : 'Review'} · {r.score} pts
-                              </b>
-                              {[
-                                r.quality.name || 'Unknown quality',
-                                r.quality.codec,
-                                r.quality.hdr,
-                                r.quality.audioCodec,
-                                ...r.quality.languages,
-                              ]
-                                .filter(Boolean)
-                                .map((value, index) => (
-                                  <span key={index}>{value}</span>
-                                ))}
-                            </p>
-                            {Boolean(r.customFormats?.length) && (
-                              <p>
-                                {r.customFormats
-                                  ?.map((f) => f.name + ' ' + (f.score > 0 ? '+' : '') + f.score)
-                                  .join(' · ')}
-                              </p>
-                            )}
-                            {r.rejections?.map((reason) => (
-                              <p className="release-reason" key={reason}>
-                                {reason}
-                              </p>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      {!writable ? null : !token ? (
-                        <small>External link</small>
-                      ) : queued.includes(token) ? (
-                        <span role="status">
-                          <Check />
-                          Queued
-                        </span>
-                      ) : !clients.length ? (
-                        <small>No matching client</small>
-                      ) : chosen === token ? (
-                        <div className="release-confirm">
-                          {clients.length === 1 ? (
-                            <span>{clients[0].name}</span>
-                          ) : (
-                            <select
-                              disabled={sending}
-                              aria-label="Download client"
-                              value={client}
-                              onChange={(e) => setClient(e.target.value)}
-                            >
-                              {clients.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          <button disabled={sending} onClick={() => setChosen('')}>
-                            Cancel
-                          </button>
-                          <button className="primary" disabled={sending} onClick={grab}>
-                            {sending
-                              ? 'Sending…'
-                              : r.accepted === false
-                                ? 'Queue anyway'
-                                : 'Add to queue'}
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          className="release-download"
-                          title="Download"
-                          aria-label={'Download ' + r.title}
-                          disabled={busy || sending}
-                          onClick={() => {
-                            setChosen(token)
-                            setClient(clients[0].id)
-                            setError('')
-                          }}
-                        >
-                          <ArrowDownToLine />
-                          <span>Download</span>
-                        </button>
-                      )}
-                    </div>
-                  )
-                })}
-              </>
-            )}
+                )
+              })}
+            </div>
           </>
         )}
       </div>
-    </section>
-  )
-}
-
-type Proposal = {
-  found: boolean
-  message?: string
-  confirmToken: string
-  profile: string
-  client: { name: string }
-  release: Release
-  skippedIndexers: string[]
-}
-type Option = { name: string; id: string; enabled?: boolean; mediaType?: string; type?: string }
-function BestMatch({
-  request,
-  path,
-  section,
-  seasons,
-  disabled,
-  setBusy,
-  hasFile,
-  onQueued,
-}: {
-  request: Api
-  path: string
-  section: Target['section']
-  seasons?: Show['seasons']
-  disabled: boolean
-  setBusy: (busy: boolean) => void
-  hasFile?: boolean
-  onQueued: () => void
-}) {
-  const [client, setClient] = useState('')
-  const [profile, setProfile] = useState('')
-  const [options, setOptions] = useState(false)
-  // The server previews a single episode, even for a whole show or season.
-  const existing = seasons?.filter((s) => s.episodes.some((e) => e.hasFile && !e.downloading))
-  const missing = seasons?.some((s) =>
-    s.episodes.some((e) => e.requested && !e.hasFile && !e.downloading)
-  )
-  const choices = []
-  if (missing === undefined ? hasFile !== true : missing) {
-    choices.push({
-      endpoint: '/search',
-      label: section === 'tvshows' ? 'First missing request' : 'Missing item',
-    })
-  }
-  if (existing ? existing.length > 0 : hasFile !== false) {
-    choices.push({
-      endpoint: '/redownload',
-      label: existing ? 'New copy · Any season' : 'New copy',
-    })
-    if (existing && existing.length > 1)
-      for (const { seasonNumber } of existing) {
-        choices.push({
-          endpoint: '/season/' + seasonNumber + '/redownload',
-          label: 'New copy · ' + (seasonNumber ? 'Season ' + seasonNumber : 'Specials'),
-        })
-      }
-  }
-  const [choice, setChoice] = useState('')
-  const endpoint = choices.find((c) => c.endpoint === choice)?.endpoint ?? choices[0]?.endpoint
-  const newCopy = endpoint !== '/search'
-  const [proposal, setProposal] = useState<Proposal & { endpoint: string }>()
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [pending, setPending] = useState(false)
-  function useOptions(key: string) {
-    return useQuery({
-      queryKey: ['admin', key],
-      enabled: options,
-      queryFn: ({ signal }) => request<Option[]>(key, undefined, signal),
-    })
-  }
-  const profiles = useOptions('qualityprofiles')
-  const clients = useOptions('downloadclients')
-  const media = section === 'tvshows' ? 'tv' : section === 'albums' ? 'music' : section
-  function reset() {
-    setProposal(undefined)
-    setError('')
-    setNotice('')
-  }
-  async function act(endpoint: string, confirmToken?: string) {
-    if (disabled) return
-    setPending(true)
-    setBusy(true)
-    reset()
-
-    try {
-      if (confirmToken) {
-        await request(endpoint, { confirmToken })
-        onQueued()
-        setNotice('Added to queue. Follow progress in Activity.')
-      } else {
-        const data = await request<Proposal>(endpoint, {
-          qualityProfileId: profile || undefined,
-          downloadClientId: client || undefined,
-        })
-        if (data.found) setProposal({ ...data, endpoint })
-        else setNotice(data.message || 'No eligible release.')
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to check this item.')
-    } finally {
-      setPending(false)
-      setBusy(false)
-    }
-  }
-  return (
-    <section className="best-match" aria-label="Best match">
-      {!endpoint ? (
-        <p>
-          {seasons?.some((s) => s.episodes.length)
-            ? 'Choose an episode or request a missing episode first.'
-            : 'Add episodes to the show to preview a match.'}
-        </p>
-      ) : (
-        <>
-          {choices.length > 1 && (
-            <select
-              aria-label="Look for"
-              value={endpoint}
-              disabled={disabled}
-              onChange={(e) => {
-                reset()
-                setChoice(e.target.value)
-              }}
-            >
-              {choices.map((c) => (
-                <option key={c.endpoint} value={c.endpoint}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          )}
-          <p>
-            {newCopy
-              ? 'Preview one new copy for manual import. Your existing file stays in place.'
-              : seasons
-                ? 'Preview the first requested episode missing from your library.'
-                : 'Preview a release using the library title and quality profile.'}
-          </p>
-          <button
-            className="match-settings"
-            aria-expanded={options}
-            disabled={disabled}
-            onClick={() => setOptions(!options)}
-          >
-            <SlidersHorizontal />
-            Profile &amp; client
-            <ChevronDown />
-          </button>
-          {options && (
-            <div className="best-options">
-              <label>
-                Quality profile
-                <select
-                  value={profile}
-                  disabled={disabled}
-                  onChange={(e) => {
-                    reset()
-                    setProfile(e.target.value)
-                  }}
-                >
-                  <option value="">Assigned profile</option>
-                  {profiles.data
-                    ?.filter((p) => !p.mediaType || p.mediaType === media)
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label>
-                Download client
-                <select
-                  value={client}
-                  disabled={disabled}
-                  onChange={(e) => {
-                    reset()
-                    setClient(e.target.value)
-                  }}
-                >
-                  <option value="">Automatic</option>
-                  {clients.data
-                    ?.filter((c) => c.enabled && c.type !== 'rtorrent')
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              {(profiles.error || clients.error) && <p role="alert">Could not load preferences.</p>}
-            </div>
-          )}
-          {!proposal && !pending && (
-            <button className="primary" disabled={disabled} onClick={() => act(path + endpoint)}>
-              <WandSparkles />
-              Preview {newCopy ? 'new copy' : 'best match'}
-            </button>
-          )}
-        </>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {pending && <p role="status">Checking…</p>}
-      {notice && <p role="status">{notice}</p>}
-      {proposal && (
-        <div className="best-proposal" role="status">
-          <strong>{proposal.release.title}</strong>
-          <p className="release-quality">
-            <b>{proposal.release.score} pts</b>
-            <span>{proposal.profile}</span>
-            <span>{proposal.release.quality?.name || 'Unknown quality'}</span>
-            <span>{size(proposal.release.size)}</span>
-            <span>{proposal.release.indexer}</span>
-          </p>
-          {proposal.skippedIndexers.length > 0 && (
-            <p>Unavailable · {proposal.skippedIndexers.join(', ')}</p>
-          )}
-          <p>
-            Send to <strong>{proposal.client.name}</strong>?
-          </p>
-          <div className="best-options">
-            <button
-              className="primary"
-              disabled={disabled}
-              onClick={() => act(proposal.endpoint, proposal.confirmToken)}
-            >
-              Confirm download
-            </button>
-            <button disabled={disabled} onClick={reset}>
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
     </section>
   )
 }

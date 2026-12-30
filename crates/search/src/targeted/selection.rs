@@ -26,6 +26,9 @@ pub(crate) struct Request {
     download_client_id: Option<Uuid>,
     quality_profile_id: Option<Uuid>,
     confirm_token: Option<Uuid>,
+    /// Search indexers with this text. Results are still checked against the library item.
+    #[serde(default)]
+    q: Option<String>,
 }
 pub(crate) struct Plan {
     automation: Option<automation::Check>,
@@ -79,7 +82,7 @@ async fn run(
         return Err(error(StatusCode::FORBIDDEN, "Administrator required"));
     }
     if let Some(token) = req.confirm_token {
-        if req.quality_profile_id.is_some() || req.download_client_id.is_some() {
+        if req.quality_profile_id.is_some() || req.download_client_id.is_some() || req.q.is_some() {
             return Err(stale());
         }
         let slot = GRABS
@@ -107,6 +110,7 @@ async fn run(
             provider: String::new(),
             url: None,
             torrent: ticket.torrent,
+            stats: Default::default(),
         });
         if row["accepted"] != true || row["score"] != plan.score {
             return Err(stale());
@@ -150,7 +154,7 @@ async fn run(
         None
     };
     let query = ctx.query.clone();
-    let queries = ctx.queries();
+    let queries = req.q.clone().map_or_else(|| ctx.queries(), |q| vec![q]);
     let Json(mut data) = run_search(user.clone(), pool.clone(), queries, Some(ctx)).await?;
     let results = data["results"]
         .as_array_mut()
@@ -167,30 +171,53 @@ async fn run(
         .collect();
     let blocked = unavailable(&mut *pool.acquire().await.map_err(db)?, scope, &names).await?;
     let clients = data["clients"].as_array().ok_or_else(stale)?;
+    let considered = results.len();
+    // `skipped` counts what was passed over before the match. The review covers every result.
     let mut skipped = std::collections::BTreeMap::new();
-    for mut row in results {
-        if let Some(ref guard) = guard
-            && let Some(reason) = guard.rejection(&query, &row)
-        {
-            *skipped.entry(reason).or_insert(0) += 1;
-            continue;
-        }
-        if row["accepted"] != true
-            || row["token"].is_null()
-            || blocked.contains(row["title"].as_str().unwrap_or_default())
-        {
-            *skipped
-                .entry("Blocked, unavailable or already downloaded")
-                .or_insert(0) += 1;
-            continue;
-        }
-        let Some(client) = clients.iter().find(|c| {
+    let mut review = Review::default();
+    let mut chosen: Option<(Value, Value)> = None;
+    for row in results {
+        let title = row["title"].as_str().unwrap_or_default();
+        let client = clients.iter().find(|c| {
             c["protocol"] == row["protocol"]
                 && req.download_client_id.is_none_or(|id| c["id"] == json!(id))
-        }) else {
-            *skipped.entry("No compatible client").or_insert(0) += 1;
-            continue;
+        });
+        const PASSED_OVER: &str = "Blocked, unavailable or already downloaded";
+        let guarded = guard.as_ref().and_then(|g| g.rejection(&query, &row));
+        let problem = if let Some(reason) = guarded {
+            Some((reason, reason))
+        } else if row["accepted"] != true {
+            let reason = row["rejections"][0].as_str();
+            Some((PASSED_OVER, reason.unwrap_or("Rejected by the profile")))
+        } else if row["token"].is_null() {
+            Some((PASSED_OVER, "No download link that Hamster can use"))
+        } else if blocked.contains(title) {
+            let reason = "Blocked, in the queue or already downloaded";
+            Some((PASSED_OVER, reason))
+        } else if client.is_none() {
+            Some(("No compatible client", "No compatible download client"))
+        } else {
+            None
         };
+        if let Some((key, reason)) = problem {
+            if chosen.is_none() {
+                *skipped.entry(key).or_insert(0) += 1;
+            }
+            let reason = reason.to_owned();
+            review.reject(row, reason);
+        } else {
+            review.eligible += 1;
+            if chosen.is_none() {
+                chosen = Some((row, client.cloned().unwrap_or_default()));
+            } else if review.runner_up.is_none() {
+                review.runner_up = Some(without_token(row));
+            }
+        }
+    }
+    let mut reply = json!({"skipped":skipped,"grabbed":false,"considered":considered,"eligible":review.eligible,
+        "sources":data["sources"],"skippedIndexers":data["skippedIndexers"],"profile":data["profile"],
+        "episodeId":episode,"reasons":review.reasons()});
+    if let Some((mut row, client)) = chosen {
         let client_id = serde_json::from_value(client["id"].clone()).map_err(|_| stale())?;
         let token: Uuid = serde_json::from_value(row["token"].take()).map_err(|_| stale())?;
         let plan = Plan {
@@ -211,23 +238,72 @@ async fn run(
         ticket.plan = Some(plan);
         tickets.retain(|t| t.token == token || !tokens.contains(&t.token));
         drop(tickets);
-        return Ok((
-            StatusCode::OK,
-            Json(
-                json!({"skipped":skipped,"found":true,"grabbed":false,"confirmToken":token,"release":row,"client":client,"profile":data["profile"],"episodeId":episode,"skippedIndexers":data["skippedIndexers"]}),
-            ),
-        ));
+        reply["found"] = json!(true);
+        reply["confirmToken"] = json!(token);
+        reply["release"] = row;
+        reply["client"] = client;
+        reply["runnerUp"] = json!(review.runner_up);
+        return Ok((StatusCode::OK, Json(reply)));
     }
     CACHE
         .lock()
         .map_err(|_| stale())?
         .retain(|t| !tokens.contains(&t.token));
-    Ok((
-        StatusCode::OK,
-        Json(
-            json!({"skipped":skipped,"found":false,"grabbed":false,"sources":data["sources"],"skippedIndexers":data["skippedIndexers"],"message":"No eligible match. Check profile rules, available clients and download history."}),
-        ),
-    ))
+    reply["found"] = json!(false);
+    reply["closest"] = json!(review.closest());
+    reply["message"] =
+        json!("No eligible match. Check profile rules, available clients and download history.");
+    Ok((StatusCode::OK, Json(reply)))
+}
+/// Tokens of releases that were not chosen are dropped, so never show them.
+fn without_token(mut row: Value) -> Value {
+    row["token"] = Value::Null;
+    row
+}
+/// Why the other results did not win, for the person who reads the preview.
+#[derive(Default)]
+struct Review {
+    eligible: usize,
+    runner_up: Option<Value>,
+    rejected: Vec<(String, Value)>,
+}
+impl Review {
+    fn reject(&mut self, row: Value, reason: String) {
+        self.rejected.push((reason, row));
+    }
+    /// The most common reasons first.
+    fn reasons(&self) -> Vec<Value> {
+        let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+        for (reason, _) in &self.rejected {
+            *counts.entry(reason).or_default() += 1;
+        }
+        let mut counts = counts.into_iter().collect::<Vec<_>>();
+        counts.sort_by_key(|(_, n)| Reverse(*n));
+        counts
+            .into_iter()
+            .take(6)
+            .map(|(reason, count)| json!({"reason":reason,"count":count}))
+            .collect()
+    }
+    /// Releases of the right title that break the fewest rules.
+    fn closest(mut self) -> Vec<Value> {
+        self.rejected.retain(|(_, row)| row["mismatch"] != true);
+        self.rejected.sort_by_key(|(_, row)| {
+            (
+                row["rejections"].as_array().map_or(0, Vec::len),
+                Reverse(row["score"].as_i64().unwrap_or_default()),
+            )
+        });
+        self.rejected
+            .into_iter()
+            .take(3)
+            .map(|(reason, row)| {
+                let mut row = without_token(row);
+                row["reason"] = json!(reason);
+                row
+            })
+            .collect()
+    }
 }
 fn ensure_profile(ctx: &Context) -> Result<Uuid, Error> {
     if ctx.profile["mediaType"]
@@ -249,7 +325,7 @@ fn target_column(scope: Scope) -> (&'static str, Uuid) {
         Section::Albums => ("album_id", scope.item.id),
     }
 }
-async fn check_file(conn: &mut PgConnection, scope: Scope, redownload: bool) -> Result<(), Error> {
+pub(super) async fn has_file(conn: &mut PgConnection, scope: Scope) -> Result<bool, Error> {
     let (_, id) = target_column(scope);
     let sql = match scope.item.section {
         Section::Tvshows => {
@@ -265,12 +341,15 @@ async fn check_file(conn: &mut PgConnection, scope: Scope, redownload: bool) -> 
             "SELECT EXISTS(SELECT FROM track_files WHERE album_id=$1) FROM albums WHERE id=$1"
         }
     };
-    let has = sqlx::query_scalar::<_, bool>(sql)
+    sqlx::query_scalar::<_, bool>(sql)
         .bind(id)
         .fetch_optional(conn)
         .await
         .map_err(db)?
-        .ok_or_else(missing)?;
+        .ok_or_else(missing)
+}
+async fn check_file(conn: &mut PgConnection, scope: Scope, redownload: bool) -> Result<(), Error> {
+    let has = has_file(conn, scope).await?;
     if has != redownload {
         return Err(error(
             StatusCode::CONFLICT,
@@ -443,6 +522,7 @@ pub(crate) async fn search_requested(
             quality_profile_id: req.quality_profile_id,
             download_client_id: req.download_client_id,
             confirm_token: req.confirm_token,
+            q: None,
         },
         false,
     )

@@ -617,6 +617,7 @@ async fn inspect(pool: &PgPool, trigger: Trigger, item: Option<Uuid>) -> Respons
         download_client_id: None,
         confirm_token: None,
         unattended: false,
+        q: None,
         automation: Some(check.clone()),
     };
     let result = run(
@@ -704,6 +705,7 @@ async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
         download_client_id: None,
         confirm_token: Some(token),
         unattended: false,
+        q: None,
         automation: Some(check.clone()),
     };
     let result = run(

@@ -67,28 +67,38 @@ def check_release_dialog(page):
         query.press('Enter')
         press('Filters')
         dialog.get_by_label('Filter results').fill('480p')
-        dialog.get_by_label('Sort releases').select_option('small')
+        dialog.get_by_label('Sort releases').select_option('size')
+        press('Sort direction: Largest first')
         with page.expect_response('**/episodes/1b/releases?*'):
             press('Refresh releases')
         assert searches[-2:]==[(prefix+'/episodes/1b/releases','Other spelling')]*2
         assert dialog.get_by_label('Filter results').input_value()=='480p'
-        assert dialog.get_by_label('Sort releases').input_value()=='small'
+        assert dialog.get_by_label('Sort releases').input_value()=='size'
+        dialog.get_by_role('button',name='Sort direction: Smallest first').wait_for()
         assert dialog.locator('.release-item').count()==1
         press('Download Harbor.Lights.480p')
         assert not dialog.get_by_label('Download client').count() and not posts
         press('Queue anyway')
         dialog.get_by_text('Queued',exact=True).wait_for()
         assert posts==[(prefix+'/episodes/1b/download',dict(token='second',downloadClientId='client',overrideProfile=True))]
+        # Opening the tab looks for a match by itself. An edited search goes along.
         press('Best match')
+        dialog.get_by_role('button',name='Confirm download').wait_for()
+        assert posts[1:]==[(prefix+'/episodes/1b/search',dict(q='Other spelling'))]
         assert not options and not dialog.get_by_label('Look for').count()
         episode.select_option('')
+        dialog.get_by_role('button',name='Confirm download').wait_for()
+        assert posts[2:]==[(prefix+'/search',dict())]
+        # A changed choice drops the earlier match and waits for an explicit preview.
         dialog.get_by_label('Look for').select_option('/season/2/redownload')
+        assert not dialog.get_by_role('button',name='Confirm download').count()
         press('Profile & client')
         dialog.get_by_label('Quality profile').select_option('option')
+        assert len(posts)==3
         press('Preview new copy')
         press('Confirm download')
         dialog.get_by_text('Added to queue.',exact=False).wait_for()
-        assert posts[1:]==[(prefix+'/season/2/redownload',dict(qualityProfileId='option')),
+        assert posts[3:]==[(prefix+'/season/2/redownload',dict(qualityProfileId='option')),
                            (prefix+'/season/2/redownload',dict(confirmToken='ok'))]
         check_width(page)
         page.keyboard.press('Escape')

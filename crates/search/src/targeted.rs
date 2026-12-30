@@ -325,6 +325,7 @@ impl Context {
         };
         if let Some(reason) = reason {
             row["accepted"] = json!(false);
+            row["mismatch"] = json!(true);
             if let Some(errors) = row["rejections"].as_array_mut() {
                 errors.insert(0, json!(reason))
             }
@@ -420,10 +421,18 @@ pub(super) async fn releases(
     Path(ids): Path<Ids>,
     Query(options): Query<Options>,
 ) -> Result<Json<Value>, Error> {
-    let ctx = Context::load(&pool, Scope::new(section, ids), None).await?;
+    let scope = Scope::new(section, ids);
+    let ctx = Context::load(&pool, scope, None).await?;
     let queries = options.q.map_or_else(|| ctx.queries(), |q| vec![q]);
-    let Json(mut result) = run_search(user, pool, queries, Some(ctx)).await?;
+    let Json(mut result) = run_search(user, pool.clone(), queries, Some(ctx)).await?;
     Ok(Json(if options.include_clients {
+        // A whole show has no single file. Otherwise Best match needs to know whether to
+        // look for a missing item or a new copy.
+        result["hasFile"] = if section == Section::Tvshows && scope.episode.is_none() {
+            Value::Null
+        } else {
+            json!(selection::has_file(&mut *pool.acquire().await.map_err(db)?, scope).await?)
+        };
         result
     } else {
         result["results"].take()

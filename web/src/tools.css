@@ -219,7 +219,7 @@ dialog.workspace[open] {
   }
 }
 dialog.workspace.release-dialog {
-  width: min(780px, 96vw);
+  width: min(920px, 96vw);
   height: fit-content;
   max-height: 90dvh;
 }

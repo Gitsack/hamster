@@ -271,6 +271,7 @@ fn outlast_other_results(owner: Uuid, token: &Value) {
                 provider: String::new(),
                 url: Some("http://127.0.0.1/file".parse().unwrap()),
                 torrent: false,
+                stats: Default::default(),
             })
             .collect();
         let groups = vec![(0, Uuid::nil(), String::new(), Ok(hits))];
@@ -346,9 +347,14 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
  INSERT INTO books(author_id,title,created_at) SELECT id,'North',now() FROM authors;
  INSERT INTO artists(name,created_at) VALUES('Artist',now());
  INSERT INTO albums(artist_id,title,created_at) SELECT id,'North',now() FROM artists;").execute(&pool).await?;
-    let mock=Router::new().route("/api",get(||async{r#"<rss><channel>
+    let asked = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = asked.clone();
+    let mock=Router::new().route("/api",get(move|Query(v):Query<std::collections::HashMap<String,String>>|async move{
+        assert_eq!(v["extended"], "1");
+        log.lock().unwrap().push(v["q"].clone());
+        r#"<rss><channel>
  <item><title>North.S01E01.1080p.WEB</title><enclosure length="123" url="/file?apikey=private"/></item>
- <item><title>North.S01E02.1080p.WEB.x265</title><enclosure length="123" url="/file?apikey=private"/></item>
+ <item><title>North.S01E02.1080p.WEB.x265</title><enclosure length="123" url="/file?apikey=private"/><attr name="grabs" value="1204"/></item>
  </channel></rss>"#}).post(|body:Bytes|async move{let id=if String::from_utf8_lossy(&body).contains("S01E01"){"SAB-1"}else{"SAB-2"};Json(json!({"status":true,"nzo_ids":[id]}))})).route("/file",get(||async{"<nzb/>"}));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -425,6 +431,12 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
     assert_eq!(selected["release"]["score"], 1025);
     assert_eq!(selected["client"]["id"], json!(client));
     assert!(selected["release"]["token"].is_null());
+    assert_eq!(selected["release"]["grabs"], 1204);
+    assert_eq!(selected["considered"], 2);
+    assert_eq!(selected["eligible"], 1);
+    assert!(selected["runnerUp"].is_null());
+    let other = json!([{"reason":"Expected episode number missing","count":1}]);
+    assert_eq!(selected["reasons"], other);
     let movie: Uuid = sqlx::query_scalar("SELECT id FROM movies")
         .fetch_one(&pool)
         .await?;
@@ -445,7 +457,20 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
     sqlx::query("INSERT INTO blacklisted_releases(guid,indexer,title,reason,failure_type,blacklisted_at,expires_at,created_at)
         VALUES ('test','Test','north.s01e02.1080p.web.x265','test','manual',now(),now()+interval '1 hour',now())")
         .execute(&pool).await?;
-    assert_eq!(preview().await["found"], false);
+    // Without a match, say why and name the closest release without a usable token.
+    let nothing = preview().await;
+    assert_eq!(nothing["found"], false);
+    assert_eq!(nothing["considered"], 2);
+    assert_eq!(nothing["closest"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        nothing["closest"][0]["title"],
+        "North.S01E02.1080p.WEB.x265"
+    );
+    assert!(nothing["closest"][0]["token"].is_null());
+    assert_eq!(
+        nothing["closest"][0]["reason"],
+        "Blocked, in the queue or already downloaded"
+    );
     let confirmation = json!({"confirmToken":selected["confirmToken"]});
     assert_eq!(
         best(immediate.clone(), confirmation.clone())
@@ -467,6 +492,23 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
     )
     .execute(&pool)
     .await?;
+    // An edited search text changes the query, never the checks. It cannot accompany a
+    // confirmation.
+    let spelled = best(immediate.clone(), json!({"q":"Other spelling"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(spelled["release"]["title"], selected["release"]["title"]);
+    assert_eq!(asked.lock().unwrap().last().unwrap(), "Other spelling");
+    let mixed = json!({"q":"x","confirmToken":spelled["confirmToken"]});
+    assert_eq!(
+        best(immediate.clone(), mixed).await.unwrap().status(),
+        StatusCode::CONFLICT
+    );
     let show_search = format!("{base}/tvshows/{show}/search");
     let scoped = best(show_search.clone(), json!({}))
         .await
@@ -503,6 +545,9 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
     };
     let data = fetch().await;
     assert_eq!(data["profile"], "HD");
+    assert_eq!(data["hasFile"], false);
+    assert_eq!(data["results"][0]["grabs"], 1204);
+    assert!(data["results"][1]["grabs"].is_null());
     let rows = &data["results"];
     assert_eq!(rows[0]["score"], 1025);
     assert_eq!(rows[0]["accepted"], true);
