@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bookmark, BookmarkCheck, ArrowUpRight, Send, X, Undo2 } from 'lucide-react'
 import type { Api } from './api'
@@ -13,6 +13,7 @@ import { DetailHero } from './DetailHero'
 import { DeclineRequest } from './DeclineRequest'
 import { PlayRequest, RequestNotices, useNotices } from './RequestNotices'
 import { Check, Users, Clock3, Play } from 'lucide-react'
+import { useIdentity } from './identity'
 import './watchlist.css'
 
 type Props = {
@@ -322,10 +323,20 @@ export default function Watchlist({ request, writable, user, open, mine, context
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['recommendations', user.id, 'watchlist', page],
     refetchOnMount: 'always',
+    networkMode: 'always',
+    refetchOnReconnect: true,
     refetchInterval: page === 'me/watchlist' ? false : 30000,
     queryFn: ({ signal }) => request<{ items: Item[] }>(page, undefined, signal),
   })
   const { change, busy, error: notice, setError } = useChange(request, user)
+  const identity = useIdentity(context)
+  // Titles saved from before keep their place, but stay hidden until they are surely this person's.
+  const hidden = { 'data-unverified': !identity.known, inert: !identity.known }
+  const top = useRef<HTMLElement>(null)
+  async function checkAgain() {
+    // The button is gone then. Keyboard users go on from the top of the list.
+    if (await identity.check()) top.current?.focus({ preventScroll: true })
+  }
   const asked = page === 'me/requests'
   const answers = useNotices(asked ? request : undefined, user).data?.requests
   const term = filter.trim().toLocaleLowerCase()
@@ -350,7 +361,7 @@ export default function Watchlist({ request, writable, user, open, mine, context
   const saved = page === 'me/watchlist'
   const review = page === 'requests/pending'
   return (
-    <section className="watchlist">
+    <section className="watchlist" ref={top} tabIndex={-1} aria-busy={!identity.known && !identity.failed}>
       <div className="watch-head">
         {/* Members reach both pages from the navigation. */}
         {user.isAdmin ? (
@@ -380,7 +391,7 @@ export default function Watchlist({ request, writable, user, open, mine, context
         )}
 
         {!!data?.items?.length && (
-          <span role="status">
+          <span role="status" {...hidden}>
             {list.length} {list.length === 1 ? 'title' : 'titles'}
           </span>
         )}
@@ -389,7 +400,7 @@ export default function Watchlist({ request, writable, user, open, mine, context
       {feedback && <p role="status">{feedback}</p>}
       {page === 'me/requests' && <RequestNotices context={context} heading="Answers" />}
       {!!data?.items?.length && (
-        <div className="watch-filters">
+        <div className="watch-filters" {...hidden}>
           <input
             type="search"
             aria-label="Filter titles"
@@ -441,7 +452,20 @@ export default function Watchlist({ request, writable, user, open, mine, context
           </select>
         </div>
       )}
-      {error && (
+      {identity.failed && (
+        <p role="alert">
+          {identity.checking
+            ? 'Trying again…'
+            : 'Couldn’t check who is signed in, so these titles stay hidden.'}
+          <button
+            aria-disabled={identity.checking}
+            onClick={() => !identity.checking && void checkAgain()}
+          >
+            Retry
+          </button>
+        </p>
+      )}
+      {error && identity.known && (
         <p role="alert">
           {error.message}
           <button onClick={() => void refetch()}>Retry</button>
@@ -451,7 +475,7 @@ export default function Watchlist({ request, writable, user, open, mine, context
       {isLoading ? (
         <p role="status">Loading…</p>
       ) : data && !list.length ? (
-        <div className="watch-blank">
+        <div className="watch-blank" {...hidden}>
           <Bookmark />
           <h2>
             {term || kind || state
@@ -480,7 +504,7 @@ export default function Watchlist({ request, writable, user, open, mine, context
           )}
         </div>
       ) : (
-        <ul>
+        <ul {...hidden}>
           {list.slice(0, limit).map((item) => {
             const name = item.title || 'Untitled'
             const section = sections[item.mediaType]
@@ -742,7 +766,7 @@ export default function Watchlist({ request, writable, user, open, mine, context
         />
       )}
       {limit < list.length && (
-        <button className="watch-more" onClick={() => setLimit(limit + 48)}>
+        <button className="watch-more" {...hidden} onClick={() => setLimit(limit + 48)}>
           Show more
         </button>
       )}

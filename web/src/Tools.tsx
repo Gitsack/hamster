@@ -68,6 +68,10 @@ export type Context = {
   /** False until the server has said whether it is writable. */
   ready: boolean
   user: User
+  /** Counts the pages opened since this document was loaded. */
+  visit: number
+  /** Asks the server who is signed in, and changes the account when it is someone else. */
+  identify: (signal: AbortSignal) => Promise<string>
   jobs: boolean
   enabled: Section[]
   refresh: () => void

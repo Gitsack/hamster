@@ -5,6 +5,7 @@ import { toolRoute } from './navigation'
 import type { Api } from './api'
 import { checkPush, dropOwner, holdOwner, keepOwner, turnOffPush } from './push'
 import { apiError } from './apiError'
+import { timeLimit } from './timeLimit'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
@@ -31,15 +32,25 @@ function getRoute() {
 
 const cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30000 } } })
 
+/** What a session started cannot act, or be answered, as the next one. */
+class SessionEnded extends DOMException {
+  constructor() {
+    super('Someone signed in or out in another tab. Try again.', 'AbortError')
+  }
+}
+
 function Library() {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
   // Tabs share one cookie, so another tab can change the session behind this one at any time.
   const session = useRef<string>(undefined)
   const account = useRef<string>(undefined)
+  // Settled once it is known whose session replaced the one that the server refused.
+  const renewal = useRef<Promise<void>>(undefined)
+  const renewed = useRef(false)
   const become = useCallback((next: User | null) => {
     session.current = next?.session
-    if (next && next.id === account.current) void cache.invalidateQueries()
+    if (next && next.id === account.current) renewed.current = true
     else cache.clear()
     if (next) {
       // A title that the previous person left open is not something the next one opened.
@@ -50,14 +61,17 @@ function Library() {
     }
     setUser(next)
   }, [])
-  /** Requests of one session. What it started cannot act, or be answered, as the next one. */
+  /** Requests of one session. */
   const requestFor = useCallback(
     (bound?: string): Api =>
-      async <T,>(path: string, body?: object, signal?: AbortSignal, method?: string): Promise<T> => {
-        const ended = () =>
-          new DOMException('Someone signed in or out in another tab. Try again.', 'AbortError')
+      async <T,>(
+        path: string,
+        body?: object,
+        signal?: AbortSignal,
+        method?: string
+      ): Promise<T> => {
         function current<R>(value: R): R {
-          if (bound !== session.current) throw ended()
+          if (bound !== session.current) throw new SessionEnded()
           return value
         }
         current(null)
@@ -79,8 +93,15 @@ function Library() {
           // The server refused, because the cookie is another session's. Continue as that one.
           session.current = undefined
           void holdOwner(account.current).catch(() => {})
-          void requestFor()<User>('me').then(become, () => become(null))
-          throw ended()
+          renewal.current = timeLimit(
+            (limit) => requestFor()<User>('me', undefined, limit),
+            undefined,
+            10000
+          )
+            // Naming the refused session again would only be refused again, without end.
+            .then((next) => become(next.session === bound ? null : next))
+            .catch(() => become(null))
+          throw new SessionEnded()
         }
         if (!response.ok) {
           if (response.status === 401) {
@@ -97,7 +118,33 @@ function Library() {
       },
     [become]
   )
-  const request = useMemo(() => requestFor(user?.session), [requestFor, user?.session])
+  const { id: userId, session: name } = user ?? {}
+  /** For the pages. Questions go on once in a new session, but only when it is the same person's. */
+  const request = useMemo((): Api => {
+    const own = requestFor(name)
+    return async (path, body, signal, method = body ? 'POST' : 'GET') => {
+      try {
+        return await own(path, body, signal, method)
+      } catch (error) {
+        // Checking push is a question as well, only with an address in it.
+        const read = method === 'GET' || path === 'me/push/check'
+        if (!(error instanceof SessionEnded) || !read || !userId) throw error
+        await renewal.current
+        const next = session.current
+        if (signal?.aborted || !next || next === name || account.current !== userId) throw error
+        return await requestFor(next)(path, body, signal, method)
+      }
+    }
+  }, [requestFor, name, userId])
+  const identify = useCallback(
+    async (signal: AbortSignal) => {
+      const me = await request<User>('me', undefined, signal)
+      // Local access has no session that the server could refuse.
+      if (me.id !== userId) become(me)
+      return me.id
+    },
+    [request, become, userId]
+  )
   useEffect(() => {
     const abort = new AbortController()
     requestFor()<User>('me', undefined, abort.signal)
@@ -133,9 +180,15 @@ function Library() {
     authors: 'books',
   }
   const enabled = sections.filter((key) => capabilities.data?.media?.includes(tabs[key]) ?? true)
+  const hash = useSyncExternalStore(subscribe, getRoute)
+  // Set while rendering, so that no page is ever drawn with the number of the one before.
+  const [visit, setVisit] = useState({ hash, count: 0 })
+  if (visit.hash !== hash) setVisit({ hash, count: visit.count + 1 })
   const context = user
     ? {
         user,
+        visit: visit.count,
+        identify,
         enabled,
         request,
         writable: capabilities.data?.writable ?? false,
@@ -147,7 +200,6 @@ function Library() {
         },
       }
     : null
-  const hash = useSyncExternalStore(subscribe, getRoute)
   const [route, query] = hash.split('?')
   // A notification names its account. Someone else who clicks it does not get to the title.
   const addressee = new URLSearchParams(query).get('for')
@@ -179,6 +231,12 @@ function Library() {
       return result.map((row) => asItem(section, row))
     },
   })
+  useEffect(() => {
+    // Once every query uses the new session. Before that, its requests would only end at once.
+    if (!renewed.current) return
+    renewed.current = false
+    void cache.invalidateQueries()
+  }, [request])
   if (loading) return <p role="status">Opening library…</p>
   const app = (
     <App

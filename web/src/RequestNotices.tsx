@@ -3,8 +3,16 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, Download, Play, X } from 'lucide-react'
 import type { Api } from './api'
 import { CatalogCover } from './CatalogCover'
-import { noticeKey, noticeText, playText, type Notice, type Notices, type Playable } from './notices'
+import {
+  noticeKey,
+  noticeText,
+  playText,
+  type Notice,
+  type Notices,
+  type Playable,
+} from './notices'
 import { timeLimit } from './timeLimit'
+import { useIdentity } from './identity'
 import { readerRoute, usePlayFiles } from './Player'
 import type { Context } from './Tools'
 import type { Section, User } from './types'
@@ -21,6 +29,8 @@ export function useNotices(request: Api | undefined, user: User | null | undefin
       timeLimit((limited) => request!<Notices>('me/notices', undefined, limited), signal),
     refetchInterval: 60000,
     refetchOnWindowFocus: 'always',
+    networkMode: 'always',
+    refetchOnReconnect: true,
     // The page says so and offers to try again. The next poll does too.
     retry: false,
   })
@@ -199,12 +209,16 @@ function Row({
 /**
  * What happened to this person's requests since they last looked. One line of fixed height that
  * is there from the start. The list below it only changes when this person asks for it, so an
- * answer that arrives late never moves what they are about to tap.
+ * answer that arrives late never moves what they are about to tap. Answers saved from before keep
+ * their place, but are not shown until the server has said that they are still this person's.
  */
 export function RequestNotices({ context, heading }: { context: Context; heading: string }) {
   const { request, user, writable } = context
-  const { data, isError, refetch } = useNotices(request, user)
-  const items = data?.items ?? []
+  const { data: saved, isError, refetch } = useNotices(request, user)
+  const identity = useIdentity(context)
+  const { known } = identity
+  const data = known ? saved : undefined
+  const items = saved?.items ?? []
   const read = useRead(request, user)
   // Already known when the page opens: the list can be part of the first picture.
   const [open, setOpen] = useState<Notice[]>(items)
@@ -236,16 +250,18 @@ export function RequestNotices({ context, heading }: { context: Context; heading
   async function tryAgain() {
     if (retrying) return
     setRetrying(true)
-    await refetch()
+    // One after the other: an answer cannot be shown before it is known whose it is.
+    if (await identity.check()) await refetch()
     // Without anything new the button is gone, and focus with it.
     neighbor.current = 'end'
     setRetrying(false)
   }
   // A poll tries again on its own. Only an answer ends the message, so the button stays put.
-  const [failed, setFailed] = useState(isError && !data)
-  if (failed !== (!data && (isError || failed))) setFailed(!failed)
-  const known = new Set(open.map(noticeKey))
-  const newer = open.length ? items.filter((notice) => !known.has(noticeKey(notice))) : []
+  const unanswered = known ? isError : identity.failed
+  const [failed, setFailed] = useState(unanswered && !data)
+  if (failed !== (!data && (unanswered || failed))) setFailed(!failed)
+  const listed = new Set(open.map(noticeKey))
+  const newer = open.length ? items.filter((notice) => !listed.has(noticeKey(notice))) : []
   const count = (n: number) => n + (n === 1 ? ' new answer' : ' new answers')
   const text = failed
     ? retrying
@@ -264,21 +280,21 @@ export function RequestNotices({ context, heading }: { context: Context; heading
       className="request-notices"
       aria-labelledby={id}
       aria-busy={!data && !failed}
-      data-new={open.length > 0 || items.length > 0}
+      data-new={known && (open.length > 0 || items.length > 0)}
     >
       <div className="notice-head">
         <h2 id={id}>{heading}</h2>
         <p ref={status} role="status" tabIndex={-1} data-problem={failed || problem}>
           {text}
         </p>
-        {newer.length > 0 && (
+        {known && newer.length > 0 && (
           <button onClick={() => setOpen(items)}>Show {newer.length} new</button>
         )}
         {failed ? (
           <button key="action" aria-disabled={retrying} onClick={() => void tryAgain()}>
             Retry
           </button>
-        ) : open.length > 0 || items.length > 0 ? (
+        ) : known && (open.length > 0 || items.length > 0) ? (
           <button
             key="action"
             aria-expanded={open.length > 0}
@@ -292,7 +308,7 @@ export function RequestNotices({ context, heading }: { context: Context; heading
         ) : null}
       </div>
       {open.length > 0 && (
-        <>
+        <div className="notice-body" data-unverified={!known} inert={!known}>
           <ul className="notice-list">
             {shown.map((notice) => (
               <Row
@@ -312,7 +328,7 @@ export function RequestNotices({ context, heading }: { context: Context; heading
               <button onClick={() => void clear(open)}>Mark all read</button>
             )}
           </div>
-        </>
+        </div>
       )}
     </section>
   )

@@ -56,13 +56,13 @@
 .request-notices [aria-disabled='true'] {
   opacity: 0.55;
 }
-.request-notices > .notice-list {
+.notice-body > .notice-list {
   display: block;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.request-notices > .notice-list > li {
+.notice-body > .notice-list > li {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -228,7 +228,7 @@
 }
 /* No room for three columns: the button goes below its title. */
 @media (max-width: 374px) {
-  .request-notices > .notice-list > li {
+  .notice-body > .notice-list > li {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -249,4 +249,9 @@
     min-width: 44px;
     line-height: 44px;
   }
+}
+/* Keeps its place while it is not known whose it is. Covers what shows itself again inside. */
+[data-unverified='true'],
+[data-unverified='true'] * {
+  visibility: hidden !important;
 }
