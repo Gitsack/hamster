@@ -645,4 +645,6 @@ async fn attach(
 }
 
 #[cfg(test)]
+mod outage_tests;
+#[cfg(test)]
 mod tests;

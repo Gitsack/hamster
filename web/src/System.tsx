@@ -121,7 +121,7 @@ function Storage({ report }: { report: Health }) {
       {!!issues.length && (
         <p role="alert">
           Check that the storage below is on, mounted and readable. Imports into these folders wait
-          until it returns.
+          until it returns. Other folders are not affected.
         </p>
       )}
       {[...issues, ...folders.filter((f) => f.status === 'ok')].map((folder) => (
@@ -131,7 +131,23 @@ function Storage({ report }: { report: Health }) {
             <strong>{folder.name}</strong>
             <code>{folder.path}</code>
             {folder.problem === 'unmounted' && (
-              <p>The folder is empty, but Hamster has files registered in it.</p>
+              <>
+                <p>
+                  Imports into this folder are paused. Hamster has files registered here but found
+                  none of them.
+                </p>
+                <ul>
+                  <li>
+                    <b>Storage disconnected?</b> Reconnect it. Waiting imports continue by
+                    themselves.
+                  </li>
+                  <li>
+                    <b>Files deleted, moved or renamed on purpose?</b> Check that the storage is
+                    connected, then put an empty file named <code>hamster-library.txt</code> in this
+                    folder.
+                  </li>
+                </ul>
+              </>
             )}
           </div>
           <Status

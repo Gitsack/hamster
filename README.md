@@ -87,7 +87,16 @@ Place network deployments behind HTTPS and a rate-limiting reverse proxy. Restri
 
 Hamster stays usable while a network share is away. Each folder is checked separately, and a call that does not return within 15 seconds marks the folder as not responding. Playback then stops with a message and further requests fail at once until the stalled call returns. The limit leaves time for sleeping disks to spin up. Imports into the folder are refused and automatic imports retry, so finished downloads stay in the download folder. **System → Health** and the dashboard show the affected folders.
 
-An empty folder counts as not mounted when Hamster has files registered in it. This keeps imports from filling the local disk behind a missing mount. If you emptied a folder on purpose, remove the old file links in Hamster or put any visible file in the folder. A new library folder without registered files is accepted while empty, so check its mount before the first import.
+A folder counts as not mounted when Hamster has files registered in it but finds none of them, even if something else is there. This keeps imports from filling the local disk behind a missing mount. Hamster looks for up to 100 registered files, then for up to 500 random ones. One is enough. Only imports into that folder wait. They continue by themselves within a few minutes of the share returning, and file links stay as they are.
+
+**If the files are really gone**, because you deleted, moved or renamed all of them outside Hamster, first check that the share is connected. Then put an empty file named `hamster-library.txt` in the library folder, or remove the old file links in Hamster. The file tells Hamster that this is the library. Never create it while the share is away, or imports go to the local disk again.
+
+Remove a link only for a file that is really gone. If its title is still requested and the library is set to Automatic, Hamster downloads it again.
+
+Two cases cannot be detected:
+
+- A new library folder without registered files is always accepted, so check its mount before the first import.
+- If an earlier import already landed in the mount point, that file makes the folder look connected whenever the share is away. Disconnect the share, move such files out of the mount point, reconnect it and copy them into the library.
 
 Hamster cannot cancel a system call that is stuck in the kernel. An NFS mount with the default `hard` option blocks until the NAS returns and can also hold up a shutdown of the host. For a library, consider a soft mount that is attached on first access. Example lines for `/etc/fstab`, one per folder:
 

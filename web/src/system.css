@@ -133,3 +133,17 @@
     font-size: 15px;
   }
 }
+.sys-row li {
+  margin-top: 4px;
+}
+.sys-row ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.sys-row p,
+.sys-row li {
+  overflow-wrap: anywhere;
+}
+.sys-row li code {
+  display: inline;
+}

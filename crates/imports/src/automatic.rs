@@ -1,8 +1,9 @@
 //! Strict, opt-in import of single-file downloads. No inference from global search results.
 use super::*;
 use hamster_titles::Identity;
+use sqlx::Connection;
 
-const LOCK: i64 = 0x48616d496d707274;
+pub(super) const LOCK: i64 = 0x48616d496d707274;
 
 pub async fn run(pool: PgPool) {
     for key in ["HAMSTER_JOBS", "HAMSTER_WRITABLE", "HAMSTER_AUTO_IMPORT"] {
@@ -108,7 +109,25 @@ pub(super) async fn attempt(
     let Ok(_permit) = COPY.try_acquire() else {
         return Ok(false);
     };
-    let mut tx = pool.begin().await.map_err(db)?;
+    let mut conn = pool.acquire().await.map_err(db)?;
+    let result = import(pool, &mut conn, downloads, media, id).await;
+    // A transaction that is dropped rolls back with the next statement on its
+    // connection. Wait for that here. In the pool it would happen in the
+    // background, and until then the next import would find the lock taken.
+    if let Err(error) = conn.ping().await {
+        tracing::warn!(%error, "Import connection lost");
+    }
+    result
+}
+
+async fn import(
+    pool: &PgPool,
+    conn: &mut PgConnection,
+    downloads: &Path,
+    media: &Path,
+    id: Uuid,
+) -> Result<bool, Error> {
+    let mut tx = conn.begin().await.map_err(db)?;
     let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
         .bind(LOCK)
         .fetch_one(&mut *tx)
@@ -395,4 +414,5 @@ async fn single_file_worker() {
             .unwrap();
     }
     fs::remove_dir_all(base).unwrap();
+    super::outage_tests::exercise(&pool).await;
 }
