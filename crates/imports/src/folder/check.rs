@@ -37,6 +37,16 @@ async fn inspect(root: &str, paths: Vec<String>) -> Result<Vec<Read>, Error> {
     .map_err(away)
 }
 
+/// The folder is still the one that this step started with.
+async fn unmoved(check: &Check, place: (u64, u64)) -> Result<(), Error> {
+    if storage::identity(&check.root_path).await? == place {
+        return Ok(());
+    }
+    Err(away(
+        "The storage of the library folder changed during the check.",
+    ))
+}
+
 pub(super) async fn scan(pool: &PgPool, check: &Check) -> Result<(), Error> {
     let place = storage::identity(&check.root_path).await?;
     storage::ready(pool, check).await?;
@@ -52,14 +62,27 @@ pub(super) async fn scan(pool: &PgPool, check: &Check) -> Result<(), Error> {
         )
     })
     .await
-    .map_err(away)?
-    .map_err(|fault| {
-        away(if fault.at.is_empty() {
-            "The library folder could not be read.".to_owned()
-        } else {
-            format!("“{}” could not be read.", fault.at)
-        })
-    })?;
+    .map_err(away)?;
+    let walk = match walk {
+        Ok(walk) => walk,
+        // Renamed, deleted or on a share below this folder that went away. That is no proof
+        // of lost storage, and what is left must not pass for the rest of the folder.
+        Err(fault) if fault.lost => {
+            storage::ready(pool, check).await?;
+            unmoved(check, place).await?;
+            return Err(fail(
+                StatusCode::CONFLICT,
+                &format!(
+                    "The check stopped at “{}”, which can no longer be found. The rest of the folder was not checked.",
+                    fault.at
+                ),
+            ));
+        }
+        Err(fault) if fault.at.is_empty() => {
+            return Err(away("The library folder could not be read."));
+        }
+        Err(fault) => return Err(away(format!("“{}” could not be read.", fault.at))),
+    };
     if walk.stopped && walk.last.is_none() {
         return Err(away("The next folder took too long to read."));
     }
@@ -100,11 +123,7 @@ pub(super) async fn scan(pool: &PgPool, check: &Check) -> Result<(), Error> {
     let registered = registered(pool, &sizes).await?;
     // Nothing of this step counts if the storage went away meanwhile.
     storage::ready(pool, check).await?;
-    if storage::identity(&check.root_path).await? != place {
-        return Err(away(
-            "The storage of the library folder changed during the check.",
-        ));
-    }
+    unmoved(check, place).await?;
 
     let mut tx = pool.begin().await.map_err(db)?;
     // Discarded while this step was reading.

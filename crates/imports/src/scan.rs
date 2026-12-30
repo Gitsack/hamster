@@ -176,7 +176,7 @@ pub(super) struct Fault {
     pub(super) at: String,
     error: io::Error,
     /// The entry to continue from is gone. Otherwise the storage failed.
-    lost: bool,
+    pub(super) lost: bool,
 }
 /// Whether an error concerns one entry only: no permission, or changed since it was listed.
 /// Anything else, such as an I/O error or a stale handle, comes from the storage.

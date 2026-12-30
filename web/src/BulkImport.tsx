@@ -237,6 +237,22 @@ function FolderCheck({
     await check.refetch()
   }
 
+  /** A new check of the same folder. It replaces an open one. */
+  async function restart() {
+    setError('')
+    try {
+      await again()
+    } catch (e) {
+      setError(message(e))
+    }
+  }
+  async function again() {
+    const overview = await request<Overview>('imports/folders')
+    const root = overview.roots.find((row) => row.path === check.data?.path)
+    if (!root) return open('')
+    open((await request<{ id: string }>('imports/folders', { rootId: root.id })).id)
+  }
+
   const data = check.data
   const review =
     data && (data.phase === 'review' || data.phase === 'added') ? (data as Review) : null
@@ -255,7 +271,9 @@ function FolderCheck({
         </p>
       )}
       {!data && !check.error && <p role="status">Loading…</p>}
-      {data && !review && <Working key={data.phase} check={data} act={act} writable={writable} />}
+      {data && !review && (
+        <Working key={data.phase} check={data} act={act} again={restart} writable={writable} />
+      )}
       {review?.phase === 'review' && (
         <ReviewPage
           request={request}
@@ -274,12 +292,7 @@ function FolderCheck({
           writable={writable}
           review={review}
           act={act}
-          again={async () => {
-            const overview = await request<Overview>('imports/folders')
-            const root = overview.roots.find((row) => row.path === review.path)
-            if (!root) return open('')
-            open((await request<{ id: string }>('imports/folders', { rootId: root.id })).id)
-          }}
+          again={again}
         />
       )}
       {error && <p role="alert">{error}</p>}
@@ -289,7 +302,17 @@ function FolderCheck({
 
 type Act = (action: string, body?: object, method?: string) => Promise<void>
 
-function Working({ check, act, writable }: { check: Check; act: Act; writable: boolean }) {
+function Working({
+  check,
+  act,
+  again,
+  writable,
+}: {
+  check: Check
+  act: Act
+  again: () => Promise<void>
+  writable: boolean
+}) {
   const heading = useHeading()
   const { progress } = check
   const [text, done, all] = {
@@ -299,13 +322,18 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
     undoing: ['Undoing', 0, 0],
   }[check.phase as 'scanning']! as [string, number, number]
   const adding = check.phase === 'adding' || check.phase === 'undoing'
+  // It ended with an error although the storage is there, so files may be missing.
+  const incomplete =
+    check.interrupted && check.phase === 'scanning' && !check.offline && !!check.error
   return (
     <>
       <h2 ref={heading} tabIndex={-1}>
         {(check.interrupted
           ? check.offline || check.phase === 'adding'
             ? 'Paused'
-            : 'Interrupted'
+            : incomplete
+              ? 'Check incomplete'
+              : 'Interrupted'
           : text) +
           ': ' +
           check.root}
@@ -322,6 +350,22 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
       </p>
       {check.interrupted && check.offline ? (
         <Recovery check={check} />
+      ) : incomplete ? (
+        <ul className="intake-facts">
+          <li>
+            <strong>Is the entry back?</strong> Select <strong>Continue</strong>. Hamster goes on
+            from where it stopped.
+          </li>
+          <li>
+            <strong>Did you rename or delete it?</strong> Select{' '}
+            <strong>Check again from the start</strong>. That begins a new check and changes nothing
+            in your library.
+          </li>
+          <li>
+            <strong>Neither?</strong> A share below <code>{check.path}</code> may be disconnected.
+            Reconnect it first.
+          </li>
+        </ul>
       ) : check.interrupted && check.phase === 'adding' && progress?.failed ? (
         <p>
           {count(progress.failed, 'changed file')} left out. Hamster never links a file you did not
@@ -340,6 +384,11 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
           <button className="primary" disabled={!writable} onClick={() => void act('/continue')}>
             <RefreshCw />
             Continue
+          </button>
+        )}
+        {incomplete && (
+          <button disabled={!writable} onClick={() => void again()}>
+            Check again from the start
           </button>
         )}
         {!adding && (

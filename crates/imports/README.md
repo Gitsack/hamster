@@ -64,7 +64,11 @@ Files that are already linked, hard links to them, titles of another library fol
 
 ### When the storage goes away
 
-The storage is checked before the preview, during every step of the check, before the addition and before every file. Each file is compared with the previewed one before it is linked and again right before the change is saved. If it is no longer the same, nothing of it stays, not even a new title. Besides the registered files of the folder, at least one file of the check must still be the same file, by inode, change time and size. A leftover with the same name in the mount point does not pass. When this fails, the check or addition pauses. What was added stays, and the remaining files wait. Reconnect the share and select **Continue**. Every file is compared with the reviewed one again, and none is added twice. A server restart pauses it the same way. If the files were replaced, or a share gives them new inode numbers after reconnecting, Hamster stays paused. Undo or cancel the addition and check the folder again.
+The storage is checked before the preview, during every step of the check, before the addition and before every file. Each file is compared with the previewed one before it is linked and again right before the change is saved. If it is no longer the same, nothing of it stays, not even a new title. Besides the registered files of the folder, at least one file of the check must still be the same file, by inode, change time and size. A leftover with the same name in the mount point does not pass. When this fails, the check or addition pauses. What was added stays, and the remaining files wait. Reconnect the share and select **Continue**. Every file is compared with the reviewed one again, and none is added twice. A server restart pauses it the same way.
+
+If the storage is there but the entry at which the check stopped is not, the page says **Check incomplete** and names the entry. It may have been renamed or deleted, or it lies on another share that is away. Whatever is left is never taken for the rest of the folder. Select **Continue** once the entry is back, or **Check again from the start**. Nothing is added before you review a complete check.
+
+If the files were replaced, or a share gives them new inode numbers after reconnecting, Hamster stays paused. Undo or cancel the addition and check the folder again.
 
 #### New folders and what cannot be detected
 
