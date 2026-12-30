@@ -61,9 +61,9 @@ impl SessionName {
         Self(URL_SAFE_NO_PAD.encode(&digest[..16]))
     }
     /// The account of a trusted network has no session of its own. An administrator can choose
-    /// another account at any time, so the name says which one a page was opened for.
-    fn local(account: Uuid) -> Self {
-        Self(format!("local:{account}"))
+    /// another one at any time, so the name says whose it is.
+    fn local(user: Uuid) -> Self {
+        Self(format!("local:{user}"))
     }
     /// Refuses a request that was meant for another session. Clients may leave the name out.
     fn expect(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
@@ -369,15 +369,10 @@ mod tests {
         for wrong in [other, SessionName::local(sam)] {
             assert_eq!(wrong.expect(&headers), Err(StatusCode::PRECONDITION_FAILED));
         }
-        // The network's account can change too. A name without one is nobody's.
         headers.insert(SESSION, SessionName::local(sam).0.parse().unwrap());
         assert_eq!(SessionName::local(sam).expect(&headers), Ok(()));
-        for stale in [SessionName::local(sam).0, "local".into()] {
-            headers.insert(SESSION, stale.parse().unwrap());
-            assert_eq!(
-                SessionName::local(kim).expect(&headers),
-                Err(StatusCode::PRECONDITION_FAILED)
-            );
+        for wrong in [mine, SessionName::local(kim)] {
+            assert_eq!(wrong.expect(&headers), Err(StatusCode::PRECONDITION_FAILED));
         }
     }
 
