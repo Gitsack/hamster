@@ -64,6 +64,7 @@ pub(super) struct Entry {
     pub id: Uuid,
     pub section: String,
     pub tmdb_id: Option<String>,
+    pub imdb_id: Option<String>,
     pub title: String,
     pub year: Option<i32>,
     /// Name of its library folder, if it is not the one being checked.
@@ -170,30 +171,40 @@ fn provider(choice: &Value) -> Option<&str> {
     choice["providerId"].as_str()
 }
 
-/// The library entry a title means. A manual entry without a TMDB number is found by name.
+/// The library entry a title means. An entry without a TMDB number is found by its IMDb ID or
+/// by name, unless its IMDb ID is another one.
 pub(super) fn entry<'a>(title: &Title, library: &'a Library) -> Option<&'a Entry> {
     let own = |e: &&Entry| e.section == title.section;
+    let imdb = title.choice.as_ref().and_then(|c| c["imdbId"].as_str());
+    let other = |e: &Entry| imdb.is_some() && e.imdb_id.is_some() && e.imdb_id.as_deref() != imdb;
     let named = |name: &str, year: Option<i32>, any: bool| {
         let mut found = library.entries.iter().filter(own).filter(|e| {
-            (any || e.tmdb_id.is_none())
+            (any || (e.tmdb_id.is_none() && !other(e)))
                 && e.year == year
                 && names::key(&e.title) == names::key(name)
         });
         found.next().filter(|_| found.next().is_none())
     };
     match &title.choice {
-        Some(choice) => library
-            .entries
-            .iter()
-            .filter(own)
-            .find(|e| e.tmdb_id.is_some() && e.tmdb_id.as_deref() == provider(choice))
-            .or_else(|| {
-                named(
-                    choice["title"].as_str().unwrap_or_default(),
-                    choice["year"].as_i64().map(|y| y as i32),
-                    false,
-                )
-            }),
+        Some(choice) => {
+            library
+                .entries
+                .iter()
+                .filter(own)
+                .find(|e| e.tmdb_id.is_some() && e.tmdb_id.as_deref() == provider(choice))
+                .or_else(|| {
+                    library.entries.iter().filter(own).find(|e| {
+                        e.tmdb_id.is_none() && imdb.is_some() && e.imdb_id.as_deref() == imdb
+                    })
+                })
+                .or_else(|| {
+                    named(
+                        choice["title"].as_str().unwrap_or_default(),
+                        choice["year"].as_i64().map(|y| y as i32),
+                        false,
+                    )
+                })
+        }
         None if library.no_key && !title.looked_up && title.year.is_some() => {
             named(&title.name, title.year, true)
         }
@@ -699,6 +710,7 @@ mod tests {
             id: Uuid::new_v4(),
             section: section.into(),
             tmdb_id: Some(tmdb.into()),
+            imdb_id: None,
             title: "Ember".into(),
             year: Some(2016),
             elsewhere: None,
@@ -747,6 +759,38 @@ mod tests {
     }
 
     #[test]
+    fn an_imdb_id_finds_an_entry_and_tells_films_apart() {
+        let mut choice = hit("1", 2016);
+        choice["imdbId"] = json!("tt1");
+        let one = title("movies", Some(choice), true);
+        let entry_with = |imdb: Option<&str>, name: &str| Entry {
+            id: Uuid::new_v4(),
+            section: "movies".into(),
+            tmdb_id: None,
+            imdb_id: imdb.map(str::to_owned),
+            title: name.into(),
+            year: Some(2016),
+            elsewhere: None,
+            path: None,
+            requested: false,
+            downloading: false,
+            upgrades: false,
+        };
+        let found = |entries: Vec<Entry>| {
+            let library = Library {
+                entries,
+                ..Default::default()
+            };
+            entry(&one, &library).map(|e| e.title.clone())
+        };
+        let (other, same) = (entry_with(Some("tt2"), "Ember"), entry_with(None, "Ember"));
+        assert_eq!(found(vec![other.clone()]), None);
+        assert_eq!(found(vec![other.clone(), same]).as_deref(), Some("Ember"));
+        let abroad = entry_with(Some("tt1"), "Glut");
+        assert_eq!(found(vec![other, abroad]).as_deref(), Some("Glut"));
+    }
+
+    #[test]
     fn without_a_key_only_exact_library_titles_match() {
         let mut one = title("movies", None, false);
         one.looked_up = false;
@@ -762,6 +806,7 @@ mod tests {
             id: Uuid::new_v4(),
             section: "movies".into(),
             tmdb_id: Some("9".into()),
+            imdb_id: None,
             title: "ember".into(),
             year: Some(2016),
             elsewhere: None,

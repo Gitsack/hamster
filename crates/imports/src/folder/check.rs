@@ -259,6 +259,9 @@ struct Open {
     tmdb_id: Option<String>,
 }
 
+/// Someone may be waiting for their choice to be saved.
+const IMDB_TIME: std::time::Duration = std::time::Duration::from_secs(4);
+
 struct Answer {
     /// The first option is the match.
     clear: bool,
@@ -281,6 +284,37 @@ pub(super) async fn guide(pool: &PgPool, id: &str) -> Result<Option<Value>, Erro
         return Ok(None);
     }
     Ok(Some(json!(ShowGuide::fetch(pool, id).await?)))
+}
+
+/// Lists from IMDb know a film only by its IMDb ID, so it is kept while TMDB can be asked. A
+/// search does not tell it. The match is good without it, so a failed lookup changes nothing.
+pub(super) async fn name_imdb(pool: &PgPool, hit: &mut Metadata) -> Result<(), Error> {
+    if hit.imdb_id().is_some() {
+        return Ok(());
+    }
+    let Some(id) = hit.provider_id().map(str::to_owned) else {
+        return Ok(());
+    };
+    let (known, owned): (Option<String>, bool) = sqlx::query_as(
+        "SELECT coalesce((SELECT max(imdb_id) FROM movies WHERE tmdb_id=$1),
+            (SELECT max(snapshot->>'imdb') FROM folder_check_titles WHERE section='movies' AND snapshot->>'tmdb'=$1)),
+            EXISTS(SELECT FROM movies WHERE tmdb_id=$1 AND has_file)",
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await
+    .map_err(db)?;
+    hit.set_imdb_id(known);
+    // A movie that has its file is not added, so nobody needs to know.
+    if hit.imdb_id().is_none()
+        && !owned
+        && let Ok(id) = id.parse()
+        && let Ok(Ok(Some(found))) =
+            tokio::time::timeout(IMDB_TIME, video_by_id(pool, "movies", id)).await
+    {
+        hit.set_imdb_id(found.imdb_id().map(str::to_owned));
+    }
+    Ok(())
 }
 
 /// Only an exact title and year that a single entry has is clear. A TMDB number in the
@@ -327,6 +361,9 @@ async fn answer(pool: &PgPool, open: &Open) -> Result<Answer, Error> {
             hits.truncate(6);
             found.options = hits;
         }
+    }
+    if open.section == "movies" && found.clear {
+        name_imdb(pool, &mut found.options[0]).await?;
     }
     if open.section == "tvshows"
         && found.clear

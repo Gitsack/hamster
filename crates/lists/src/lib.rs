@@ -193,6 +193,7 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
     let mut added = 0;
     let mut existing = 0;
     let mut held = Vec::new();
+    let (mut deferred, mut reason) = (Vec::new(), None);
     if !preview {
         if count > 500 {
             return Err(bad("Split this list into groups of 500 titles or fewer."));
@@ -223,9 +224,16 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
         }
         for (mut item, look) in items.into_iter().zip(looks) {
             let looked = look.is_some();
-            let (tmdb, found) = look.map_or((None, None), |look| (look.tmdb, look.left));
+            let look = look.unwrap_or_default();
+            if let Some(why) = look.deferred {
+                // Nothing is saved, so the next sync asks again.
+                deferred.push(json!({"title":item.title,"year":item.year}));
+                reason.get_or_insert(why);
+                continue;
+            }
+            let found = look.left;
             // So that a check of the folder tells films apart, whatever IMDb calls them.
-            item.tmdb_id = item.tmdb_id.or(tmdb);
+            item.tmdb_id = item.tmdb_id.or(look.tmdb);
             let title = item.title.clone();
             let Some(id) = hamster_discovery::import_video(
                 &mut tx,
@@ -260,7 +268,7 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
         tx.commit().await.map_err(db)?;
     }
     Ok(Json(
-        json!({"listId":id,"listName":list["name"],"itemsFound":count,"itemsAdded":added,"itemsExisting":existing,"errors":[],"preview":preview,"sample":sample,"held":held}),
+        json!({"listId":id,"listName":list["name"],"itemsFound":count,"itemsAdded":added,"itemsExisting":existing,"errors":[],"preview":preview,"sample":sample,"held":held,"deferred":deferred,"deferredReason":reason}),
     ))
 }
 async fn sync_all(State(pool): State<PgPool>) -> Reply {

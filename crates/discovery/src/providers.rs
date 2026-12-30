@@ -66,6 +66,7 @@ fn parse(kind: Kind, v: &Value) -> Option<Metadata> {
             d.image =
                 text(&v["poster_path"]).map(|p| format!("https://image.tmdb.org/t/p/w500{p}"));
             d.overview = text(&v["overview"]);
+            d.set_imdb_id(text(&v["imdb_id"]).filter(|_| kind == Movies));
         }
         Books | Authors => {
             if kind == Books {
@@ -746,10 +747,7 @@ impl Explore {
 
 /// The TMDB ID of a movie, or None if TMDB does not know its IMDb ID.
 pub async fn movie_by_imdb(pool: &PgPool, imdb: &str) -> Result<Option<String>, Error> {
-    if !imdb
-        .strip_prefix("tt")
-        .is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|c| c.is_ascii_digit()))
-    {
+    if !is_imdb(imdb) {
         return Ok(None);
     }
     let path = format!("find/{imdb}?external_source=imdb_id");

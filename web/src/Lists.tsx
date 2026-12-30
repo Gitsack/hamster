@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Pencil, Trash2 } from 'lucide-react'
 import type { Api } from './api'
 import { TimeAgo } from './TimeAgo'
+import { DeferredMovies, type Deferred } from './DeferredMovies'
 import { HeldMovies, type Held } from './HeldMovies'
 import './lists.css'
 
@@ -29,6 +30,8 @@ type Result = {
   sample?: string[]
   errors: string[]
   held?: Held[]
+  deferred?: Deferred[]
+  deferredReason?: string | null
 }
 type Props = { request: Api; writable: boolean }
 const endpoint = 'import-lists'
@@ -162,8 +165,16 @@ export default function Lists({ request, writable }: Props) {
                     {r.preview
                       ? 'Preview only'
                       : r.itemsAdded + ' added · ' + r.itemsExisting + ' already in library'}
+                    {!!r.deferred?.length && ` · ${r.deferred.length} left for later`}
                   </p>
                   <small>{r.sample?.join(' · ')}</small>
+                  {!!r.deferred?.length && (
+                    <DeferredMovies
+                      movies={r.deferred}
+                      reason={r.deferredReason}
+                      csv={!!files[r.listId]}
+                    />
+                  )}
                   {!!r.held?.length && <HeldMovies movies={r.held} />}
                 </>
               )}

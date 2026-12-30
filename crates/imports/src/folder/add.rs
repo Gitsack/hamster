@@ -188,13 +188,16 @@ async fn link(pool: &PgPool, check: &Check, file: &Queued, media: &Path) -> Resu
     ])?
     .remove(0);
     let movie = owner.section == "movies";
+    let choice = owner
+        .choice
+        .or_else(|| owner.options.get(0).filter(|_| owner.clear).cloned());
+    let imdb = choice
+        .as_ref()
+        .and_then(|c| c["imdbId"].as_str().filter(|_| movie).map(str::to_owned));
     let library = match owner.library_id {
         Some(id) => id,
         None => {
-            let choice = owner
-                .choice
-                .or_else(|| owner.options.get(0).filter(|_| owner.clear).cloned())
-                .ok_or_else(|| gone("This file has no match."))?;
+            let choice = choice.ok_or_else(|| gone("This file has no match."))?;
             let id = create(&mut tx, check, root_id, movie, choice, owner.guide).await?;
             sqlx::query("UPDATE folder_check_titles SET library_id=$2,created=true WHERE id=$1")
                 .bind(file.title_id)
@@ -270,12 +273,15 @@ async fn link(pool: &PgPool, check: &Check, file: &Queued, media: &Path) -> Resu
     .execute(&mut *tx)
     .await
     .map_err(db)?;
+    // With the IMDb ID, which outlives an undo there. See leftover.rs.
     sqlx::query(&format!(
-        "UPDATE folder_check_titles SET snapshot=coalesce(snapshot,({})) WHERE id=$2",
+        "UPDATE folder_check_titles SET snapshot=jsonb_strip_nulls(jsonb_build_object('imdb',$3::text))
+            ||coalesce(snapshot,({})) WHERE id=$2",
         snapshot(&owner.section)
     ))
     .bind(library)
     .bind(file.title_id)
+    .bind(imdb)
     .execute(&mut *tx)
     .await
     .map_err(db)?;

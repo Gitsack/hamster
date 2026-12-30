@@ -18,7 +18,7 @@ mod names;
 mod review;
 mod storage;
 mod undo;
-pub use leftover::{Evidence, Leftover, Sought, leftover, leftovers};
+pub use leftover::{Evidence, Found, Leftover, Sought, leftover, leftovers};
 use review::{Entry, Library, Review};
 
 pub(super) fn router() -> Router<PgPool> {
@@ -135,10 +135,10 @@ async fn assess(conn: &mut PgConnection, check: &Check) -> Result<Review, Error>
         .await
         .map_err(db)?
         .is_none();
-    let ids: Vec<_> = titles
-        .iter()
-        .filter_map(|t| t.choice.as_ref()?["providerId"].as_str())
-        .collect();
+    let chosen = |key: &str| -> Vec<_> {
+        let choices = titles.iter().filter_map(|t| t.choice.as_ref());
+        choices.filter_map(|c| c[key].as_str()).collect()
+    };
     let years: Vec<i32> = titles
         .iter()
         .flat_map(|t| {
@@ -150,9 +150,10 @@ async fn assess(conn: &mut PgConnection, check: &Check) -> Result<Review, Error>
     let entries: Vec<Entry> = decode(
         sqlx::query_scalar(include_str!("library.sql"))
             .bind(check.root_folder_id)
-            .bind(&ids)
+            .bind(chosen("providerId"))
             .bind(&years)
             .bind(no_key)
+            .bind(chosen("imdbId"))
             .fetch_all(&mut *conn)
             .await
             .map_err(db)?,
@@ -501,7 +502,7 @@ async fn choose(
     .ok_or_else(|| fail(StatusCode::NOT_FOUND, "This title is no longer listed."))?;
     let (mut choice, mut guide) = (None, None);
     if let Some(value) = input.title.filter(|_| !input.leave_out) {
-        let hit: hamster_discovery::Metadata = serde_json::from_value(value)
+        let mut hit: hamster_discovery::Metadata = serde_json::from_value(value)
             .map_err(|_| fail(StatusCode::BAD_REQUEST, "Choose one of the results."))?;
         let number = hit
             .provider_id()
@@ -512,6 +513,10 @@ async fn choose(
         // library already uses its own.
         if section == "tvshows" {
             guide = check::guide(&pool, &number.to_string()).await?
+        } else {
+            // Only what the lookup says counts, not what the request does.
+            hit.set_imdb_id(None);
+            check::name_imdb(&pool, &mut hit).await?;
         }
         choice = Some(json!(hit));
     } else if let Some(show) = original.filter(|_| section == "tvshows" && !input.leave_out) {

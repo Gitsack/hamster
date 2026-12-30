@@ -47,14 +47,18 @@ const episodes = { 0: ['Bonus'], 1: ['Slack', 'Neap', 'Spring', 'Ebb'], 2: ['Rip
 const asked = []
 let broken = ''
 
-/** 'find' makes IMDb lookups fail. */
+/** 'find' makes lookups of an IMDb ID fail, 'ids' those of a film by its TMDB ID. */
 export const breakLookup = (what) => (broken = what)
+/** The IMDb IDs that TMDB was asked for, and the films looked up by their TMDB ID. */
+export const finds = []
+export const byId = []
 
 /** What the mock TMDB of requests.mjs says about the titles in this file. */
 export function folderAnswer(path, params) {
   const imdb = path.match(/^\/tmdb\/find\/tt(\d+)$/)
   if (imdb) {
     // IMDb IDs here are the TMDB ones with tt.
+    finds.push('tt' + imdb[1])
     if (broken === 'find') return { status: 500 }
     const hits = params.get('external_source') === 'imdb_id' ? films : []
     return { body: { movie_results: hits.filter((hit) => hit.id === Number(imdb[1])), tv_results: [] } }
@@ -68,12 +72,15 @@ export function folderAnswer(path, params) {
   if (query && query === broken) return { status: 500 }
   if (season) return { body: { episodes: episodes[season].map((name, i) => ({ episode_number: i + 1, name })) } }
   if (id) {
+    if (path.startsWith('/tmdb/movie/')) byId.push(id)
+    if (broken === 'ids') return { status: 500 }
     const hit = [...films, ...shows].find((row) => row.id === Number(id))
     return { body: { ...hit, seasons: Object.keys(episodes).map((n) => ({ season_number: Number(n) })) } }
   }
   const year = params.get('year') ?? params.get('first_air_date_year')
   const dated = (hit) => !year || (hit.release_date ?? hit.first_air_date).startsWith(year)
-  return { body: { results: named.filter(dated) } }
+  // Like the real one, a search does not tell the IMDb ID.
+  return { body: { results: named.filter(dated).map((hit) => ({ ...hit, imdb_id: undefined })) } }
 }
 
 const releases = ['Granite.Choir.S01E02.1080p.WEB', 'Tidal.Row.S01E03.1080p.WEB', 'Tidal.Row.S01.1080p.WEB']

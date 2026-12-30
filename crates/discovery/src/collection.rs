@@ -168,7 +168,7 @@ impl Input {
                 creator_id: self.creator_id.take(),
                 image: self.image.take(),
                 overview: self.overview.take(),
-                show: None,
+                ..Default::default()
             },
             entries: std::mem::take(&mut self.entries),
             number: self.number,

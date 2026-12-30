@@ -86,6 +86,9 @@ pub struct Metadata {
     provider_id: Option<String>,
     image: Option<String>,
     overview: Option<String>,
+    /// Of a movie, if a lookup of that very movie said so. Searches never do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    imdb_id: Option<String>,
     #[serde(skip)]
     show: Option<show::Details>,
 }
@@ -127,11 +130,25 @@ impl Metadata {
     pub fn provider_id(&self) -> Option<&str> {
         self.provider_id.as_deref()
     }
+    pub fn imdb_id(&self) -> Option<&str> {
+        self.imdb_id.as_deref()
+    }
+    /// Anything that is no IMDb ID counts as none.
+    pub fn set_imdb_id(&mut self, id: Option<String>) {
+        self.imdb_id = id.filter(|id| is_imdb(id));
+    }
+}
+
+fn is_imdb(id: &str) -> bool {
+    id.strip_prefix("tt")
+        .is_some_and(|n| (1..=20).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
 impl Addition {
     fn validate(&mut self) -> Result<(), Error> {
         let d = &mut self.data;
+        let imdb = d.imdb_id.take().filter(|_| self.kind == Movies);
+        d.set_imdb_id(imdb);
         d.title = d.title.trim().to_owned();
         if let Some(name) = &mut d.creator {
             *name = name.trim().to_owned()
@@ -277,6 +294,7 @@ pub struct ListVideo {
 }
 
 /// The positions of the movies that are not in the library yet, by the rules of `import_video`.
+/// With a TMDB key, movies with different IMDb IDs are different, whatever they are called.
 pub async fn new_movies(pool: &PgPool, videos: &[ListVideo]) -> Result<Vec<usize>, Error> {
     let texts = |pick: fn(&ListVideo) -> Option<String>| videos.iter().map(pick).collect();
     let (titles, tmdb, imdb): (Vec<_>, Vec<_>, Vec<_>) = (
@@ -284,17 +302,20 @@ pub async fn new_movies(pool: &PgPool, videos: &[ListVideo]) -> Result<Vec<usize
         texts(|v| v.tmdb_id.clone()),
         texts(|v| v.imdb_id.clone()),
     );
+    let keyed = tmdb_key(pool).await.map_err(db)?.is_some();
     let new: Vec<i64> = sqlx::query_scalar(
         "SELECT w.n-1 FROM unnest($1::text[],$2::integer[],$3::text[],$4::text[])
             WITH ORDINALITY w(title,year,tmdb,imdb,n)
          WHERE NOT EXISTS(SELECT FROM movies m WHERE m.imdb_id=w.imdb OR m.tmdb_id=w.tmdb
             OR ((w.tmdb IS NULL OR m.tmdb_id IS NULL) AND lower(m.title)=lower(w.title)
-                AND m.year IS NOT DISTINCT FROM w.year AND m.kind='movie')) ORDER BY 1",
+                AND m.year IS NOT DISTINCT FROM w.year AND m.kind='movie'
+                AND NOT ($5 AND coalesce(m.imdb_id<>w.imdb,false)))) ORDER BY 1",
     )
     .bind(titles)
     .bind(videos.iter().map(|v| v.year).collect::<Vec<_>>())
     .bind(tmdb)
     .bind(imdb)
+    .bind(keyed)
     .fetch_all(pool)
     .await
     .map_err(db)?;
@@ -311,6 +332,7 @@ pub async fn import_video(
     wanted: bool,
 ) -> Result<Option<Uuid>, Error> {
     let kind = if is_show { Tvshows } else { Movies };
+    let keyed = tmdb_key(&mut *conn).await.map_err(db)?.is_some();
     let mut addition = Addition {
         kind,
         root_folder_id,
@@ -319,6 +341,7 @@ pub async fn import_video(
             title: video.title,
             year: video.year,
             provider_id: video.tmdb_id,
+            imdb_id: video.imdb_id.clone().filter(|_| keyed),
             ..Default::default()
         },
         entries: Vec::new(),
