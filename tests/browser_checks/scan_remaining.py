@@ -1,7 +1,8 @@
 import time
 
-EXPECTED_ERRORS = [('http://127.0.0.1:43337/api/v1/imports/candidates?rootId=00000000-0000-0000-0000-0000000000f1&kind=movie'
-                    '&after=Shelf%2003%2FInvented%200199.mkv', 503)]
+NEXT_STEP = ('http://127.0.0.1:43337/api/v1/imports/candidates?rootId=00000000-0000-0000-0000-0000000000f1&kind=movie'
+             '&after=Shelf%2003%2FInvented%200199.mkv')
+EXPECTED_ERRORS = [(NEXT_STEP, 503)] + [(NEXT_STEP, 409)] * 12
 
 def check_scan_remaining(page):
     """Scan remaining: progress, Stop, Resume, errors, no progress, leaving, and a complete list."""
@@ -11,7 +12,7 @@ def check_scan_remaining(page):
              for i, name in ((1, 'Long shelf'), (2, 'Other shelf'))]
     names = [f'Shelf {i // 50:02}/Invented {i:04}.mkv' for i in range(1050)]
     asked, held, posts, open_steps = [], [], [], [0]
-    mode = dict(hold=None, fail=None, still=None, away=None, skip=None)
+    mode = dict(hold=None, fail=None, still=None, away=None, lost=None, skip=None)
 
     def answer(route, params):
         after = params.get('after')
@@ -56,6 +57,12 @@ def check_scan_remaining(page):
             if mode['away'] == len(asked):
                 open_steps[0] -= 1
                 return route.fulfill(status=503, json=dict(error='“Shelf 04” could not be read. Reconnect the storage.'))
+            if mode['lost'] and len(asked) in mode['lost']:
+                open_steps[0] -= 1
+                return route.fulfill(status=409, json=dict(error=(
+                    'The scan stopped at “%s”, which can no longer be found. The rest of the folder was not checked. '
+                    'Check the folder and its storage. If the entry is back, resume the scan. '
+                    'Otherwise scan again from the start.') % asked[-1]))
             if mode['hold'] == len(asked):
                 return held.append((route, params))
             return answer(route, params)
@@ -85,11 +92,11 @@ def check_scan_remaining(page):
     def button(name):
         return page.get_by_role('button', name=name, exact=True)
 
-    def start(tag, hold=None, fail=None, still=None, away=None, skip=None):
+    def start(tag, hold=None, fail=None, still=None, away=None, lost=None, skip=None):
         for item in (asked, held, posts):
             item.clear()
         open_steps[0] = 0
-        mode.update(hold=hold, fail=fail, still=still, away=away, skip=skip)
+        mode.update(hold=hold, fail=fail, still=still, away=away, lost=lost, skip=skip)
         page.goto('http://127.0.0.1:43337/?qa=remaining-' + tag + '#/tools/imports')
         page.get_by_label('Registered folder').select_option(roots[0]['id'])
         button('Scan folder').click()
@@ -175,12 +182,35 @@ def check_scan_remaining(page):
     # Storage that goes away pauses the scan with its reason. Resume finds every file once.
     start('away', away=3)
     page.locator('.import-more [role=alert]').get_by_text('“Shelf 04” could not be read.').wait_for()
-    status.get_by_text('Scan paused.').wait_for()
+    status.get_by_text('Scan incomplete.').wait_for()
     assert not page.get_by_text('End of folder').count()
     quiet(3)
     button('Resume scan').click()
     status.get_by_text('End of folder.').wait_for()
     assert page.locator('.import-summary strong').first.inner_text() == '1050'
+
+    # A position that is gone leaves the scan incomplete, however often it is resumed. It goes
+    # on when the entry is back, and a new scan from the start works without it.
+    for width, scheme in ((1280, 'light'), (390, 'dark'), (320, 'light')):
+        page.set_viewport_size(dict(width=width, height=844))
+        page.emulate_media(color_scheme=scheme)
+        for again in (False, True):
+            start(f'lost-{width}-{again}', lost=(3, 4))
+            for count, name in ((3, 'Resume scan'), (4, 'Scan again from the start' if again else 'Resume scan')):
+                status.get_by_text('Scan incomplete. Files may be missing from this list.').wait_for()
+                page.locator('.import-more [role=alert]').get_by_text(names[199]).wait_for()
+                assert not page.get_by_text('End of folder').count()
+                quiet(count)
+                assert page.locator('.import-summary strong').first.inner_text() == '200'
+                fits()
+                button(name).click()
+            if again:
+                page.get_by_text('102 files checked in 1 step, up to').wait_for()
+                assert asked[4:] == [None], asked
+                assert not button('Scan again from the start').count()
+                button('Scan remaining').click()
+            status.get_by_text('End of folder. Scan again').wait_for()
+            assert page.locator('.import-summary strong').first.inner_text() == '1050'
 
     # Unreadable entries are named, and the end does not pass for a complete scan.
     start('skipped', skip=2)

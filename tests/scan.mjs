@@ -80,16 +80,9 @@ export async function checkFolderScan(api, db, env, viewer) {
     )
 
     // The position is only compared with names on disk. It never opens a path.
-    for (const outside of ['../../etc', '/etc/passwd', '..', '']) {
-      const report = await page(outside)
-      assert.ok(
-        report.files.every((file) => paths.includes(file.path)),
-        outside
-      )
-    }
+    for (const outside of ['../../etc', '/etc/passwd', '..', ''])
+      await page(outside, undefined, 409)
     await page(late, viewer.token, 403)
-    // A position whose file is gone continues with the next name.
-    assert.equal((await page('Shelf 00/Box 00/Invented 0000.mkv.gone')).files[0].path, paths[1])
 
     // A share that goes away during a scan is an error, never the end of the folder.
     // After it is back, the same position finds exactly the remaining files.
@@ -99,7 +92,7 @@ export async function checkFolderScan(api, db, env, viewer) {
     await rename(folder, away)
     await page(position, undefined, 503)
     await mkdir(folder)
-    await page(position, undefined, 503)
+    await page(position, undefined, 409)
     await rmdir(folder)
     await rename(away, folder)
     assert.deepEqual(await rest300(), paths.slice(300))
@@ -107,10 +100,9 @@ export async function checkFolderScan(api, db, env, viewer) {
     const shelf = join(folder, position.split('/')[0])
     await rename(shelf, away)
     await mkdir(shelf)
-    await page(position, undefined, 503)
+    await page(position, undefined, 409)
     await rmdir(shelf)
-    const gone = await page(position)
-    assert.deepEqual([gone.skipped, gone.unreadable], [1, [position.split('/')[0]]])
+    await page(position, undefined, 409)
     await rename(away, shelf)
     // A folder without permission is named. The others are still scanned.
     if (process.getuid() !== 0) {
@@ -154,6 +146,7 @@ export async function checkFolderScan(api, db, env, viewer) {
     await rename(folder, away)
     await mkdir(folder)
     await page(undefined, undefined, 503)
+    await page(position, undefined, 503)
     await rmdir(folder)
     await rename(away, folder)
     const linked = await walk()
@@ -170,5 +163,74 @@ export async function checkFolderScan(api, db, env, viewer) {
     await db.query('DELETE FROM movies WHERE root_folder_id=$1', [root.id])
     await db.query('DELETE FROM root_folders WHERE id=$1', [root.id])
     await rm(folder, { recursive: true, force: true })
+  }
+  await checkLostPosition(api, db, env)
+}
+
+// A new folder, so without registered files, whose share goes away between two steps and
+// leaves another file behind. Swapping folders stands in for the mount.
+async function checkLostPosition(api, db, env) {
+  const folder = join(env.HAMSTER_MEDIA_ROOT, 'New shelf')
+  const away = folder + '.away'
+  await mkdir(folder)
+  const root = await api('rootfolders', { mediaType: 'movies', path: folder, name: 'New shelf' })
+  const step = (after, expected) =>
+    api(
+      `imports/candidates?rootId=${root.id}&kind=movie` +
+        (after ? '&after=' + encodeURIComponent(after) : ''),
+      undefined,
+      'GET',
+      expected
+    )
+  const names = (report) => report.files.map((file) => file.path)
+  // Every remaining file and a normal end.
+  async function rest(after) {
+    const files = []
+    do {
+      const report = await step(after)
+      assert.deepEqual([report.skipped, report.truncated], [0, report.next != null])
+      files.push(...names(report))
+      after = report.next
+    } while (after)
+    return files
+  }
+  try {
+    for (const [below, strays] of [
+      ['', ['Aardvark.mkv', 'Zebra.mkv']],
+      ['Shelf/', ['Aardvark.mkv', 'Zebra.mkv', 'Shelf/Aardvark.mkv', 'Shelf/Zebra.mkv', 'Shelf']],
+    ]) {
+      const paths = Array.from({ length: 250 }, (_, i) => `${below}Film ${1000 + i}.mkv`)
+      await mkdir(join(folder, below), { recursive: true })
+      await Promise.all(paths.map((path) => writeFile(join(folder, path), 'x')))
+      const first = await step()
+      assert.deepEqual(names(first), paths.slice(0, 100))
+      assert.equal(first.next, paths[99])
+      assert.deepEqual(await rest(first.next), paths.slice(100))
+
+      for (const stray of strays) {
+        await rename(folder, away)
+        await mkdir(join(folder, stray, '..'), { recursive: true })
+        await writeFile(join(folder, stray), 'leftover')
+        // Never the end of the folder, however often it is tried, and the leftover is not offered.
+        for (let i = 0; i < 2; i++) await step(first.next, 409)
+        await rm(folder, { recursive: true })
+        await rename(away, folder)
+        // Back again, the same position goes on with exactly the files that were left.
+        assert.deepEqual(await rest(first.next), paths.slice(100), stray)
+      }
+
+      // The file was renamed on purpose: a new scan is complete.
+      await rename(join(folder, first.next), join(folder, `${below}Film 1099b.mkv`))
+      await step(first.next, 409)
+      paths[99] = `${below}Film 1099b.mkv`
+      assert.deepEqual(await rest(), paths)
+      await Promise.all(paths.map((path) => rm(join(folder, path))))
+      if (below) await rmdir(join(folder, below))
+    }
+    console.log('Passed scans that lost their position')
+  } finally {
+    await db.query('DELETE FROM root_folders WHERE id=$1', [root.id])
+    await rm(folder, { recursive: true, force: true })
+    await rm(away, { recursive: true, force: true })
   }
 }
