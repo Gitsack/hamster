@@ -33,12 +33,11 @@ pub(super) struct Approval {
 /// what was accepted asks again.
 async fn warn(pool: &PgPool, input: &Approval) -> Result<(), Error> {
     let sought = Sought {
-        kind: &input.media_type,
         id: Some(&input.external_id),
         seasons: input.season.map(|n| vec![n]),
         ..Default::default()
     };
-    let found = leftover(pool, sought).await?;
+    let found = leftover(pool, &input.media_type, sought).await?;
     match found {
         Some(found) if input.leftover.is_none_or(|seen| seen < found.state) => Err((
             StatusCode::CONFLICT,

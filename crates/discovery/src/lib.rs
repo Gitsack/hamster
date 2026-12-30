@@ -6,7 +6,8 @@ mod owned;
 pub use owned::{OwnedTitle, ShowGuide, video_by_id, video_search};
 mod providers;
 pub use providers::{
-    Explore, library_card, recommend, recording_search, tmdb_key, video_genres, video_lookup,
+    Explore, library_card, movie_by_imdb, recommend, recording_search, tmdb_key, video_genres,
+    video_lookup,
 };
 mod show;
 pub use show::alternate_titles;
@@ -275,13 +276,40 @@ pub struct ListVideo {
     pub tmdb_id: Option<String>,
 }
 
+/// The positions of the movies that are not in the library yet, by the rules of `import_video`.
+pub async fn new_movies(pool: &PgPool, videos: &[ListVideo]) -> Result<Vec<usize>, Error> {
+    let texts = |pick: fn(&ListVideo) -> Option<String>| videos.iter().map(pick).collect();
+    let (titles, tmdb, imdb): (Vec<_>, Vec<_>, Vec<_>) = (
+        texts(|v| Some(v.title.trim().to_owned())),
+        texts(|v| v.tmdb_id.clone()),
+        texts(|v| v.imdb_id.clone()),
+    );
+    let new: Vec<i64> = sqlx::query_scalar(
+        "SELECT w.n-1 FROM unnest($1::text[],$2::integer[],$3::text[],$4::text[])
+            WITH ORDINALITY w(title,year,tmdb,imdb,n)
+         WHERE NOT EXISTS(SELECT FROM movies m WHERE m.imdb_id=w.imdb OR m.tmdb_id=w.tmdb
+            OR ((w.tmdb IS NULL OR m.tmdb_id IS NULL) AND lower(m.title)=lower(w.title)
+                AND m.year IS NOT DISTINCT FROM w.year AND m.kind='movie')) ORDER BY 1",
+    )
+    .bind(titles)
+    .bind(videos.iter().map(|v| v.year).collect::<Vec<_>>())
+    .bind(tmdb)
+    .bind(imdb)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    Ok(new.into_iter().map(|n| n as usize).collect())
+}
+
+/// None if the library has it already. Unless it is `wanted`, nothing is searched for it.
 pub async fn import_video(
     conn: &mut sqlx::PgConnection,
     video: ListVideo,
     is_show: bool,
     root_folder_id: Uuid,
     quality_profile_id: Option<Uuid>,
-) -> Result<bool, Error> {
+    wanted: bool,
+) -> Result<Option<Uuid>, Error> {
     let kind = if is_show { Tvshows } else { Movies };
     let mut addition = Addition {
         kind,
@@ -314,21 +342,24 @@ pub async fn import_video(
         .await
         .map_err(db)?
     {
-        return Ok(false);
+        return Ok(None);
     }
     let id = match store::insert(conn, &mut addition, &[]).await {
-        Err((StatusCode::CONFLICT, _)) => return Ok(false),
+        Err((StatusCode::CONFLICT, _)) => return Ok(None),
         result => result?,
     };
     if let Some(imdb) = video.imdb_id {
         sqlx::query(&format!("UPDATE {table} SET imdb_id=$1 WHERE id=$2"))
             .bind(imdb)
             .bind(id)
-            .execute(conn)
+            .execute(&mut *conn)
             .await
             .map_err(db)?;
     }
-    Ok(true)
+    if !wanted {
+        collection::leave_alone(conn, kind, id).await?;
+    }
+    Ok(Some(id))
 }
 
 #[cfg(test)]

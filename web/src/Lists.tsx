@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus, Pencil, Trash2 } from 'lucide-react'
 import type { Api } from './api'
 import { TimeAgo } from './TimeAgo'
+import { HeldMovies, type Held } from './HeldMovies'
 import './lists.css'
 
 type Config = {
@@ -27,6 +28,7 @@ type Result = {
   preview: boolean
   sample?: string[]
   errors: string[]
+  held?: Held[]
 }
 type Props = { request: Api; writable: boolean }
 const endpoint = 'import-lists'
@@ -162,6 +164,7 @@ export default function Lists({ request, writable }: Props) {
                       : r.itemsAdded + ' added · ' + r.itemsExisting + ' already in library'}
                   </p>
                   <small>{r.sample?.join(' · ')}</small>
+                  {!!r.held?.length && <HeldMovies movies={r.held} />}
                 </>
               )}
             </div>

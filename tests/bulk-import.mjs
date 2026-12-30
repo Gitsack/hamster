@@ -20,6 +20,12 @@ const films = [
   film(910008, 'Old Lantern', 1990),
   film(910009, 'Harbor Sparks', 2019),
   film(910010, 'Marble Static', 2016),
+  // For list-undo.mjs. The last one is only known by its ID, not to searches.
+  film(910011, 'Slow Orchard', 2020),
+  film(910012, 'Iron Lullaby', 2011),
+  film(910013, 'Plain Harvest', 2022),
+  film(910014, 'Paper Comet', 2018),
+  film(910015, 'Paper Comet', 2018),
 ]
 const shows = [
   { id: 920001, name: 'Tidal Row', first_air_date: '2014-02-02', overview: 'Invented.' },
@@ -33,12 +39,22 @@ const episodes = { 0: ['Bonus'], 1: ['Slack', 'Neap', 'Spring', 'Ebb'], 2: ['Rip
 const asked = []
 let broken = ''
 
+/** 'find' makes IMDb lookups fail. */
+export const breakLookup = (what) => (broken = what)
+
 /** What the mock TMDB of requests.mjs says about the titles in this file. */
 export function folderAnswer(path, params) {
+  const imdb = path.match(/^\/tmdb\/find\/tt(\d+)$/)
+  if (imdb) {
+    // IMDb IDs here are the TMDB ones with tt.
+    if (broken === 'find') return { status: 500 }
+    const hits = params.get('external_source') === 'imdb_id' ? films : []
+    return { body: { movie_results: hits.filter((hit) => hit.id === Number(imdb[1])), tv_results: [] } }
+  }
   const query = params.get('query')
   const [, id, season] = path.match(/^\/tmdb\/(?:tv|movie)\/(9[12]00\d+)(?:\/season\/(\d+))?$/) ?? []
   const list = path === '/tmdb/search/movie' ? films : path === '/tmdb/search/tv' ? shows : []
-  const named = list.filter((hit) => query && (hit.title ?? hit.name) === query)
+  const named = list.filter((hit) => query && (hit.title ?? hit.name) === query && hit.id !== 910015)
   if (!id && !named.length && query !== 'Private Holiday Clip') return
   asked.push(query ?? id)
   if (query && query === broken) return { status: 500 }

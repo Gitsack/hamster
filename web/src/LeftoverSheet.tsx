@@ -9,6 +9,8 @@ export type Leftover = {
   count: number
   paths: string[]
   folders: { id: string; name: string }[]
+  /** Only title and year agree. It may be another film. */
+  unsure?: boolean
 }
 
 export function leftoverOf(error: unknown) {
@@ -55,7 +57,7 @@ export function LeftoverSheet({
   accept: () => void
 }) {
   const step = steps[action]
-  const { state, count, paths, folders } = found
+  const { state, count, paths, folders, unsure } = found
   const one = count === 1
   const files = one ? 'a file' : count.toLocaleString() + ' files'
   const heading = {
@@ -91,6 +93,12 @@ export function LeftoverSheet({
             </>
           )}
         </p>
+        {unsure && (
+          <p>
+            Only title and year match, so it could also be another film of that name. Compare the
+            file before you decide.
+          </p>
+        )}
         <ul>
           {paths.map((path) => (
             <li key={path}>

@@ -744,6 +744,25 @@ impl Explore {
     }
 }
 
+/// The TMDB ID of a movie, or None if TMDB does not know its IMDb ID.
+pub async fn movie_by_imdb(pool: &PgPool, imdb: &str) -> Result<Option<String>, Error> {
+    if !imdb
+        .strip_prefix("tt")
+        .is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|c| c.is_ascii_digit()))
+    {
+        return Ok(None);
+    }
+    let path = format!("find/{imdb}?external_source=imdb_id");
+    let found = tmdb(pool, &client(), &path, None).await?;
+    let movies = found["movie_results"]
+        .as_array()
+        .ok_or_else(|| Provider::Tmdb.unexpected())?;
+    Ok(match movies.as_slice() {
+        [movie] => movie["id"].as_u64().map(|id| id.to_string()),
+        _ => None,
+    })
+}
+
 /// Bounded TMDB lookups used by recommendation and streaming availability views.
 /// Keep route construction here so callers cannot supply arbitrary URLs.
 pub async fn video_lookup(

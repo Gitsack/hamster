@@ -2,6 +2,7 @@
 //! downloaded again, so the administrator hears about them first. Records alone prove
 //! nothing: each file is looked at now, and nothing here links one.
 use super::*;
+use std::{collections::HashMap, time::Duration};
 
 /// What a look at the folder says, from the least to the most certain.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, serde::Serialize)]
@@ -21,7 +22,13 @@ pub struct Leftover {
     pub state: Evidence,
     count: usize,
     paths: Vec<String>,
-    folders: Vec<Value>,
+    pub folders: Vec<Value>,
+    /// Only title and year agree, and no provider could tell whether it is the same film.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unsure: bool,
+    /// The TMDB ID of the title, if that is what the files were found by.
+    #[serde(skip)]
+    pub tmdb: Option<String>,
 }
 
 type Row = (Uuid, String, String, Uuid, String, String);
@@ -29,47 +36,231 @@ type Row = (Uuid, String, String, Uuid, String, String);
 const SHOWN: usize = 3;
 /// Other files that tell whether the storage is there.
 const WITNESSES: i64 = 200;
+/// For IMDb IDs. What is not known by then counts as unsure.
+const LOOKUP_TIME: Duration = Duration::from_secs(20);
+const LOOKUPS: usize = 4;
+const FAILED_LOOKUPS: usize = 3;
 
 /// What is about to be wanted.
 #[derive(Default)]
 pub struct Sought<'a> {
-    /// "movie" or "tv", as in a request. Nothing else has checks.
-    pub kind: &'a str,
     /// The TMDB or library ID.
     pub id: Option<&'a str>,
+    /// The IMDb ID of a movie whose TMDB ID is not known.
+    pub imdb: Option<&'a str>,
+    /// Title and year of a movie. They only count without a TMDB ID.
+    pub title: Option<&'a str>,
+    pub year: Option<i32>,
     /// Of a show, with -1 for all regular ones.
     pub seasons: Option<Vec<i32>>,
     pub episode: Option<i32>,
-    /// Title and year of a movie without an ID.
-    pub typed: Option<(&'a str, i32)>,
 }
 
-/// None if no file is left, or if the folder is there and the files are not.
-pub async fn leftover(pool: &PgPool, sought: Sought<'_>) -> Result<Option<Leftover>, Error> {
-    let section = match sought.kind {
+/// The same with everything that the library and TMDB know about it.
+struct Target {
+    ids: Vec<String>,
+    tmdb: Option<String>,
+    imdb: Option<String>,
+    title: Option<String>,
+    year: Option<i32>,
+}
+
+impl Target {
+    async fn new(pool: &PgPool, movies: bool, sought: &Sought<'_>) -> Result<Self, Error> {
+        let mut target = Self {
+            ids: sought.id.map(str::to_owned).into_iter().collect(),
+            tmdb: sought
+                .id
+                .filter(|id| id.parse::<u32>().is_ok())
+                .map(str::to_owned),
+            imdb: sought.imdb.map(str::to_owned),
+            title: sought.title.map(str::to_owned),
+            year: sought.year,
+        };
+        // A page or a request may only know the library ID.
+        if let Some(id) = sought.id.and_then(|id| Uuid::parse_str(id).ok()) {
+            let sql = if movies {
+                "SELECT tmdb_id,imdb_id,title,year FROM movies WHERE id=$1 AND kind='movie'"
+            } else {
+                "SELECT tmdb_id,NULL,NULL,NULL::integer FROM tv_shows WHERE id=$1"
+            };
+            type Known = (Option<String>, Option<String>, Option<String>, Option<i32>);
+            let known: Option<Known> = sqlx::query_as(sql)
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(db)?;
+            if let Some((tmdb, imdb, title, year)) = known {
+                target.ids.extend(tmdb.clone());
+                (target.tmdb, target.imdb) = (tmdb, imdb);
+                (target.title, target.year) = (title, year);
+            }
+        }
+        Ok(target)
+    }
+
+    /// Some(true) if this is the undone title, Some(false) if nobody can tell.
+    fn is(&self, undone: &Undone) -> Option<bool> {
+        let (_, tmdb, library, title, year) = undone;
+        if [tmdb, library]
+            .into_iter()
+            .flatten()
+            .any(|id| self.ids.contains(id))
+        {
+            return Some(true);
+        }
+        // Two films with IDs of their own are different, whatever they are called.
+        if self.tmdb.is_some() && tmdb.is_some() {
+            return None;
+        }
+        let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+        (same(self.title.as_deref()?, title.as_deref()?)
+            && (self.year.is_none() || year.is_none() || self.year == *year))
+            .then_some(false)
+    }
+}
+
+/// Check title, TMDB ID, library ID, title and year.
+type Undone = (
+    Uuid,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+);
+
+/// IMDb and TMDB may disagree on a title, and different films may share title and year. So
+/// an IMDb ID is translated. Only if a film from around that year was undone.
+async fn identify(pool: &PgPool, targets: &mut [Target], years: &[Option<i32>]) {
+    let near = |year: Option<i32>| {
+        year.is_none()
+            || years
+                .iter()
+                .any(|undone| undone.is_none_or(|y| y.abs_diff(year.unwrap_or(y)) <= 1))
+    };
+    let open: Vec<(usize, String)> = targets
+        .iter()
+        .enumerate()
+        .filter(|(_, target)| target.tmdb.is_none() && near(target.year))
+        .filter_map(|(n, target)| Some((n, target.imdb.clone()?)))
+        .collect();
+    let started = std::time::Instant::now();
+    let mut failed = 0;
+    for some in open.chunks(LOOKUPS) {
+        if failed >= FAILED_LOOKUPS || started.elapsed() > LOOKUP_TIME {
+            tracing::info!("some IMDb IDs were not looked up");
+            break;
+        }
+        let mut lookups = tokio::task::JoinSet::new();
+        for (n, imdb) in some.iter().cloned() {
+            let pool = pool.clone();
+            lookups.spawn(async move { (n, hamster_discovery::movie_by_imdb(&pool, &imdb).await) });
+        }
+        while let Some(done) = lookups.join_next().await {
+            match done {
+                Ok((n, Ok(Some(id)))) => {
+                    targets[n].ids.push(id.clone());
+                    targets[n].tmdb = Some(id);
+                }
+                Ok((_, Ok(None))) => {}
+                _ => failed += 1,
+            }
+        }
+    }
+}
+
+/// None if no file is left, or if the folder is there and the files are not. `kind` is
+/// "movie" or "tv", as in a request. Nothing else has checks.
+pub async fn leftover(
+    pool: &PgPool,
+    kind: &str,
+    sought: Sought<'_>,
+) -> Result<Option<Leftover>, Error> {
+    Ok(leftovers(pool, kind, &[sought]).await?.pop().flatten())
+}
+
+/// The same for many titles, in their order. Each folder is looked at once.
+pub async fn leftovers(
+    pool: &PgPool,
+    kind: &str,
+    sought: &[Sought<'_>],
+) -> Result<Vec<Option<Leftover>>, Error> {
+    let none = || sought.iter().map(|_| None).collect();
+    let section = match kind {
         "movie" => "movies",
         "tv" => "tvshows",
-        _ => return Ok(None),
+        _ => return Ok(none()),
     };
-    let rows = sqlx::query_as::<_, Row>(include_str!("leftover.sql"))
-        .bind(section)
-        .bind(sought.id)
-        .bind(sought.seasons)
-        .bind(sought.episode)
-        .bind(sought.typed.map(|(title, _)| title.trim()))
-        .bind(sought.typed.map(|(_, year)| year))
-        .fetch_all(pool)
-        .await;
-    let rows = match rows {
+    let years = sqlx::query_scalar::<_, Option<i32>>(
+        "SELECT DISTINCT (t.snapshot->>'year')::integer FROM folder_check_titles t WHERE t.section=$1
+            AND EXISTS(SELECT FROM folder_check_files f WHERE f.title_id=t.id AND f.state='undone')",
+    )
+    .bind(section)
+    .fetch_all(pool)
+    .await;
+    let years = match years {
         // Before the upgrade there are no checks either.
         Err(e) if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("42P01") => {
-            return Ok(None);
+            return Ok(none());
         }
-        rows => rows.map_err(db)?,
+        years => years.map_err(db)?,
     };
-    let mut found = Vec::new();
-    for group in rows.chunk_by(|a, b| a.0 == b.0) {
-        let states = match look(pool, group).await {
+    if years.is_empty() {
+        return Ok(none());
+    }
+    let mut targets = Vec::new();
+    for sought in sought {
+        targets.push(Target::new(pool, section == "movies", sought).await?);
+    }
+    identify(pool, &mut targets, &years).await;
+    let undone: Vec<Undone> = sqlx::query_as(
+        "SELECT t.id,t.snapshot->>'tmdb',t.library_id::text,t.snapshot->>'title',(t.snapshot->>'year')::integer
+         FROM folder_check_titles t WHERE t.section=$1
+            AND EXISTS(SELECT FROM folder_check_files f WHERE f.title_id=t.id AND f.state='undone')
+            AND (t.snapshot->>'tmdb'=ANY($2) OR t.library_id::text=ANY($2)
+                OR lower(trim(t.snapshot->>'title')) IN (SELECT lower(trim(x)) FROM unnest($3::text[]) x))",
+    )
+    .bind(section)
+    .bind(targets.iter().flat_map(|t| t.ids.clone()).collect::<Vec<_>>())
+    .bind(targets.iter().filter_map(|t| t.title.clone()).collect::<Vec<_>>())
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+
+    let mut files: Vec<(bool, Vec<Row>)> = Vec::new();
+    for (target, sought) in targets.iter().zip(sought) {
+        let matches: Vec<_> = undone.iter().map(|t| (t.0, target.is(t))).collect();
+        let sure = matches.iter().any(|(_, is)| *is == Some(true));
+        let titles: Vec<Uuid> = matches
+            .iter()
+            .filter(|(_, is)| *is == Some(sure))
+            .map(|(id, _)| *id)
+            .collect();
+        let rows = if titles.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query_as(include_str!("leftover.sql"))
+                .bind(section)
+                .bind(titles)
+                .bind(&sought.seasons)
+                .bind(sought.episode)
+                .bind(&target.ids)
+                .fetch_all(pool)
+                .await
+                .map_err(db)?
+        };
+        files.push((sure, rows));
+    }
+
+    let mut folders: HashMap<Uuid, Vec<Row>> = HashMap::new();
+    for row in files.iter().flat_map(|(_, rows)| rows) {
+        folders.entry(row.0).or_default().push(row.clone());
+    }
+    let mut seen = HashMap::new();
+    for mut group in folders.into_values() {
+        group.sort_by(|a, b| (&a.4, &a.5).cmp(&(&b.4, &b.5)));
+        group.dedup_by(|a, b| (&a.4, &a.5) == (&b.4, &b.5));
+        let states = match look(pool, &group).await {
             Ok(states) => states,
             Err((status, body)) if status == StatusCode::SERVICE_UNAVAILABLE => {
                 tracing::info!(root = group[0].2, reason = %body.0["error"], "could not look for files of an undone addition");
@@ -77,23 +268,39 @@ pub async fn leftover(pool: &PgPool, sought: Sought<'_>) -> Result<Option<Leftov
             }
             Err(error) => return Err(error),
         };
-        found.extend(
-            group
-                .iter()
-                .zip(states)
-                .filter_map(|(row, state)| Some((state?, row))),
-        );
+        for (row, state) in group.into_iter().zip(states) {
+            seen.insert((row.0, row.4, row.5), state);
+        }
     }
-    let Some(state) = found.iter().map(|(state, _)| *state).max() else {
-        return Ok(None);
-    };
+    Ok(files
+        .into_iter()
+        .zip(targets)
+        .map(|((sure, rows), target)| {
+            let found = rows
+                .into_iter()
+                .filter_map(|row| {
+                    let state = *seen.get(&(row.0, row.4.clone(), row.5.clone()))?;
+                    Some((state?, row))
+                })
+                .collect();
+            summary(found, !sure, target.tmdb)
+        })
+        .collect())
+}
+
+fn summary(
+    mut found: Vec<(Evidence, Row)>,
+    unsure: bool,
+    tmdb: Option<String>,
+) -> Option<Leftover> {
+    let state = found.iter().map(|(state, _)| *state).max()?;
     found.retain(|(of, _)| *of == state);
     let mut folders: Vec<Value> = found
         .iter()
         .map(|(_, row)| json!({"id":row.0,"name":row.1}))
         .collect();
     folders.dedup();
-    Ok(Some(Leftover {
+    Some(Leftover {
         state,
         count: found.len(),
         paths: found
@@ -102,7 +309,9 @@ pub async fn leftover(pool: &PgPool, sought: Sought<'_>) -> Result<Option<Leftov
             .map(|(_, row)| row.4.clone())
             .collect(),
         folders,
-    }))
+        unsure,
+        tmdb: tmdb.filter(|_| !unsure),
+    })
 }
 
 #[derive(Deserialize)]
@@ -134,18 +343,17 @@ pub(super) async fn ask(
             )
         })?;
     let show = question.kind == "tv";
+    let typed = !show && question.title.is_some() && question.year.is_some();
     let found = leftover(
         &pool,
+        &question.kind,
         Sought {
-            kind: &question.kind,
-            id: question.id.as_deref(),
+            id: question.id.as_deref().filter(|id| !id.is_empty()),
+            title: question.title.as_deref().filter(|_| typed),
+            year: question.year.filter(|_| typed),
             seasons: show.then_some(seasons),
             episode: question.episode.filter(|_| show),
-            typed: question
-                .title
-                .as_deref()
-                .zip(question.year)
-                .filter(|_| !show),
+            ..Default::default()
         },
     )
     .await?;
@@ -157,6 +365,7 @@ async fn look(pool: &PgPool, files: &[Row]) -> Result<Vec<Option<Evidence>>, Err
     let (root_id, _, root, ..) = &files[0];
     storage::library(pool, root).await?;
     let mut checks: Vec<Uuid> = files.iter().map(|f| f.3).collect();
+    checks.sort();
     checks.dedup();
     // Any registered file, or an unchanged one of the same checks.
     let witnesses = sqlx::query_as::<_, (String, Option<String>)>(

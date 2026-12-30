@@ -18,7 +18,7 @@ mod names;
 mod review;
 mod storage;
 mod undo;
-pub use leftover::{Evidence, Leftover, Sought, leftover};
+pub use leftover::{Evidence, Leftover, Sought, leftover, leftovers};
 use review::{Entry, Library, Review};
 
 pub(super) fn router() -> Router<PgPool> {

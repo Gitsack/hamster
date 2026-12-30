@@ -89,7 +89,7 @@ These limits remain:
 
 - Problem reports and tags do not take turns. Undo looks for them right before each title goes, but one added in the very instant after that may not keep the title.
 - The warning described below looks for a file where it was linked. One that was moved or renamed since is not found.
-- The warning is part of the web pages, except for approvals, where the server insists on it. API clients that add or request titles are not stopped, and neither are import lists. **Download options** and other searches by hand do not warn, because you pick the release yourself.
+- The warning is part of the web pages, except for approvals, where the server insists on it. API clients that add or request titles are not stopped. **Download options** and other searches by hand do not warn, because you pick the release yourself.
 - Playback that is already running can stop once the title is gone.
 - Only undo takes turns. A position saved in the very instant a file is removed in another way can be lost.
 
@@ -111,6 +111,19 @@ Hamster looks at the disk at that moment, and asks first if it has a reason to:
 If the storage is there and the file is not, or no undo ever touched the title, there is no question. For a show, only the seasons or the episode you ask for count. **Check** opens **Add a folder** with the right folder chosen. The file is linked only after you review and confirm it there. For a show, approve or request it afterwards to get only the missing episodes. **Approve anyway**, **Add anyway** or **Request anyway** makes the title wanted. If the file turns up after you accepted something less certain, Hamster asks again.
 
 Only administrators see the warning and the paths. For API clients, `POST /requests/approve` answers 409 with `leftover`. Send its `state` back as `leftover` to approve anyway. The other steps ask `GET /imports/leftover` with `kind` (`movie` or `tv`), `id` (TMDB or library ID), and for a show `seasons` and `episode`. It changes nothing, and adding or requesting through the API works as before.
+
+#### Import lists after an undo
+
+Syncing a list normally requests every new title. A movie whose file an undo left behind is added without a request, and not followed, so nothing downloads it. That holds if the file is there, if it changed, and if the storage may be away. If the storage is there and the file is not, the movie is requested as before. So is every movie that no undo touched. Shows come from a list without episodes, so nothing of them is downloaded until you request a season.
+
+The result of that sync names these movies once, with a link to each and a button that checks the folder. Later syncs treat them as part of the library and never request them. To download one after all, open it and choose **More actions → Request for library**. If the storage was away, reconnect it and check the folder first. For a file that is really gone, the request then goes through without a question.
+
+IMDb lists have no TMDB ID. Hamster asks TMDB which film an IMDb ID belongs to, but only if a film from about the same year was undone. A film with the same title and year but another ID is not held back, and a film that IMDb calls something else is still recognized. The entry then keeps the TMDB ID, so a check of the folder finds it. If TMDB does not know the ID or cannot be reached, title and year decide, and the page says that it could be another film. The page of a movie without a TMDB ID asks in the same way.
+
+- If TMDB cannot be reached and IMDb uses another title or year, the film is not recognized and is requested. Lookups end after 20 seconds or three failures.
+- As before, a list entry without a TMDB ID counts as existing if the library already has a movie with its title and year.
+
+For API clients, `POST /import-lists/{id}/sync` and `sync-all` add `held` to a result: `id`, `title`, `state`, `unsure` and `folders` of each such movie. They count in `itemsAdded`, and the other fields are unchanged. `GET /imports/leftover` adds `unsure` if only title and year match.
 
 Undo itself never searches or downloads. Only a request from before the addition can lead to a download, later and if automation is on.
 
