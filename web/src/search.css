@@ -193,12 +193,26 @@
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: color-mix(in srgb, var(--accent) 9%, var(--bg));
 }
-.release-reset,
+.release-summary .release-reset,
 .best-again {
   border-color: transparent;
   color: var(--accent);
   background: transparent;
+}
+.best-again {
   margin-left: auto;
+}
+/* Borderless buttons end where the fields and cards below them end. */
+.best-bar .best-again,
+.release-tools .edit-query {
+  padding-inline: 8px;
+  margin-right: -8px;
+}
+.release-summary .refresh-releases {
+  margin-right: -9px;
+}
+.best-bar :is(button, select) {
+  height: 36px;
 }
 .release-partial,
 .release-unknown {
@@ -309,11 +323,12 @@
   height: 1px;
   overflow: hidden;
 }
+.release-item .release-metrics > div {
+  align-self: center;
+}
 .release-action {
   justify-self: end;
-}
-.release-download {
-  margin-top: -7px;
+  align-self: center;
 }
 .release-item .release-queued {
   display: flex;
@@ -563,9 +578,6 @@
   .release-filter-toggle {
     display: inline-flex;
   }
-  .release-reset {
-    padding-inline: 6px;
-  }
   .release-filters[data-open='false'] {
     display: none;
   }
@@ -611,7 +623,6 @@
     align-self: center;
   }
   .release-download {
-    margin: 0;
     width: 44px;
     height: 44px;
     padding: 0;

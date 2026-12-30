@@ -66,9 +66,10 @@ export default function Search({
 }: Props) {
   const cache = useQueryClient()
   const linked = target && !['artists', 'authors'].includes(target.section)
-  const [best, setBest] = useState(false)
+  // Best match comes first. The list searches the indexers only once someone opens it.
+  const [best, setBest] = useState(!!linked && writable)
   // Stays mounted once opened, so a match and its options survive a look at the list.
-  const [bestOpened, setBestOpened] = useState(false)
+  const [bestOpened, setBestOpened] = useState(best)
   const [round, setRound] = useState(0)
   const [preference, setPreference] = useState<Preference>({ profile: '', client: '' })
   const [query, setQuery] = useState(() => episodeQuery(initialQuery, initialEpisode?.code))
@@ -100,7 +101,7 @@ export default function Search({
     : ''
   // The target comes from the library, never from the editable search string.
   const [submitted, submit] = useState<{ query: string; refresh?: boolean } | null>(
-    (linked || autoSearch) && query.trim() ? { query } : null
+    !best && (linked || autoSearch) && query.trim() ? { query } : null
   )
   function reset() {
     submit(null)
@@ -248,9 +249,6 @@ export default function Search({
         <div className="release-tools">
           {writable && (
             <div role="group" aria-label="Search mode" className="release-modes">
-              <button disabled={sending} aria-pressed={!best} onClick={showAll}>
-                All releases
-              </button>
               <button
                 disabled={sending}
                 aria-pressed={best}
@@ -260,6 +258,9 @@ export default function Search({
                 }}
               >
                 Best match
+              </button>
+              <button disabled={sending} aria-pressed={!best} onClick={showAll}>
+                All releases
               </button>
             </div>
           )}
@@ -407,6 +408,18 @@ export default function Search({
                   <span> · for “{submitted.query}”</span>
                 )}
               </div>
+              {(filterCount > 0 || sort.key !== DEFAULT_SORT.key) && (
+                <button
+                  className="release-reset"
+                  disabled={sending}
+                  onClick={() => {
+                    setFilters(NO_FILTERS)
+                    setSort(DEFAULT_SORT)
+                  }}
+                >
+                  Reset
+                </button>
+              )}
               {refresh}
             </div>
             {(all.length > 1 || filterCount > 0) && (

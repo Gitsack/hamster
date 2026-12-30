@@ -45,6 +45,8 @@ def check_release_compare(page):
             if route.request.method=='POST':
                 posts.append((path,route.request.post_data_json))
             data=reply[path]
+            if data=='conflict':
+                return route.fulfill(status=409,json=dict(error='This item has a file.'))
             if data=='hold':
                 return held.append(route)
             return route.fulfill(json=data)
@@ -65,10 +67,15 @@ def check_release_compare(page):
     original=page.viewport_size
     try:
         reply['movies/'+river+'/releases']=answer(RIVER,['SlowDock'])
+        reply['movies/'+river+'/search']=dict(found=True,confirmToken='ok',client=dict(name='SABnzbd'),profile='HD-1080p',
+            release=RIVER[1],runnerUp=RIVER[0],sources=2,considered=5,eligible=4,reasons=[],skippedIndexers=['SlowDock'])
         by_grabs=['1080p.BluRay.x265','720p.WEB','1080p.WEB-DL','1080p.WEB-SWARM','1080p.WEBRip']
         for size,theme in ((dict(width=1280,height=845),'light'),(dict(width=375,height=812),'dark')):
             phone=size['width']<700
             start('Silver River',size,theme)
+            dialog.get_by_role('button',name='Confirm download').wait_for()
+            assert posts==[('movies/'+river+'/search',{})],posts
+            press('All releases')
             dialog.locator('.release-item').first.wait_for()
             ranked=names()
             sort=dialog.get_by_label('Sort releases')
@@ -98,12 +105,9 @@ def check_release_compare(page):
             assert not dialog.get_by_role('button',name='Reset',exact=True).count()
 
             # A match, its reasons and the list survive a change of tabs. Nothing is sent.
-            posts.clear()
             sort.select_option('grabs')
             press('Download '+RIVER[0]['title'])
             assert dialog.get_by_role('button',name='Cancel').evaluate('b=>b===document.activeElement')
-            reply['movies/'+river+'/search']=dict(found=True,confirmToken='ok',client=dict(name='SABnzbd'),profile='HD-1080p',
-                release=RIVER[1],runnerUp=RIVER[0],sources=2,considered=5,eligible=4,reasons=[],skippedIndexers=['SlowDock'])
             press('Best match')
             best=dialog.get_by_label('Best match',exact=True).last
             for text in ('Meets every rule of HD-1080p','97 grabs. The next best has 1,204',
@@ -116,6 +120,7 @@ def check_release_compare(page):
             press('Best match')
             dialog.get_by_role('button',name='Confirm download').wait_for()
             assert posts==[('movies/'+river+'/search',{})],posts
+            posts.clear()
             page.keyboard.press('Escape')
             dialog.wait_for(state='detached')
 
@@ -125,22 +130,24 @@ def check_release_compare(page):
                 reasons=[dict(reason='Web 720p is disabled in this profile',count=5)],
                 closest=[dict(RIVER[4],token=None,reason='Web 720p is disabled in this profile')])
             page.get_by_role('button',name='Find releases for Quiet Field').click()
-            press('Best match')
             dialog.get_by_role('heading',name='No release qualifies').wait_for()
             dialog.get_by_text('5 releases were found, but none can be downloaded with HD-1080p.').wait_for()
             dialog.get_by_role('heading',name='Closest alternatives').wait_for()
             check_width(page)
             press('Compare all releases')
             dialog.get_by_role('button',name='Download '+RIVER[4]['title']).wait_for()
+            posts.clear()
             page.keyboard.press('Escape')
             dialog.wait_for(state='detached')
 
         # A slow answer for one title never shows under the next.
         reply['movies/'+river+'/releases']='hold'
         page.get_by_role('button',name='Find releases for Silver River').click()
+        press('All releases')
         dialog.get_by_text('Searching indexers…').wait_for()
         page.keyboard.press('Escape')
         page.get_by_role('button',name='Find releases for Quiet Field').click()
+        press('All releases')
         dialog.locator('.release-item').wait_for()
         for route in held:
             route.fulfill(json=answer(RIVER))
@@ -151,6 +158,7 @@ def check_release_compare(page):
         # Silence from every indexer is not an empty result. Trying again recovers.
         reply['movies/'+river+'/releases']=answer([],['NewsHarbor','SlowDock'])
         page.get_by_role('button',name='Find releases for Silver River').click()
+        press('All releases')
         dialog.get_by_text('No indexer answered').wait_for()
         assert not dialog.get_by_text('No releases found').count()
         reply['movies/'+river+'/releases']=answer([])
@@ -164,6 +172,13 @@ def check_release_compare(page):
         dialog.get_by_label('Release name').fill('Silver River REMUX')
         assert len(names())==5
         dialog.get_by_text('for “Silver River 2022”').wait_for()
+        press('Close releases')
+
+        # A caller that does not know about an existing file still gets a new copy offered.
+        reply['movies/'+river+'/redownload']=reply['movies/'+river+'/search']
+        reply['movies/'+river+'/search']='conflict'
+        page.get_by_role('button',name='Find releases for Silver River').click()
+        dialog.get_by_text('Your existing file stays in place.',exact=False).wait_for()
     finally:
         page.unroute('**/api/v1/**',mock)
         page.emulate_media(color_scheme=None)

@@ -27,6 +27,8 @@ def check_episode_actions(page):
         if path.endswith('/releases'):
             searches.append((path,parse_qs(url.query)['q'][0]))
             return route.fulfill(json=dict(sources=1,results=[],clients=[],skippedIndexers=[]))
+        if path.endswith('/search'):
+            return route.fulfill(json=dict(found=False,sources=1,considered=0,skippedIndexers=[]))
         if path.startswith(prefix+'/') and route.request.method!='GET':
             body=route.request.post_data_json
             writes.append((route.request.method,path,body))
@@ -73,6 +75,7 @@ def check_episode_actions(page):
         button('Done managing episodes').click()
         button('Find releases for S02E01').click()
         dialog=page.locator('dialog.release-dialog')
+        dialog.get_by_role('button',name='All releases',exact=True).click()
         dialog.get_by_role('button',name='Refresh releases').wait_for()
         assert dialog.get_by_label('Episode',exact=True).input_value()=='second'
         assert searches==[(prefix+'/episodes/second/releases','Harbor Lights 2026 S02E01')]

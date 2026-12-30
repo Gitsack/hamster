@@ -33,7 +33,7 @@ export function BestMatch({
   ready,
   sending,
   setSending,
-  hasFile,
+  hasFile: listed,
   preference,
   setPreference,
   episodeName,
@@ -59,6 +59,9 @@ export function BestMatch({
   onCompare: () => void
 }) {
   const [options, setOptions] = useState(false)
+  // Set when the server knows of a file that the caller did not mention.
+  const [owned, setOwned] = useState(false)
+  const hasFile = owned || listed
   // The server previews a single episode, even for a whole show or season.
   const existing = seasons?.filter((s) => s.episodes.some((e) => e.hasFile && !e.downloading))
   const missing = seasons?.some((s) =>
@@ -121,16 +124,30 @@ export function BestMatch({
     running.current = ctrl
     setPending(true)
     try {
-      const data = await request<Proposal>(
-        path + endpoint,
-        {
-          qualityProfileId: preference.profile || undefined,
-          downloadClientId: preference.client || undefined,
-          q: query,
-        },
-        ctrl.signal
-      )
-      if (!ctrl.signal.aborted) setAnswer({ ...data, endpoint: path + endpoint })
+      const ask = (endpoint: string) =>
+        request<Proposal>(
+          path + endpoint,
+          {
+            qualityProfileId: preference.profile || undefined,
+            downloadClientId: preference.client || undefined,
+            q: query,
+          },
+          ctrl.signal
+        )
+      let used = endpoint
+      const data = await ask(endpoint).catch(async (e) => {
+        // Refused because the item has a file or is in the queue. A new copy settles which:
+        // it also refuses queued items. Both calls only preview.
+        const conflict = e instanceof ApiError && e.status === 409
+        if (!conflict || seasons || endpoint !== '/search') throw e
+        const copy = await ask('/redownload').catch(() => {
+          throw e
+        })
+        used = '/redownload'
+        if (!ctrl.signal.aborted) setOwned(true)
+        return copy
+      })
+      if (!ctrl.signal.aborted) setAnswer({ ...data, endpoint: path + used })
     } catch (e) {
       if (ctrl.signal.aborted) return
       setError(e instanceof Error ? e : new Error('Unable to check this item.'))
@@ -373,7 +390,7 @@ function Reasons({ title, list, good }: { title: string; list: string[]; good?: 
 
 /** Says which of the very different reasons for an empty tab applies. */
 function NoMatch({ answer, compare }: { answer: Proposal; compare: React.ReactNode }) {
-  const { sources, considered = 0, skippedIndexers, reasons = [], closest = [] } = answer
+  const { sources, considered = 0, skippedIndexers = [], reasons = [], closest = [] } = answer
   const silent = skippedIndexers.length > 0 && sources === skippedIndexers.length
   const title =
     sources === 0

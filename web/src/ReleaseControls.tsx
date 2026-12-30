@@ -1,8 +1,6 @@
 import { useId, useState } from 'react'
 import { ArrowDown, ArrowUp, SlidersHorizontal } from 'lucide-react'
 import {
-  DEFAULT_SORT,
-  NO_FILTERS,
   SORTS,
   activeFilters,
   resolutions,
@@ -92,18 +90,6 @@ export function ReleaseControls({
           <SlidersHorizontal />
           Filters{active > 0 && ' · ' + active}
         </button>
-        {(active > 0 || sort.key !== DEFAULT_SORT.key) && (
-          <button
-            className="release-reset"
-            disabled={disabled}
-            onClick={() => {
-              setFilters(NO_FILTERS)
-              setSort(DEFAULT_SORT)
-            }}
-          >
-            Reset
-          </button>
-        )}
       </div>
       <div className="release-filters" id={panel} data-open={open}>
         <input

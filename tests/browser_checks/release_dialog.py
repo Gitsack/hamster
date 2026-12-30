@@ -50,9 +50,13 @@ def check_release_dialog(page):
         dialog=page.locator('dialog.release-dialog')
         def press(name):
             dialog.get_by_role('button',name=name,exact=True).click()
+        # Best match is in front and searches alone. The list waits until it is opened.
+        dialog.get_by_role('button',name='Confirm download').wait_for()
+        assert posts==[(prefix+'/search',{})] and not searches
+        press('All releases')
         dialog.locator('.release-item').first.wait_for()
         assert searches==[(prefix+'/releases','Harbor Lights 2026')]
-        assert not dialog.get_by_role('checkbox').count() and not options and not posts
+        assert not dialog.get_by_role('checkbox').count() and not options and len(posts)==1
         check_width(page)
         episode=dialog.get_by_label('Episode',exact=True)
         with page.expect_request('**/episodes/1/releases?*'):
@@ -61,6 +65,7 @@ def check_release_dialog(page):
         dialog.locator('.release-item').first.wait_for()
         assert searches[-1]==(prefix+'/episodes/1b/releases','Harbor Lights 2026 S01E02')
         pending.pop().fulfill(json=dict(sources=1,results=[],clients=[],skippedIndexers=[]))
+        posts.clear()
         press('Edit search')
         query=dialog.get_by_label('Release name')
         query.fill('Other spelling')

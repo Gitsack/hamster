@@ -240,6 +240,10 @@ dialog.workspace.release-dialog {
 }
 .release-dialog .ws-head .icon {
   flex: none;
+  margin-right: -10px;
+}
+.release-dialog .release-view {
+  width: 100%;
 }
 .release-dialog .ws-body {
   flex: 0 1 auto;
