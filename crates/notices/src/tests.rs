@@ -567,3 +567,89 @@ async fn two_workers_send_one_push() -> Result<(), sqlx::Error> {
     assert_eq!((won, waited, lost), (1, true, 0));
     Ok(())
 }
+
+/// The only connection of the pool: its setting, and whether a transaction is still open.
+async fn left(app: &App) -> (String, bool) {
+    let mut conn = app.pool.acquire().await.unwrap();
+    // now() stands still inside a transaction.
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let row: (String, DateTime<Utc>) = sqlx::query_as("SELECT current_setting('jit'),now()")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        seen.push(row);
+    }
+    (seen[0].0.clone(), seen[0].1 == seen[1].1)
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL"]
+async fn only_the_notices_query_runs_without_jit() {
+    let app = app().await.unwrap();
+    let sam = app.user("sam@example.test").await;
+    app.ask(&sam, "movie", "1", None).await;
+    let clean = ("on".to_owned(), false);
+    let of_sam = || Scope {
+        user: Some(sam.id),
+        ..Scope::default()
+    };
+    app.sql("SET jit=on").await;
+    // The query itself reports the setting it runs with, in place of the title.
+    app.sql(
+        "ALTER TABLE recommendation_feedback RENAME TO asked;
+         CREATE TEMP VIEW recommendation_feedback AS SELECT id,user_id,media_type,external_id,action,
+             current_setting('jit') AS title,poster_url,genres,created_at FROM asked",
+    )
+    .await;
+    let mut conn = app.pool.acquire().await.unwrap();
+    assert_eq!(facts(&mut conn, of_sam()).await.unwrap()[0].title, "off");
+    drop(conn);
+    assert_eq!(left(&app).await, clean);
+    app.call(&sam, "GET", "/me/notices", Value::Null, 200).await;
+    assert_eq!(left(&app).await, clean);
+
+    // Inside the caller's transaction only the setting goes back, not the caller's work.
+    let jit = "SELECT current_setting('jit')";
+    let mut tx = app.pool.begin().await.unwrap();
+    sqlx::query("UPDATE users SET full_name='Sam'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(facts(&mut tx, of_sam()).await.unwrap()[0].title, "off");
+    let now: String = sqlx::query_scalar(jit).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(now, "on");
+    tx.commit().await.unwrap();
+    assert_eq!(left(&app).await, clean);
+    let name: String = sqlx::query_scalar("SELECT full_name FROM users")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(name, "Sam");
+
+    // A request that is given up while the query runs.
+    app.sql(
+        "CREATE OR REPLACE TEMP VIEW recommendation_feedback AS SELECT id,user_id,media_type,external_id,action,
+             current_setting('jit')||pg_sleep(1) AS title,poster_url,genres,created_at FROM asked",
+    )
+    .await;
+    let slow = app.call(&sam, "GET", "/me/notices", Value::Null, 200);
+    let given_up = tokio::time::timeout(std::time::Duration::from_millis(300), slow).await;
+    assert!(given_up.is_err());
+    assert_eq!(left(&app).await, clean);
+
+    // A query that fails, by itself and in the caller's transaction.
+    app.sql("DROP VIEW recommendation_feedback").await;
+    let mut conn = app.pool.acquire().await.unwrap();
+    assert!(facts(&mut conn, of_sam()).await.is_err());
+    drop(conn);
+    assert_eq!(left(&app).await, clean);
+    app.call(&sam, "GET", "/me/notices", Value::Null, 200).await;
+    assert_eq!(left(&app).await, clean);
+    let mut tx = app.pool.begin().await.unwrap();
+    assert!(facts(&mut tx, of_sam()).await.is_err());
+    let now: String = sqlx::query_scalar(jit).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(now, "on");
+    drop(tx);
+    assert_eq!(left(&app).await, clean);
+}

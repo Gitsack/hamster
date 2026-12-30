@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use hamster_auth::User;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -97,12 +97,20 @@ struct Scope {
 }
 
 async fn facts(conn: &mut PgConnection, scope: Scope) -> Result<Vec<Facts>, sqlx::Error> {
+    // PostgreSQL overestimates this query in a large library and spends far longer compiling
+    // it than running it. The setting ends with the rollback: of the transaction, or of the
+    // savepoint when the caller has one open. A commit would pass it on to the caller's.
+    let mut tx = conn.begin().await?;
+    sqlx::query("SET LOCAL jit=off").execute(&mut *tx).await?;
     let rows = sqlx::query_scalar::<_, Value>(FACTS)
         .bind(scope.user)
         .bind(scope.request)
         .bind(scope.devices)
-        .fetch_all(conn)
-        .await?;
+        .fetch_all(&mut *tx)
+        .await;
+    let ended = tx.rollback().await;
+    let rows = rows?;
+    ended?;
     rows.into_iter()
         .map(|row| serde_json::from_value(row).map_err(|e| sqlx::Error::Decode(Box::new(e))))
         .collect()
