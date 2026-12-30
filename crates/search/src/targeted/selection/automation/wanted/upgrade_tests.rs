@@ -1,6 +1,35 @@
 //! Automatic upgrades of files that Hamster saved a quality for. Indexer and client are mocks.
 use super::*;
 
+/// Independent of the tags that scoring knows: whatever turns one of the possible sources into
+/// another, the others must not decide alone.
+#[test]
+fn an_unexpected_source_leaves_the_file_unknown() {
+    let order = [2, 5, 7];
+    let read = |poor: &str| {
+        readings("The.Harbor.Cam.2026.1080p.mkv", |name| {
+            let source = ["BluRay", "WEB", "HDTV"]
+                .into_iter()
+                .find(|source| name.starts_with(source));
+            let quality = match source {
+                Some(source) if source == poor => json!({"source":"CAM","resolution":"1080p"}),
+                Some("BluRay") => {
+                    json!({"source":"BluRay","resolution":"1080p","name":"Bluray 1080p"})
+                }
+                Some("WEB") => json!({"source":"WEB","resolution":"1080p","name":"Web 1080p"}),
+                Some(_) => json!({"source":"HDTV","resolution":"1080p","name":"HDTV 1080p"}),
+                None => json!({"resolution":"1080p","name":"Web 1080p"}),
+            };
+            json!({"quality":quality})
+        })
+    };
+    assert_eq!(read("").len(), 3);
+    for poor in ["BluRay", "WEB", "HDTV"] {
+        assert!(below_cutoff(&order, &read(poor), 2).is_none(), "{poor}");
+        assert!(read(poor).is_empty(), "{poor}");
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
 async fn a_guessed_source_never_replaces_a_file() -> Result<(), sqlx::Error> {
@@ -100,6 +129,7 @@ async fn a_guessed_source_never_replaces_a_file() -> Result<(), sqlx::Error> {
         const BLURAY_1080P: usize = 2;
         const WEB_1080P: usize = 5;
         const HDTV_1080P: usize = 7;
+        const BLURAY_720P: usize = 3;
         const WEB_720P: usize = 6;
         const HDTV_720P: usize = 8;
         configured(true).await;
@@ -127,6 +157,21 @@ async fn a_guessed_source_never_replaces_a_file() -> Result<(), sqlx::Error> {
             ("North.Harbor.2024.720p.x264.mkv", WEB_720P, false),
             ("North.Harbor.2024.720p.x264.mkv", BLURAY_1080P, true),
             ("North Harbor (2024).mkv", BLURAY_1080P, false),
+            // A title that can be read as a poor source leaves the file unknown.
+            (
+                "The.Harbor.Cam.2026.1080p.x264-GRP.mkv",
+                BLURAY_1080P,
+                false,
+            ),
+            ("The.Harbor.Cam.2026.1080p.x264-GRP.mkv", WEB_1080P, false),
+            ("The.Screener.2026.720p.x264-GRP.mkv", BLURAY_720P, false),
+            ("The.Screener.2026.720p.x264-GRP.mkv", WEB_720P, false),
+            ("The.Screener.2026.720p.x264-GRP.mkv", BLURAY_1080P, false),
+            (
+                "The.Harbor.Cam.2026.1080p.WEB-DL.x264-GRP.mkv",
+                WEB_1080P,
+                false,
+            ),
         ] {
             let sent = upgrade(file, cutoff, true).await;
             assert_eq!(sent, upgraded, "{section}: {file}, cutoff {cutoff}");

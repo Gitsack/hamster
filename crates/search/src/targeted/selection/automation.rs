@@ -408,7 +408,8 @@ fn quality_order(items: &Value) -> Vec<u64> {
 }
 /// What a file can be, from its saved quality or else its name. Without a source, scoring would
 /// guess Web or HDTV, and a guess must never replace a file. So a saved "1080p" is unknown, and
-/// a file name without a source counts as every one it could be.
+/// a file name without a source counts as every one it could be. If scoring reads any of these as
+/// another source, such as "Cam" in a title, the rest prove nothing and the file is unknown.
 fn readings(file: &str, mut evaluate: impl FnMut(&str) -> Value) -> Vec<Value> {
     if matches!(file, "2160p" | "1080p" | "720p" | "480p") {
         return vec![];
@@ -418,11 +419,18 @@ fn readings(file: &str, mut evaluate: impl FnMut(&str) -> Value) -> Vec<Value> {
     if !quality["source"].is_null() || quality["resolution"].is_null() {
         return vec![read];
     }
-    ["BluRay", "WEB", "HDTV"]
-        .iter()
-        .map(|source| evaluate(&format!("{source}.{file}")))
-        .filter(|read| !read["quality"]["name"].is_null())
-        .collect()
+    let mut reads = vec![];
+    for source in ["BluRay", "WEB", "HDTV"] {
+        let read = evaluate(&format!("{source}.{file}"));
+        if read["quality"]["source"] != source {
+            return vec![];
+        }
+        // Not every source exists at every resolution, such as HDTV at 2160p.
+        if !read["quality"]["name"].is_null() {
+            reads.push(read);
+        }
+    }
+    reads
 }
 /// The best position a file can have, when the profile places it after the cutoff in any case.
 fn below_cutoff<'a>(

@@ -62,7 +62,7 @@ The worker copies the original into a staging file, rechecks source identity and
 
 Importing a movie or episode saves the quality stated by its release name, because the library file is renamed. The download linked to the file supplies that name, including season packs. If it does not state a source, the original file name is used when that one does. **Link in place** uses the file name only. **Files** shows the result with the name it was read from. Nothing is measured, and a name without a source keeps only its resolution, such as `1080p`.
 
-Files imported before this was added, and names that state neither, have no recorded quality. When a profile allows upgrades, a saved quality without a source never starts one. A file without a saved quality is judged by its name, and one that states no source only counts as below the cutoff when every source at that resolution is. The saved quality also fills `{quality}` in naming patterns, the storage report, and the comparison used when a profile allows upgrades.
+Files imported before this was added, and names that state neither, have no recorded quality. When a profile allows upgrades, a saved quality without a source never starts one. A file without a saved quality is judged by its name, and one that states no source only counts as below the cutoff when every source at that resolution is. If its title can be read as a poor source, such as `Cam`, it stays unknown and is never upgraded automatically. The saved quality also fills `{quality}` in naming patterns, the storage report, and the comparison used when a profile allows upgrades.
 
 ## Background scans and completed transfers
 
