@@ -1,5 +1,6 @@
 from browser_helpers import check_width
 
+EXPECTED_ERRORS=[('http://127.0.0.1:43337/api/v1/movies/00000000-0000-0000-0000-000000000001/search',409)]
 GIB=1024**3
 FILMS=[dict(id=f'00000000-0000-0000-0000-00000000000{n}',title=title,year=2022,hasFile=False,requested=True)
        for n,title in ((1,'Silver River'),(2,'Quiet Field'))]
