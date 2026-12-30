@@ -15,6 +15,7 @@ import {
 } from './releases'
 import { BestMatch, type Preference } from './BestMatch'
 import { ReleaseColumns, ReleaseControls } from './ReleaseControls'
+import { focusResult } from './focusResult'
 import { ReleaseMetrics, ReleaseQuality, ReleaseTitle } from './ReleaseFacts'
 import './search.css'
 
@@ -172,8 +173,11 @@ export default function Search({
     for (const key of ['activity', 'activityCounts', 'dashboard-queue'])
       void cache.invalidateQueries({ queryKey: [key] })
   }
+  // Set at once, so a second press before the next render sends nothing.
+  const grabbing = useRef(false)
   async function grab() {
-    if (!chosen || !client || busy || sending || !writable) return
+    if (!chosen || !client || busy || sending || grabbing.current || !writable) return
+    grabbing.current = true
     setSending(true)
     setError('')
     try {
@@ -195,6 +199,7 @@ export default function Search({
       setChosen('')
     } finally {
       setSending(false)
+      grabbing.current = false
     }
   }
   const all = result?.results ?? []
@@ -234,6 +239,10 @@ export default function Search({
   useEffect(() => {
     if (chosen) confirming.current?.focus()
   }, [chosen])
+  const added = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    if (queued.length) focusResult(added.current)
+  }, [queued])
   function cancel(title: string) {
     setChosen('')
     requestAnimationFrame(() =>
@@ -505,7 +514,12 @@ export default function Search({
                     {!writable ? null : !token ? (
                       <small className="release-action">External link</small>
                     ) : queued.includes(r.title) ? (
-                      <span role="status" className="release-action release-queued">
+                      <span
+                        role="status"
+                        className="release-action release-queued"
+                        ref={r.title === queued.at(-1) ? added : undefined}
+                        tabIndex={-1}
+                      >
                         <Check />
                         Queued
                       </span>

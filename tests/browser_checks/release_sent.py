@@ -1,0 +1,153 @@
+from urllib.parse import parse_qs, urlsplit
+
+from browser_helpers import check_width
+
+BASE = 'http://127.0.0.1:43337/'
+TITLE = 'Harbor.Lights.S01E02.1080p.WEB-NEW'
+ITEM = 'tvshows/show/episodes/back'
+
+
+def check_release_sent(page):
+    """Sending removes the pressed button, so the focus goes to the result, unless the person has
+    moved on or closed the dialog. However often it is pressed, one release is sent."""
+    failed = dict(id='one', title='Old', status='failed', severity='error', errorMessage='Torrent failed', episodeId='back',
+                  completedAt='2026-03-15T13:00:00Z', downloadClient='Attic',
+                  media=dict(tvShowId='show', tvShowTitle='Harbor Lights', seasonNumber=1, episodeNumber=2, episodeTitle='Back'))
+    release = dict(title=TITLE, token='pick', protocol='torrent', indexer='Pier', size=2**31, grabs=12, seeders=30, score=995,
+                   accepted=True, rejections=[],
+                   quality=dict(name='Web 1080p', resolution='1080p', codec='x264', hdr=None, audioCodec=None, languages=[]))
+    sent, held = [], []
+
+    def mock(route):
+        url = urlsplit(route.request.url)
+        path = url.path.removeprefix('/api/v1/')
+        body = route.request.post_data_json if route.request.method == 'POST' else None
+        if path == 'capabilities':
+            data = dict(writable=True, jobs=True, media=['tv'])
+        elif path == 'activity/counts':
+            data = dict(active=0, importing=0, failed=1, failedRoutine=0, archived=0, stuckImporting=0, unmatchedPending=0,
+                        unreachable=[], stalled=0)
+        elif path == 'queue':
+            data = []
+        elif path == 'queue/history':
+            found = [failed] if 'failed' in parse_qs(url.query).get('status', []) else []
+            data = dict(data=found, meta=dict(lastPage=1, currentPage=1, total=len(found)))
+        elif path == 'tvshows/show':
+            data = dict(id='show', title='Harbor Lights', seasons=[dict(seasonNumber=1, episodes=[
+                dict(id='back', episodeNumber=2, title='Back', requested=True, hasFile=False, downloading=False)])])
+        elif path == ITEM + '/search' and 'confirmToken' not in body:
+            data = dict(found=True, confirmToken='best', client=dict(name='Attic'), profile='HD', release=release, sources=1,
+                        considered=1, eligible=1, reasons=[], skippedIndexers=[], episodeId='back')
+        elif path == ITEM + '/releases':
+            data = dict(sources=1, skippedIndexers=[], hasFile=False, results=[release],
+                        clients=[dict(id='attic', name='Attic', protocol='torrent')])
+        elif path in (ITEM + '/search', ITEM + '/download'):
+            # Answered by the test, so that something can happen while it is sending.
+            sent.append((path, body))
+            held.append(route)
+            return None
+        else:
+            return route.fallback()
+        route.fulfill(json=data)
+
+    page.route('**/api/v1/**', mock)
+    dialog = page.locator('dialog.release-dialog')
+    opener = page.get_by_role('button', name='Choose a release · Harbor Lights · S01E02 · Back', exact=True)
+    close = dialog.get_by_role('button', name='Close releases')
+    sending = dialog.get_by_role('button', name='Sending…', exact=True)
+    at = lambda place: place.evaluate('e => e === document.activeElement')
+
+    def tab_to(place):
+        for _ in range(25):
+            page.keyboard.press('Tab')
+            if at(place):
+                return
+        raise AssertionError(page.evaluate('document.activeElement.outerHTML'))
+
+    def answer():
+        # The reply is in and the screen has settled.
+        with page.expect_response(lambda r: r.url.endswith(sent[-1][0])):
+            held.pop().fulfill(json=dict(success=True))
+        page.wait_for_timeout(150)
+
+    def best():
+        button = dialog.get_by_role('button', name='Confirm download', exact=True)
+        button.wait_for()
+        return button, dialog.get_by_role('status').filter(has_text='Added to queue.'), (ITEM + '/search', dict(confirmToken='best'))
+
+    def listed():
+        dialog.get_by_role('button', name='All releases', exact=True).click()
+        dialog.get_by_role('button', name='Download ' + TITLE).click()
+        button = dialog.get_by_role('button', name='Add to queue', exact=True)
+        button.wait_for()
+        return button, dialog.get_by_role('status').filter(has_text='Queued'), (
+            ITEM + '/download', dict(token='pick', downloadClientId='attic', overrideProfile=False))
+
+    for width, height, theme in ((320, 640, 'dark'), (1280, 844, 'light')):
+        page.set_viewport_size(dict(width=width, height=height))
+        page.emulate_media(color_scheme=theme)
+        page.goto(BASE + f'?qa=release-sent-{width}#/tools/activity/failed')
+        for tab in (best, listed):
+            def start():
+                sent.clear()
+                opener.focus()
+                page.keyboard.press('Enter')
+                button, result, call = tab()
+                tab_to(button)
+                page.keyboard.press('Enter')
+                page.keyboard.press('Enter')
+                sending.wait_for()
+                assert sent == [call], sent
+                return result
+
+            # Waiting for the answer: the result takes over, on screen, and Tab goes on from there.
+            result = start()
+            answer()
+            assert at(result), page.evaluate('document.activeElement.outerHTML')
+            box = result.bounding_box()
+            assert box['y'] >= 0 and box['y'] + box['height'] <= height and box['x'] + box['width'] <= width, box
+            check_width(page)
+            page.keyboard.press('Enter')
+            page.keyboard.press('Shift+Tab')
+            assert page.evaluate("!!document.activeElement.closest('dialog.release-dialog')") and not at(result)
+            page.keyboard.press('Escape')
+            dialog.wait_for(state='detached')
+            assert at(opener) and len(sent) == 1, sent
+
+            # Escape from the result itself.
+            result = start()
+            answer()
+            assert at(result)
+            page.keyboard.press('Escape')
+            dialog.wait_for(state='detached')
+            assert at(opener) and len(sent) == 1, sent
+
+            # Moved on while it was sending.
+            result = start()
+            tab_to(close)
+            answer()
+            result.wait_for()
+            assert at(close) and len(sent) == 1, sent
+            page.keyboard.press('Enter')
+            dialog.wait_for(state='detached')
+            assert at(opener)
+
+            # Closed while it was sending. The late answer changes nothing.
+            start()
+            page.keyboard.press('Escape')
+            dialog.wait_for(state='detached')
+            assert at(opener)
+            answer()
+            assert at(opener) and len(sent) == 1, sent
+
+            # Two presses in the same moment, before the button can be disabled.
+            page.keyboard.press('Enter')
+            sent.clear()
+            tab()[0].evaluate('e => { e.click(); e.click() }')
+            sending.wait_for()
+            page.wait_for_timeout(100)
+            assert len(sent) == 1, sent
+            answer()
+            page.keyboard.press('Escape')
+            dialog.wait_for(state='detached')
+    page.emulate_media(color_scheme=None)

@@ -21,6 +21,7 @@ import {
   whyItWins,
   type Proposal,
 } from './releases'
+import { focusResult } from './focusResult'
 import { ReleaseMetrics, ReleaseQuality, ReleaseTitle } from './ReleaseFacts'
 
 export type Season = {
@@ -108,6 +109,9 @@ export function BestMatch({
   const [pending, setPending] = useState(false)
   const running = useRef<AbortController>(undefined)
   const started = useRef(false)
+  // Set at once, so a second press before the next render sends nothing.
+  const confirmed = useRef(false)
+  const added = useRef<HTMLParagraphElement>(null)
   function useOptions(key: string) {
     return useQuery({
       queryKey: ['admin', key],
@@ -170,7 +174,8 @@ export function BestMatch({
     }
   }
   async function confirm() {
-    if (!answer || sending) return
+    if (!answer || sending || confirmed.current) return
+    confirmed.current = true
     setSending(true)
     setError(undefined)
     try {
@@ -183,6 +188,7 @@ export function BestMatch({
       // The confirmation works once, whatever happened.
       setAnswer(undefined)
       setSending(false)
+      confirmed.current = false
     }
   }
   useEffect(() => {
@@ -197,6 +203,9 @@ export function BestMatch({
     },
     []
   )
+  useEffect(() => {
+    if (queued) focusResult(added.current)
+  }, [queued])
   const compare = (
     <button disabled={sending} onClick={onCompare}>
       <List />
@@ -311,7 +320,7 @@ export function BestMatch({
         </div>
       )}
       {queued && (
-        <p role="status" className="best-queued">
+        <p role="status" className="best-queued" ref={added} tabIndex={-1}>
           <Check />
           <span>
             <strong>Added to queue.</strong> Follow progress in Activity.
