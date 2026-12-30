@@ -111,7 +111,7 @@ function Setup({
       {list.error && <p role="alert">{list.error.message}</p>}
       {list.data && !list.data.roots.length ? (
         <p>
-          Add a library folder for movies or TV shows in <a href="#/tools/library">Settings</a>{' '}
+          Add a library folder for movies or TV shows in <a href="#/tools/media">Settings</a>{' '}
           first.
         </p>
       ) : (
@@ -190,7 +190,7 @@ function NoKey() {
       <CircleAlert aria-hidden />
       <span>
         Without a TMDB key only titles already in your library are matched. Add one in{' '}
-        <a href="#/tools/library">Settings → Media → Libraries</a>.
+        <a href="#/tools/media">Settings → Media → Libraries</a>.
       </span>
     </p>
   )
