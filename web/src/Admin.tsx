@@ -378,10 +378,12 @@ function Editor({
     if (profile) {
       body.items = items
       body.upgradeAllowed = form.has('upgradeAllowed')
-      if (video)
+      if (video) {
         body.minSizesMb = Object.fromEntries(
           resolutions.map((r) => [r, Number(form.get('minSize-' + r)) || null])
         )
+        for (const r of resolutions) delete body['minSize-' + r]
+      }
     }
     if (indexer || isClient) body.enabled = form.has('enabled')
     if (isClient) {
