@@ -8,7 +8,13 @@ import { link, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } f
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const film = (id, title, year) => ({ id, title, release_date: year + '-05-01', overview: 'Invented.' })
+const film = (id, title, year) => ({
+  id,
+  title,
+  release_date: year + '-05-01',
+  overview: 'Invented.',
+  imdb_id: 'tt' + id,
+})
 const films = [
   film(910001, 'Ashen Quay', 2012),
   film(910002, 'Twin Ferns', 1998),
@@ -26,6 +32,8 @@ const films = [
   film(910013, 'Plain Harvest', 2022),
   film(910014, 'Paper Comet', 2018),
   film(910015, 'Paper Comet', 2018),
+  film(910016, 'Velvet Anchor', 2015),
+  film(910017, 'Copper Kite', 2015),
 ]
 const shows = [
   { id: 920001, name: 'Tidal Row', first_air_date: '2014-02-02', overview: 'Invented.' },

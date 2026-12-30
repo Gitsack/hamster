@@ -307,6 +307,19 @@ async fn revert(conn: &mut PgConnection, title: &Added) -> Result<(), Error> {
         .execute(&mut *conn)
         .await
         .map_err(db)?;
+    if file == "movie" {
+        // It goes with the movie, and import lists may know nothing else. See leftover.rs.
+        sqlx::query(
+            "UPDATE folder_check_titles t SET snapshot=t.snapshot||jsonb_build_object('imdb',m.imdb_id)
+             FROM movies m WHERE m.id=$1 AND m.imdb_id IS NOT NULL
+                AND t.id IN (SELECT title_id FROM folder_check_files WHERE id=ANY($2))",
+        )
+        .bind(title.library_id)
+        .bind(title.files.iter().map(|f| f.id).collect::<Vec<_>>())
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    }
     if title.created {
         sqlx::query(&format!("DELETE FROM {table} WHERE id=$1"))
             .bind(title.library_id)

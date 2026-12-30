@@ -60,6 +60,8 @@ struct Target {
     imdb: Option<String>,
     title: Option<String>,
     year: Option<i32>,
+    /// Checked titles with the same IMDb ID.
+    same: Vec<Uuid>,
 }
 
 impl Target {
@@ -73,6 +75,7 @@ impl Target {
             imdb: sought.imdb.map(str::to_owned),
             title: sought.title.map(str::to_owned),
             year: sought.year,
+            same: Vec::new(),
         };
         // A page or a request may only know the library ID.
         if let Some(id) = sought.id.and_then(|id| Uuid::parse_str(id).ok()) {
@@ -98,16 +101,17 @@ impl Target {
 
     /// Some(true) if this is the undone title, Some(false) if nobody can tell.
     fn is(&self, undone: &Undone) -> Option<bool> {
-        let (_, tmdb, library, title, year) = undone;
-        if [tmdb, library]
-            .into_iter()
-            .flatten()
-            .any(|id| self.ids.contains(id))
+        let (id, tmdb, library, imdb, title, year) = undone;
+        if self.same.contains(id)
+            || [tmdb, library]
+                .into_iter()
+                .flatten()
+                .any(|id| self.ids.contains(id))
         {
             return Some(true);
         }
         // Two films with IDs of their own are different, whatever they are called.
-        if self.tmdb.is_some() && tmdb.is_some() {
+        if (self.tmdb.is_some() && tmdb.is_some()) || (self.imdb.is_some() && imdb.is_some()) {
             return None;
         }
         let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
@@ -117,9 +121,10 @@ impl Target {
     }
 }
 
-/// Check title, TMDB ID, library ID, title and year.
+/// Check title, TMDB ID, library ID, IMDb ID in the library, title and year.
 type Undone = (
     Uuid,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -164,6 +169,40 @@ async fn identify(pool: &PgPool, targets: &mut [Target], years: &[Option<i32>]) 
             }
         }
     }
+}
+
+/// Without an answer from TMDB, an IMDb ID can still be known here: the library had it when
+/// the addition was undone, or the path names it, such as `Ember (2016) {imdb-tt12}`. A path
+/// with two different ones proves nothing. Most movies have neither.
+async fn recall(pool: &PgPool, targets: &mut [Target]) -> Result<(), Error> {
+    let open = |target: &Target| target.tmdb.is_none() && target.imdb.is_some();
+    let wanted: Vec<_> = targets
+        .iter()
+        .filter(|t| open(t))
+        .map(|t| &t.imdb)
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let known: Vec<(String, Uuid, Option<String>)> =
+        sqlx::query_as(include_str!("leftover_imdb.sql"))
+            .bind(wanted)
+            .fetch_all(pool)
+            .await
+            .map_err(db)?;
+    for target in targets.iter_mut().filter(|t| open(t)) {
+        let same = known
+            .iter()
+            .filter(|(imdb, ..)| Some(imdb) == target.imdb.as_ref());
+        let (titles, mut tmdb): (Vec<_>, Vec<_>) = same.map(|(_, id, tmdb)| (*id, tmdb)).unzip();
+        tmdb.dedup();
+        if let [Some(id)] = tmdb.as_slice() {
+            target.ids.push(id.clone());
+            target.tmdb = Some(id.clone());
+        }
+        target.same = titles;
+    }
+    Ok(())
 }
 
 /// None if no file is left, or if the folder is there and the files are not. `kind` is
@@ -213,20 +252,35 @@ pub async fn leftovers(
     for sought in sought {
         targets.push(Target::new(pool, section == "movies", sought).await?);
     }
-    identify(pool, &mut targets, &years).await;
-    let undone: Vec<Undone> = sqlx::query_as(
-        "SELECT t.id,t.snapshot->>'tmdb',t.library_id::text,t.snapshot->>'title',(t.snapshot->>'year')::integer
+    if section == "movies" {
+        identify(pool, &mut targets, &years).await;
+        recall(pool, &mut targets).await?;
+    }
+    let mut undone: Vec<Undone> = sqlx::query_as(
+        "SELECT t.id,t.snapshot->>'tmdb',t.library_id::text,t.snapshot->>'imdb',t.snapshot->>'title',(t.snapshot->>'year')::integer
          FROM folder_check_titles t WHERE t.section=$1
             AND EXISTS(SELECT FROM folder_check_files f WHERE f.title_id=t.id AND f.state='undone')
-            AND (t.snapshot->>'tmdb'=ANY($2) OR t.library_id::text=ANY($2)
+            AND (t.id=ANY($4) OR t.snapshot->>'tmdb'=ANY($2) OR t.library_id::text=ANY($2)
                 OR lower(trim(t.snapshot->>'title')) IN (SELECT lower(trim(x)) FROM unnest($3::text[]) x))",
     )
     .bind(section)
     .bind(targets.iter().flat_map(|t| t.ids.clone()).collect::<Vec<_>>())
     .bind(targets.iter().filter_map(|t| t.title.clone()).collect::<Vec<_>>())
+    .bind(targets.iter().flat_map(|t| t.same.clone()).collect::<Vec<_>>())
     .fetch_all(pool)
     .await
     .map_err(db)?;
+
+    // Several checks can hold the same film, and only one of them its IMDb ID.
+    let known: HashMap<_, _> = undone
+        .iter()
+        .filter_map(|(_, tmdb, _, imdb, ..)| Some((tmdb.clone()?, imdb.clone()?)))
+        .collect();
+    for (_, tmdb, _, imdb, ..) in &mut undone {
+        if imdb.is_none() {
+            *imdb = tmdb.as_ref().and_then(|id| known.get(id)).cloned();
+        }
+    }
 
     let mut files: Vec<(bool, Vec<Row>)> = Vec::new();
     for (target, sought) in targets.iter().zip(sought) {

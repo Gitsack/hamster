@@ -28,10 +28,10 @@ export async function checkListUndo(api, db, env, viewer, admin) {
   for (const film of undone) await place(film)
   // Keeps the storage recognizable while everything else is away.
   await writeFile(join(folder, 'Shelf note.mkv'), 'invented')
-  const ids = [...undone, harvest, twin].map(([id]) => id)
+  const ids = [...undone, harvest, twin, ['910016'], ['910017']].map(([id]) => id)
   const clear = () =>
     db.query(
-      "DELETE FROM movies WHERE root_folder_id=$1 OR tmdb_id=ANY($2) OR imdb_id LIKE 'tt9100%'",
+      "DELETE FROM movies WHERE root_folder_id=$1 OR tmdb_id=ANY($2) OR imdb_id ~ '^tt9[19]00'",
       [root, ids]
     )
   const {
@@ -252,20 +252,91 @@ export async function checkListUndo(api, db, env, viewer, admin) {
     )
     await clear()
 
+    // Two more files. One names its IMDb ID, and one names two.
+    const [anchor, kite] = [
+      ['910016', 'Velvet Anchor', 2015],
+      ['910017', 'Copper Kite', 2015],
+    ]
+    const tagged = 'Velvet Anchor (2015) {imdb-tt910016}/Velvet Anchor [IMDBID=TT910016].mkv'
+    const doubtful = 'Copper Kite (2015) {imdb-tt910017}/Copper Kite {imdb-tt910099}.mkv'
+    for (const file of [tagged, doubtful]) {
+      await mkdir(dirname(join(folder, file)), { recursive: true })
+      await writeFile(join(folder, file), 'invented ' + file)
+      await utimes(join(folder, file), aged, aged)
+    }
+    disk = await tree()
+    const known = await add()
+    const entry = async (title) =>
+      (await db.query('SELECT id FROM movies WHERE root_folder_id=$1 AND title=$2', [root, title]))
+        .rows[0].id
+    await api(`movies/${await entry('Paper Comet')}/refresh`, {})
+    await undo(known)
+    assert.deepEqual(await library(), {})
+
     // TMDB does not know the ID or does not answer. Title and year are only a hint then.
-    const stranger = ['777', 'Paper Comet', 2018]
+    const stranger = ['777', 'Copper Kite', 2015]
     for (const broken of ['', 'find']) {
       breakLookup(broken)
       result = await sync('imdb', [stranger, harvest])
-      assert.deepEqual(held(result), ['Paper Comet present unsure'])
-      assert.deepEqual(await library(), { 'Paper Comet': 'calm', 'Plain Harvest': 'wanted' })
+      assert.deepEqual(held(result), ['Copper Kite present unsure'])
+      assert.deepEqual(await library(), { 'Copper Kite': 'calm', 'Plain Harvest': 'wanted' })
       assert.equal((await question(result.held[0].id)).unsure, true)
       await clear()
-      result = await sync('imdb', [['778', 'Paper Comet', 2017]])
+      result = await sync('imdb', [['778', 'Copper Kite', 2017]])
       assert.deepEqual([result.itemsAdded, result.held], [1, []], 'Another year is another film')
       await clear()
     }
     breakLookup('')
+
+    // During an outage only an ID that is known here can tell that a film with another title is
+    // the undone one: from the library, if its metadata was refreshed, or from the path.
+    const other = ([id, , year], title) => [id, title, year]
+    breakLookup('find')
+    const abroad = [
+      other(comet, 'Papierkomet'),
+      other(anchor, 'Samtanker'),
+      other(kite, 'Kupferdrachen'),
+      other(orchard, 'Langsamer Garten'),
+      ['990001', 'Tin Harbor', 2018],
+      ['990002', 'Slow Tram', 2015],
+      twin,
+    ]
+    result = await sync('imdb', abroad)
+    assert.deepEqual(held(result), [
+      'Langsamer Garten present sure',
+      'Papierkomet present sure',
+      'Samtanker present sure',
+    ])
+    const outage = {
+      Papierkomet: 'calm',
+      Samtanker: 'calm',
+      // Its ID is from an entry of the list above, which had the file for a while.
+      'Langsamer Garten': 'calm',
+      // Nothing here says for sure which film this is.
+      Kupferdrachen: 'wanted',
+      // Unrelated films of the same years, and one with title and year of an undone film.
+      'Tin Harbor': 'wanted',
+      'Slow Tram': 'wanted',
+      'Paper Comet': 'wanted',
+    }
+    assert.deepEqual(await library(), outage)
+    assert.equal((await question(await entry('Samtanker'))).state, 'present')
+    assert.equal(await question(await entry('Paper Comet')), null)
+
+    // TMDB is back. A sync changes nothing, and the files go to the entries of the list.
+    breakLookup('')
+    result = await sync('imdb', abroad)
+    assert.deepEqual([result.itemsAdded, result.itemsExisting, result.held], [0, 7, []])
+    assert.deepEqual(await library(), outage)
+    const back = await add()
+    const after = await library()
+    assert.deepEqual(
+      [after.Papierkomet, after.Samtanker, after['Paper Comet']],
+      ['file', 'file', 'wanted']
+    )
+    assert.equal(after['Velvet Anchor'], undefined, 'There must be one entry')
+    await undo(back)
+    await clear()
 
     // All lists at once say the same. Members get neither the sync nor names.
     await prepare('simkl', [comet])
