@@ -1,5 +1,5 @@
 //! What each user has finished. Playback marks titles by file, people by title.
-use crate::personal::problem;
+use crate::personal::{GONE, Refused, problem};
 use axum::{
     Extension, Json, Router,
     extract::{Path, State},
@@ -10,6 +10,7 @@ use hamster_auth::User;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Credits count as watched, as in Plex and Jellyfin.
@@ -83,12 +84,12 @@ async fn change(
     State(pool): State<PgPool>,
     Extension(user): Extension<User>,
     Json(change): Json<Change>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, Refused> {
     if change.user_id != user.id {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
     if change.ids.is_empty() || change.ids.len() > LIMIT {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     let (kind, table, files) = match change.kind {
         Kind::Movie => (
@@ -103,14 +104,30 @@ async fn change(
              UNION SELECT episode_file_id FROM episodes WHERE id=ANY($2)",
         ),
     };
-    let mut tx = pool.begin().await.map_err(problem)?;
+    let mut tx = pool.begin().await?;
+    let titles: Vec<Uuid> = match change.kind {
+        Kind::Movie => change.ids.clone(),
+        Kind::Episode => {
+            sqlx::query_scalar("SELECT DISTINCT tv_show_id FROM episodes WHERE id=ANY($1)")
+                .bind(&change.ids)
+                .fetch_all(&mut *tx)
+                .await?
+        }
+    };
+    hamster_playback::turns::save(&mut tx, &titles).await?;
     let known: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE id=ANY($1)"))
         .bind(&change.ids)
         .fetch_one(&mut *tx)
-        .await
-        .map_err(problem)?;
+        .await?;
     if known == 0 {
-        return Err(StatusCode::NOT_FOUND);
+        return Err(GONE);
+    }
+    // Part of a selection must not be dropped without a word.
+    if change.watched && known < change.ids.iter().collect::<HashSet<_>>().len() as i64 {
+        return Err(Refused(
+            StatusCode::NOT_FOUND,
+            "Some of these titles are no longer in the library. Nothing was saved. Reload the page and try again.",
+        ));
     }
     let sql = if change.watched {
         format!(
@@ -125,8 +142,7 @@ async fn change(
         .bind(kind)
         .bind(&change.ids)
         .execute(&mut *tx)
-        .await
-        .map_err(problem)?;
+        .await?;
     sqlx::query(&format!(
         "UPDATE users SET preferences=jsonb_set(preferences,'{{resume}}',coalesce((
             SELECT jsonb_agg(x ORDER BY n) FROM jsonb_array_elements(preferences->'resume') WITH ORDINALITY r(x,n)
@@ -136,9 +152,8 @@ async fn change(
     .bind(user.id)
     .bind(&change.ids)
     .execute(&mut *tx)
-    .await
-    .map_err(problem)?;
-    tx.commit().await.map_err(problem)?;
+    .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

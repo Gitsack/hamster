@@ -89,9 +89,9 @@ fn tables(section: &str) -> (&'static str, &'static str, &'static str) {
 /// Someone else is changing the title right now.
 const HELD: StatusCode = StatusCode::LOCKED;
 
-/// Holds a title and its episodes until the transaction ends. Marking a season as watched
-/// holds its episodes in another order, so this gives up before PostgreSQL has to end one
-/// of the two. `run` then tries again.
+/// Holds a title and its episodes until the transaction ends. Members' saves come first or
+/// wait. Others may hold episodes in another order, so this gives up before PostgreSQL has
+/// to end one of the two. `run` then tries again.
 async fn lock(conn: &mut PgConnection, title: &Added) -> Result<(), Error> {
     let held = |error: sqlx::Error| match error.as_database_error().and_then(|e| e.code()) {
         Some(code) if matches!(code.as_ref(), "55P03" | "40P01") => fail(
@@ -105,6 +105,9 @@ async fn lock(conn: &mut PgConnection, title: &Added) -> Result<(), Error> {
         .execute(&mut *conn)
         .await
         .map_err(db)?;
+    hamster_playback::turns::remove(conn, title.library_id)
+        .await
+        .map_err(held)?;
     sqlx::query(&format!("SELECT FROM {table} WHERE id=$1 FOR UPDATE"))
         .bind(title.library_id)
         .execute(&mut *conn)
@@ -268,7 +271,7 @@ async fn take_back(pool: &PgPool, check: &Check, title: &Added) -> Result<(), Er
         return Ok(());
     }
     revert(&mut tx, title).await?;
-    // Someone may have started or saved it in the meantime. Then it stays after all.
+    // Someone may have saved, requested or reported it in the meantime. Then it stays after all.
     let since = added_at(&mut tx, check.id).await?;
     if used(&mut tx, title, since).await?.is_empty() {
         tx.commit().await.map_err(db)?;

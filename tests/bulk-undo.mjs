@@ -196,6 +196,139 @@ export async function checkBulkUndo(api, db, env, viewer) {
       .map((row) => row.title)
       .sort()
 
+  // A member saves while the administrator undoes. Triggers stop one of the two halfway, so
+  // each order is certain. An answer of 204 is a promise: the title and the save stay. When
+  // the undo was first, the answer says so and nothing of the save is left.
+  async function checkTurns() {
+    const clean = await mine()
+    const send = async (path, body) => {
+      const response = await fetch(`http://${env.BIND_ADDR}/api/v1/${path}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + viewer.token },
+        body: JSON.stringify({ userId: person.id, ...body }),
+      })
+      return { status: response.status, text: await response.text() }
+    }
+    const writes = {
+      position: (kind, file) =>
+        send('user/resume', { kind, id: file.id, start: 640, duration: 6000, transcode: false }),
+      finish: (kind, file) =>
+        send('user/resume', { kind, id: file.id, start: 5950, duration: 6000, transcode: false }),
+      mark: (kind, file) => send('user/watched', { kind, ids: [file.item], watched: true }),
+    }
+    const traces = async (file) =>
+      (
+        await one(
+          `SELECT (SELECT count(*) FROM user_watched WHERE item_id=$2)+(SELECT count(*) FROM users u,
+             jsonb_array_elements(coalesce(u.preferences->'resume','[]')) m WHERE m->>'id'=$1)::int AS n`,
+          [file.id, file.item]
+        )
+      ).n
+    const forget = async (file) => {
+      await db.query('DELETE FROM user_watched WHERE item_id=$1', [file.item])
+      await db.query(
+        `UPDATE users SET preferences=jsonb_set(preferences,'{resume}',(SELECT coalesce(jsonb_agg(m),'[]')
+           FROM jsonb_array_elements(preferences->'resume') m WHERE m->>'id'<>$2)) WHERE id=$1`,
+        [person.id, file.id]
+      )
+    }
+    const reached = async (what) => {
+      const sql =
+        "SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND objid=$1 AND NOT granted"
+      for (let i = 0; !(await one(sql, [4244])).n; i++) {
+        assert.ok(i < 200, 'Did not get to ' + what)
+        await sleep(25)
+      }
+    }
+    await db.query(`CREATE FUNCTION stop_halfway() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      PERFORM pg_advisory_xact_lock(4244); IF TG_OP='DELETE' THEN RETURN OLD; END IF; RETURN NEW; END $$`)
+    const hold = async (table, event, when, act) => {
+      await db.query(`CREATE TRIGGER stop_halfway BEFORE ${event} ON ${table} FOR EACH ROW
+        ${when} EXECUTE FUNCTION stop_halfway()`)
+      await db.query('SELECT pg_advisory_lock(4244)')
+      try {
+        return await act()
+      } finally {
+        await db.query('SELECT pg_advisory_unlock(4244)')
+      }
+    }
+    const targets = [
+      ['movie', files.calm, 'Marble Static'],
+      ['episode', files.calmShow, 'Quiet Ferry'],
+    ]
+    let batch
+    const start = async () => {
+      if (batch) await undo(batch)
+      batch = await settle((await begin()).id, 'added')
+    }
+    for (const [kind, path, title] of targets)
+      for (const [name, write] of Object.entries(writes)) {
+        const label = `${kind} ${name}`
+        // The save was first and the undo comes in between.
+        await start()
+        let file = await fileOf(path)
+        const [table, event] =
+          name === 'position' ? ['users', 'UPDATE'] : ['user_watched', 'INSERT']
+        let answer = await hold(table, event, '', async () => {
+          const pending = write(kind, file)
+          await reached('the save')
+          await api(`${at}/${batch.id}/undo`, {})
+          // Long enough to finish if nothing holds it back.
+          await sleep(500)
+          return { pending }
+        })
+        answer = await answer.pending
+        await db.query(`DROP TRIGGER stop_halfway ON ${table}`)
+        await sleep(100)
+        batch = await settle(batch.id, 'added')
+        assert.equal(answer.status, 204, label + ' before the undo: ' + answer.text)
+        assert.equal(
+          (await fileOf(path))?.id,
+          file.id,
+          label + ' was confirmed, so the title must stay'
+        )
+        assert.equal(Number(await traces(file)), 1, label + ' was confirmed and must be kept')
+        assert.equal((await stays(batch))[title], 'used', label)
+        await forget(file)
+
+        // The undo was first and the save comes in between.
+        await start()
+        file = await fileOf(path)
+        const files_ = kind === 'movie' ? 'movie_files' : 'episode_files'
+        answer = await hold(files_, 'DELETE', `WHEN (OLD.id='${file.id}')`, async () => {
+          await api(`${at}/${batch.id}/undo`, {})
+          await reached('the undo')
+          const pending = write(kind, file)
+          await sleep(300)
+          return { pending }
+        })
+        answer = await answer.pending
+        await db.query(`DROP TRIGGER stop_halfway ON ${files_}`)
+        await sleep(100)
+        batch = await settle(batch.id, 'added')
+        assert.equal(answer.status, 404, label + ' after the undo: ' + answer.text)
+        assert.match(
+          JSON.parse(answer.text || '{}').error ?? '',
+          /no longer in the library.*Nothing was saved/
+        )
+        assert.equal(await fileOf(path), undefined, label + ' was refused, so the undo goes on')
+        assert.equal(Number(await traces(file)), 0, label + ' was refused and must leave nothing')
+        await forget(file)
+      }
+    // A title from before the addition only loses its file. It can still be marked.
+    await start()
+    const file = await fileOf(files.wanted)
+    batch = await undo(batch)
+    assert.equal((await writes.position('movie', file)).status, 404)
+    assert.equal((await writes.mark('movie', file)).status, 204)
+    // One of several is gone: all or nothing, so no mark is lost unnoticed.
+    const several = { kind: 'movie', ids: [file.item, person.id], watched: true }
+    assert.equal((await send('user/watched', several)).status, 404)
+    await forget(file)
+    await db.query('DROP FUNCTION stop_halfway() CASCADE')
+    assert.deepEqual(await mine(), clean)
+  }
+
   try {
     let check = await settle((await begin()).id, 'added')
     assert.equal(
@@ -309,10 +442,6 @@ export async function checkBulkUndo(api, db, env, viewer) {
       )
       assert.deepEqual(await stays(partial), { 'Marble Static': reason })
     }
-    await held(() => play(files.calm, 600))
-    await kept('used')
-    assert.ok((await mine()).positions.includes('Marble Static 600'))
-    await play(files.calm, 0)
     await held(() => member('me/requests/movie/910010', {}, 'PUT', 204))
     await kept('requested')
     await member('me/requests/movie/910010', undefined, 'DELETE', 204)
@@ -322,22 +451,18 @@ export async function checkBulkUndo(api, db, env, viewer) {
       '910010',
     ])
     used.saved = used.saved.filter((text) => !text.startsWith('Marble Static'))
-    // A mark and an administrator's change wait for the undo, and then find no title.
+    // An administrator's change waits for the undo, and then finds no title.
     let late
     await held(async () => {
-      late = Promise.allSettled([
-        mark('movie', [calm.item]),
-        api('movies/' + calm.item, { monitored: true }, 'PUT'),
-      ])
+      late = Promise.allSettled([api('movies/' + calm.item, { monitored: true }, 'PUT')])
       await sleep(200)
     })
-    assert.deepEqual(
-      (await late).map((result) => result.status),
-      ['rejected', 'rejected']
-    )
+    assert.equal((await late)[0].status, 'rejected')
     assert.equal(await fileOf(files.calm), undefined)
     assert.deepEqual(await mine(), used)
     await db.query('DROP FUNCTION wait_for_undo() CASCADE')
+
+    await checkTurns()
 
     // Marking a season holds its episodes in any order. The undo must step back, not break
     // off, and must not make the mark fail. Here the mark holds the last episode first.
@@ -386,7 +511,7 @@ export async function checkBulkUndo(api, db, env, viewer) {
   } finally {
     mock.close()
     await db.query('ROLLBACK')
-    await db.query('DROP FUNCTION IF EXISTS wait_for_undo() CASCADE')
+    await db.query('DROP FUNCTION IF EXISTS wait_for_undo(), stop_halfway() CASCADE')
     await db.query("DELETE FROM app_settings WHERE key='tmdbApiKey'")
     await db.query('DELETE FROM recommendation_feedback WHERE user_id=$1', [person.id])
     await rm(folder, { recursive: true })

@@ -3,11 +3,12 @@ use axum::{
     Extension, Json, Router,
     extract::{Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use hamster_auth::User;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -23,6 +24,44 @@ pub(crate) type Reply = Result<Json<Vec<Value>>, StatusCode>;
 pub(crate) fn problem(error: sqlx::Error) -> StatusCode {
     tracing::error!(code=?error.as_database_error().and_then(|e|e.code()),"library view unavailable");
     StatusCode::INTERNAL_SERVER_ERROR
+}
+
+/// Why a save was refused. Without a text only the status is sent.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Refused(pub StatusCode, pub &'static str);
+
+/// The title or file went away, for example because an administrator undid its import.
+pub(crate) const GONE: Refused = Refused(
+    StatusCode::NOT_FOUND,
+    "This title is no longer in the library. Nothing was saved. Reload the page to see what is available.",
+);
+
+impl From<StatusCode> for Refused {
+    fn from(status: StatusCode) -> Self {
+        Self(status, "")
+    }
+}
+
+impl From<sqlx::Error> for Refused {
+    fn from(error: sqlx::Error) -> Self {
+        // A foreign key: the title was removed since we looked.
+        if error
+            .as_database_error()
+            .is_some_and(|e| e.is_foreign_key_violation())
+        {
+            return GONE;
+        }
+        problem(error).into()
+    }
+}
+
+impl IntoResponse for Refused {
+    fn into_response(self) -> Response {
+        if self.1.is_empty() {
+            return self.0.into_response();
+        }
+        (self.0, Json(json!({"error": self.1}))).into_response()
+    }
 }
 
 #[derive(Deserialize)]
@@ -105,9 +144,9 @@ pub(crate) async fn bookmark(
     State(pool): State<PgPool>,
     Extension(user): Extension<User>,
     Json(mark): Json<Mark>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<StatusCode, Refused> {
     if mark.user_id != user.id {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
     if !matches!(
         mark.kind.as_str(),
@@ -120,8 +159,9 @@ pub(crate) async fn bookmark(
             .is_some_and(|place| mark.kind != "book" || !valid_place(place))
         || (mark.hide && mark.start > 0.)
     {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
+    let mut tx = pool.begin().await?;
     if mark.start > 0. {
         let exists = match mark.kind.as_str() {
             "movie" => "SELECT EXISTS(SELECT FROM movie_files WHERE id=$1)",
@@ -129,22 +169,30 @@ pub(crate) async fn bookmark(
             "audiobook" | "book" => "SELECT EXISTS(SELECT FROM book_files WHERE id=$1)",
             _ => "SELECT EXISTS(SELECT FROM track_files WHERE id=$1)",
         };
+        let title = match mark.kind.as_str() {
+            "movie" => Some("SELECT movie_id FROM movie_files WHERE id=$1"),
+            "episode" => Some("SELECT tv_show_id FROM episode_files WHERE id=$1"),
+            _ => None,
+        };
+        if let Some(sql) = title {
+            let title: Vec<Uuid> = sqlx::query_scalar(sql)
+                .bind(mark.id)
+                .fetch_all(&mut *tx)
+                .await?;
+            hamster_playback::turns::save(&mut tx, &title).await?;
+        }
         if !sqlx::query_scalar::<_, bool>(exists)
             .bind(mark.id)
-            .fetch_one(&pool)
-            .await
-            .map_err(problem)?
+            .fetch_one(&mut *tx)
+            .await?
         {
-            return Err(StatusCode::NOT_FOUND);
+            return Err(GONE);
         }
     }
     let episode = mark.kind == "episode";
     let finished = watched::finished(&mark.kind, mark.start, mark.duration);
-    let mut tx = pool.begin().await.map_err(problem)?;
     if finished {
-        watched::record(&mut tx, user.id, &mark.kind, mark.id)
-            .await
-            .map_err(problem)?;
+        watched::record(&mut tx, user.id, &mark.kind, mark.id).await?;
     }
     sqlx::query("UPDATE users u SET preferences=jsonb_set(coalesce(preferences,'{}'),'{resume}',coalesce((
         SELECT jsonb_agg(entry ORDER BY stamp DESC) FROM (
@@ -158,22 +206,21 @@ pub(crate) async fn bookmark(
     ),'[]')) WHERE u.id=$1")
     .bind(user.id).bind(mark.id).bind(mark.kind).bind(if finished { 0. } else { mark.start }).bind(mark.transcode)
     .bind(mark.duration.filter(|d| *d > 0.)).bind(mark.place)
-    .execute(&mut *tx).await.map_err(problem)?;
+    .execute(&mut *tx).await?;
     if mark.hide && episode {
         hide_show(&mut tx, user.id, mark.id).await?;
     }
-    tx.commit().await.map_err(problem)?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 // Kept beside the positions: one date per show, compared with later activity.
-async fn hide_show(conn: &mut PgConnection, user: Uuid, file: Uuid) -> Result<(), StatusCode> {
+async fn hide_show(conn: &mut PgConnection, user: Uuid, file: Uuid) -> Result<(), Refused> {
     let show: Uuid = sqlx::query_scalar("SELECT tv_show_id FROM episode_files WHERE id=$1")
         .bind(file)
         .fetch_optional(&mut *conn)
-        .await
-        .map_err(problem)?
-        .ok_or(StatusCode::NOT_FOUND)?;
+        .await?
+        .ok_or(GONE)?;
     sqlx::query(
         "UPDATE users SET preferences=jsonb_set(coalesce(preferences,'{}'),'{hiddenShows}',(
             SELECT coalesce(jsonb_object_agg(h.key,h.value),'{}')
@@ -183,8 +230,7 @@ async fn hide_show(conn: &mut PgConnection, user: Uuid, file: Uuid) -> Result<()
     .bind(user)
     .bind(show)
     .execute(conn)
-    .await
-    .map_err(problem)?;
+    .await?;
     Ok(())
 }
 
@@ -302,7 +348,7 @@ mod tests {
         let state = || State(pool.clone());
         assert_eq!(
             bookmark(state(), as_user(users[1]), mark(18.)).await,
-            Err(StatusCode::FORBIDDEN)
+            Err(StatusCode::FORBIDDEN.into())
         );
         for n in [12., 18.] {
             assert_eq!(

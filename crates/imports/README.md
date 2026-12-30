@@ -79,7 +79,15 @@ These cases remain:
 
 Open the check under **Earlier checks** and select **Undo…**. The preview says what goes and what stays. Undo removes only database records and never opens a file. New titles are removed. Titles that were there before lose the file and get their request back, so Hamster may download them again. The preview counts those. A title that anyone used or changed since stays as it is, with all its files: played, watched, saved to a watchlist, requested, followed, tagged, edited, reported, moved, downloaded or given another file. So does a title with a request that was cancelled since, because undo would open it again.
 
-The preview gives the reason for each title that stays, and so does the page afterwards. Playback and watchlists are private, so it only says that someone played, watched or saved a title, never who or which of the three. Undo looks again right before each title goes. If someone starts or saves it meanwhile, it stays. If someone is changing it at that moment, undo waits and tries again for a few seconds, then pauses until you select **Continue**. A playback position saved in the very instant a title goes can still be lost.
+The preview gives the reason for each title that stays, and so does the page afterwards. Playback and watchlists are private, so it only says that someone played, watched or saved a title, never who or which of the three. Undo looks again right before each title goes. If someone starts or saves it meanwhile, it stays. If someone is changing it at that moment, undo waits and tries again for a few seconds, then pauses until you select **Continue**.
+
+Undo and members' saves take turns on a title. A playback position or watched mark that Hamster confirmed is always seen by the undo, so the title stays. If the undo was first, nothing is saved and the member is told: the player names the title and the place that was not saved, and a mark by hand asks to reload the page. When a mark covers several titles and one is gone, none is marked.
+
+These limits remain:
+
+- A title saved to a watchlist or requested in the very instant it goes may go anyway. The saved entry or request itself stays.
+- Playback that is already running can stop once the title is gone.
+- Only undo takes turns with saves. A position saved in the very instant a file is removed in another way can be lost.
 
 Undo itself never searches or downloads. Only a request from before the addition can lead to a download, later and if automation is on.
 
