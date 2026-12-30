@@ -167,7 +167,7 @@ function Setup({ request, writable, open }: Props & { open: (id: string) => void
 }
 
 function pastState(check: Past) {
-  if (check.interrupted) return 'Interrupted'
+  if (check.interrupted) return check.offline ? 'Paused, storage away' : 'Interrupted'
   if (check.phase === 'review') return 'Not added yet'
   if (check.phase !== 'added') return 'Working…'
   const parts = []
@@ -296,7 +296,9 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
   return (
     <>
       <h2 ref={heading} tabIndex={-1}>
-        {check.interrupted ? 'Interrupted: ' + check.root : text + ': ' + check.root}
+        {(check.interrupted ? (check.offline ? 'Paused' : 'Interrupted') : text) +
+          ': ' +
+          check.root}
       </h2>
       {check.interrupted ? (
         <p role="alert">{check.error ?? 'Hamster stopped before this was finished.'}</p>
@@ -305,14 +307,18 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
       )}
       <p role="status">
         {all
-          ? `${done.toLocaleString()} of ${all.toLocaleString()}`
+          ? `${done.toLocaleString()} of ${all.toLocaleString()}${check.phase === 'adding' ? ' files done' : ''}`
           : count(progress?.files ?? 0, 'file') + ' found'}
       </p>
-      <p>
-        {check.interrupted
-          ? 'Everything done so far is kept.'
-          : 'You can leave this page. Come back to it under Earlier checks.'}
-      </p>
+      {check.interrupted && check.offline ? (
+        <Recovery check={check} />
+      ) : (
+        <p>
+          {check.interrupted
+            ? 'Everything done so far is kept.'
+            : 'You can leave this page. Come back to it under Earlier checks.'}
+        </p>
+      )}
       <div className="import-buttons intake-start">
         {check.interrupted && (
           <button className="primary" disabled={!writable} onClick={() => void act('/continue')}>
@@ -333,6 +339,29 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
         )}
       </div>
     </>
+  )
+}
+
+/** What to do when the share is gone. */
+function Recovery({ check }: { check: Check }) {
+  const adding = check.phase === 'adding'
+  return (
+    <ol className="intake-facts">
+      <li>
+        Reconnect the storage of <code>{check.path}</code> and make sure your files show up there.
+        Do not copy anything into the folder while it is away.
+      </li>
+      <li>
+        Select <strong>Continue</strong>.{' '}
+        {adding
+          ? 'Hamster goes on with the files that are left. Each one must be the same file you reviewed, and none is added twice.'
+          : 'Hamster goes on from where it stopped.'}
+      </li>
+      <li>
+        If you moved or deleted the files yourself,{' '}
+        {adding ? 'undo what was added' : 'discard this check'} and check the folder again.
+      </li>
+    </ol>
   )
 }
 
@@ -441,7 +470,9 @@ function ReviewPage({
       {!totals.files && (
         <div className="import-empty">
           <CheckIcon />
-          Nothing new in this folder.
+          {review.unproven
+            ? `No movies or episodes found in ${review.path}. Check that its storage is connected.`
+            : 'Nothing new in this folder.'}
         </div>
       )}
       {!!totals.files && (
@@ -583,8 +614,8 @@ function ReviewPage({
         <Confirm
           review={review}
           close={() => setConfirm(false)}
-          add={async () => {
-            await act('/add', { revision: review.revision })
+          add={async (mounted) => {
+            await act('/add', { revision: review.revision, mounted })
             setConfirm(false)
           }}
         />
@@ -1219,17 +1250,22 @@ function Sum({ rows }: { rows: [string, number][] }) {
 }
 
 function Confirm({
-  review: { totals, root },
+  review: { totals, root, path, unproven },
   close,
   add,
 }: {
   review: Review
   close: () => void
-  add: () => Promise<void>
+  add: (mounted: boolean) => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
+  const [mounted, setMounted] = useState(false)
   return (
     <Dialog title={`Add ${count(totals.selected, 'file')} from ${root}?`} busy={busy} close={close}>
+      <p className="intake-place">
+        Library folder <strong>{root}</strong>
+        <code>{path}</code>
+      </p>
       <Sum
         rows={[
           ['Movies', totals.movies],
@@ -1259,6 +1295,23 @@ function Confirm({
       {!!totals.downloading && (
         <Why>{count(totals.downloading, 'file')} you selected already have a download running.</Why>
       )}
+      {unproven && (
+        <label className="intake-mount">
+          <input
+            type="checkbox"
+            checked={mounted}
+            disabled={busy}
+            onChange={(e) => setMounted(e.target.checked)}
+          />
+          <span>
+            The storage for <code>{path}</code> is connected
+            <small>
+              Hamster has no files here yet, so it cannot tell a missing network share from a new
+              folder. Check the mount on your server first.
+            </small>
+          </span>
+        </label>
+      )}
       <footer>
         <button type="button" disabled={busy} onClick={close}>
           Back
@@ -1266,10 +1319,10 @@ function Confirm({
         <button
           type="button"
           className="primary"
-          disabled={busy}
+          disabled={busy || (unproven && !mounted)}
           onClick={() => {
             setBusy(true)
-            void add()
+            void add(mounted)
           }}
         >
           {busy ? 'Adding…' : 'Add ' + count(totals.selected, 'file')}

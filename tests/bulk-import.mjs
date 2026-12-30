@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { link, mkdir, readFile, readdir, rename, stat, utimes, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 
@@ -110,6 +110,9 @@ export async function checkBulkImport(api, db, env, viewer) {
   }
   await mkdir(join(folder, 'Linked'))
   await link(join(folder, files.first), join(folder, 'Linked/Stone.Relay.2010.mkv'))
+  // Registered below, and proof that the storage is there.
+  await mkdir(join(folder, 'Elsewhere'))
+  await writeFile(join(folder, 'Elsewhere/Old Lantern.mkv'), 'x')
   // Still being copied.
   await writeFile(join(folder, 'Marble Static (2016).mkv'), 'half')
   // One folder for movies and shows.
@@ -466,6 +469,111 @@ export async function checkBulkImport(api, db, env, viewer) {
     assert.deepEqual(sent, ['Granite.Choir.S01E02.1080p.WEB'])
     const { checks } = await api(at)
     assert.equal(checks.filter((c) => c.root === 'Old collection').length, 3)
+
+    // The storage goes away in the middle of a mixed addition. A stray copy of a waiting
+    // file lies in the mount point.
+    let batch = await begin()
+    for (const path of [files.sharp, files.e2]) batch = await tick(batch, path)
+    const chosen = batch.files.filter((file) => file.selected).map((file) => file.path)
+    assert.ok(chosen.length >= 8)
+    await db.query(`CREATE FUNCTION wait_for_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF (SELECT count(*) FROM folder_check_files WHERE state='added')=3 THEN PERFORM pg_advisory_xact_lock(4242); END IF;
+      RETURN NEW; END $$`)
+    for (const table of ['movie_files', 'episode_files'])
+      await db.query(`CREATE TRIGGER wait_for_test BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION wait_for_test()`)
+    const stray = async () => {
+      await rename(folder, folder + ' away')
+      for (const path of chosen) {
+        await mkdir(dirname(join(folder, path)), { recursive: true })
+        await writeFile(join(folder, path), 'invented ' + path)
+        await utimes(join(folder, path), aged, aged)
+      }
+    }
+    const back = async () => {
+      await rm(folder, { recursive: true })
+      await rename(folder + ' away', folder)
+    }
+    const waiting = async () => {
+      const sql = "SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted"
+      for (let i = 0; !(await one(sql)).n; i++) {
+        assert.ok(i < 200, 'The addition did not get to the fourth file')
+        await sleep(50)
+      }
+    }
+    const paused = async (id) => {
+      for (let i = 0; ; i++) {
+        const now = await api(`${at}/${id}`)
+        if (now.interrupted) return now
+        assert.ok(i < 400 && now.phase === 'adding', 'Did not pause: ' + now.phase)
+        await sleep(50)
+      }
+    }
+    const linkedNow = async () =>
+      (
+        await db.query(
+          `SELECT relative_path FROM movie_files f JOIN movies m ON m.id=f.movie_id WHERE m.root_folder_id=$1
+           UNION ALL SELECT relative_path FROM episode_files f JOIN tv_shows s ON s.id=f.tv_show_id WHERE s.root_folder_id=$1`,
+          [root]
+        )
+      ).rows.map((r) => r.relative_path).sort()
+    await db.query('SELECT pg_advisory_lock(4242)')
+    await api(`${at}/${batch.id}/add`, { revision: batch.revision })
+    await waiting()
+    await stray()
+    await db.query('SELECT pg_advisory_unlock(4242)')
+    let stopped = await paused(batch.id)
+    assert.equal(stopped.offline, true)
+    assert.match(stopped.error, /probably not mounted/)
+    // The fourth was read before the outage. Nothing after it was linked or given up.
+    assert.deepEqual([stopped.progress.done, stopped.progress.queued], [4, chosen.length - 4])
+    const half = await linkedNow()
+    assert.equal(half.length, 5)
+    await api(`${at}/${batch.id}/continue`, {})
+    stopped = await paused(batch.id)
+    assert.deepEqual([stopped.offline, stopped.progress.done], [true, 4])
+    assert.deepEqual(await linkedNow(), half)
+    assert.equal((await db.query("SELECT 1 FROM movies WHERE root_folder_id=$1 AND NOT has_file AND id<>$2", [root, wanted])).rowCount, 0)
+    await back()
+    await Promise.all([1, 2].map(() => api(`${at}/${batch.id}/continue`, {})))
+    batch = await settle(batch.id, 'added')
+    assert.deepEqual(batch.files.filter((f) => f.state === 'added').map((f) => f.path).sort(), chosen.toSorted())
+    assert.deepEqual(await linkedNow(), [...chosen, 'Elsewhere/Old Lantern.mkv'].sort())
+    await db.query('DROP FUNCTION wait_for_test() CASCADE')
+    await api(`${at}/${batch.id}/undo`, {})
+    await sleep(100)
+    await settle(batch.id, 'added')
+    assert.deepEqual(strip(await library()), strip(before))
+
+    // A folder without registered files proves nothing about its mount: ask first.
+    const shelf = join(env.HAMSTER_MEDIA_ROOT, 'New shelf')
+    await mkdir(shelf)
+    await writeFile(join(shelf, 'Marble Static (2016).mkv'), 'new')
+    await utimes(join(shelf, 'Marble Static (2016).mkv'), aged, aged)
+    const bare = await one(
+      `INSERT INTO root_folders(name,path,media_type,created_at) VALUES('New shelf',$1,'movies',now()) RETURNING id`,
+      [shelf]
+    )
+    const first = await settle((await api(at, { rootId: bare.id })).id, 'review')
+    assert.equal(first.unproven, true)
+    assert.equal(batch.unproven, false)
+    const add = (body, status = 200) => api(`${at}/${first.id}/add`, { revision: first.revision, ...body }, 'POST', status)
+    await add({}, 422)
+    // Gone again before it is added, with a stray in its place.
+    await rename(shelf, shelf + ' away')
+    await mkdir(shelf)
+    await writeFile(join(shelf, 'Marble Static (2016).mkv'), 'new')
+    await utimes(join(shelf, 'Marble Static (2016).mkv'), aged, aged)
+    await add({ mounted: true }, 503)
+    await rm(shelf, { recursive: true })
+    await rename(shelf + ' away', shelf)
+    await add({ mounted: true })
+    await settle(first.id, 'added')
+    await api(`${at}/${first.id}/undo`, {})
+    await sleep(100)
+    await settle(first.id, 'added')
+    await db.query('DELETE FROM root_folders WHERE id=$1', [bare.id])
+    await rm(shelf, { recursive: true })
+    assert.deepEqual(strip(await library()), strip(before))
 
     // Without a TMDB key only exact titles of the library match.
     await key(false)

@@ -17,12 +17,7 @@ struct Read {
 }
 
 fn away(problem: impl std::fmt::Display) -> Error {
-    fail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        &format!(
-            "{problem} Reconnect the storage, then continue. Everything found so far is kept."
-        ),
-    )
+    fail(StatusCode::SERVICE_UNAVAILABLE, &problem.to_string())
 }
 
 /// Inspect files below a root without following a stalled storage forever.
@@ -43,6 +38,8 @@ async fn inspect(root: &str, paths: Vec<String>) -> Result<Vec<Read>, Error> {
 }
 
 pub(super) async fn scan(pool: &PgPool, check: &Check) -> Result<(), Error> {
+    let place = storage::identity(&check.root_path).await?;
+    storage::ready(pool, check).await?;
     let folder = check.root_path.clone();
     let after = check.position.clone();
     let walk = hamster_storage::run(&check.root_path, move || {
@@ -63,10 +60,6 @@ pub(super) async fn scan(pool: &PgPool, check: &Check) -> Result<(), Error> {
             format!("“{}” could not be read.", fault.at)
         })
     })?;
-    if walk.paths.is_empty() && check.position.is_none() {
-        // An empty mount point must not pass for a folder without files.
-        online(&mut *pool.acquire().await.map_err(db)?, &check.root_path).await?;
-    }
     if walk.stopped && walk.last.is_none() {
         return Err(away("The next folder took too long to read."));
     }
@@ -105,6 +98,13 @@ pub(super) async fn scan(pool: &PgPool, check: &Check) -> Result<(), Error> {
         .filter_map(|f| Some(f.stamp.as_ref()?.bytes))
         .collect();
     let registered = registered(pool, &sizes).await?;
+    // Nothing of this step counts if the storage went away meanwhile.
+    storage::ready(pool, check).await?;
+    if storage::identity(&check.root_path).await? != place {
+        return Err(away(
+            "The storage of the library folder changed during the check.",
+        ));
+    }
 
     let mut tx = pool.begin().await.map_err(db)?;
     // Discarded while this step was reading.

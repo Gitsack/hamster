@@ -430,6 +430,38 @@ dialog.intake-dialog {
   margin-bottom: 0;
   padding-left: 18px;
 }
+.intake-place {
+  display: grid;
+  gap: 2px;
+}
+.intake-dialog code {
+  font: 12px/1.5 var(--mono);
+  color: var(--dim);
+}
+.intake-mount {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line));
+  border-radius: 10px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.intake-mount input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+}
+.intake-mount span {
+  display: grid;
+  gap: 4px;
+}
+.intake-mount small {
+  font-weight: 400;
+}
 .intake-dialog > footer {
   display: flex;
   justify-content: flex-end;

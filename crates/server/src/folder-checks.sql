@@ -14,6 +14,7 @@ CREATE TABLE public.folder_checks (
     skipped integer DEFAULT 0 NOT NULL,
     partial boolean DEFAULT false NOT NULL,
     error text,
+    offline boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     added_at timestamp with time zone,
     undone_at timestamp with time zone,

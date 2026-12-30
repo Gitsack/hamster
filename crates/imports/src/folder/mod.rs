@@ -15,6 +15,7 @@ mod add;
 mod check;
 mod names;
 mod review;
+mod storage;
 mod undo;
 use review::{Entry, Library, Review};
 
@@ -56,6 +57,8 @@ struct Check {
     skipped: i32,
     partial: bool,
     error: Option<String>,
+    /// The storage went away. Nothing else is wrong.
+    offline: bool,
 }
 
 fn table_missing(e: sqlx::Error) -> Error {
@@ -179,7 +182,7 @@ fn summary(check: &Check) -> Value {
         "id":check.id,"root":check.root_name,"path":check.root_path,"media":check.media,
         "phase":check.phase,"registered":check.registered,"skipped":check.skipped,
         "partial":check.partial,"error":check.error,"position":check.position,
-        "interrupted":busy && !running(check.id),
+        "interrupted":busy && !running(check.id),"offline":check.offline,
     })
 }
 
@@ -318,11 +321,12 @@ fn spawn(pool: PgPool, id: Uuid) {
                 "undoing" => undo::run(&pool, &check).await,
                 _ => return,
             };
-            if let Err((_, Json(body))) = result {
+            if let Err((status, Json(body))) = result {
                 // Keep the phase, so that Continue picks up here.
-                let _ = sqlx::query("UPDATE folder_checks SET error=$2 WHERE id=$1")
+                let _ = sqlx::query("UPDATE folder_checks SET error=$2,offline=$3 WHERE id=$1")
                     .bind(id)
                     .bind(body["error"].as_str())
+                    .bind(status == StatusCode::SERVICE_UNAVAILABLE)
                     .execute(&pool)
                     .await;
                 return;
@@ -332,7 +336,7 @@ fn spawn(pool: PgPool, id: Uuid) {
 }
 
 async fn advance(pool: &PgPool, id: Uuid, phase: &str) -> Result<(), Error> {
-    sqlx::query("UPDATE folder_checks SET phase=$2,error=NULL WHERE id=$1")
+    sqlx::query("UPDATE folder_checks SET phase=$2,error=NULL,offline=false WHERE id=$1")
         .bind(id)
         .bind(phase)
         .execute(pool)
@@ -356,6 +360,7 @@ async fn show(
         body["files"] = json!(found.files);
         body["totals"] = json!(found.totals);
         body["revision"] = json!(found.revision);
+        body["unproven"] = json!(storage::unproven(&mut conn, &check).await?);
         body["lookup"] = json!(
             hamster_discovery::tmdb_key(&mut *conn)
                 .await
@@ -425,7 +430,7 @@ async fn proceed(
             .await
             .map_err(db)?;
     } else if !running(id) {
-        sqlx::query("UPDATE folder_checks SET error=NULL WHERE id=$1")
+        sqlx::query("UPDATE folder_checks SET error=NULL,offline=false WHERE id=$1")
             .bind(id)
             .execute(&mut *tx)
             .await
@@ -633,6 +638,9 @@ async fn select(
 struct Confirmed {
     /// The `revision` of the review that was confirmed.
     revision: String,
+    /// The administrator checked the mount of a folder without registered files.
+    #[serde(default)]
+    mounted: bool,
 }
 
 async fn add(
@@ -642,6 +650,11 @@ async fn add(
     Json(input): Json<Confirmed>,
 ) -> Reply {
     access(&user)?;
+    // Before anything is locked: slow storage must not hold up the page.
+    let check = load(&mut *pool.acquire().await.map_err(db)?, id, false).await?;
+    if check.phase == "review" {
+        storage::ready(&pool, &check).await?;
+    }
     let mut tx = pool.begin().await.map_err(db)?;
     let check = load(&mut tx, id, true).await?;
     if matches!(check.phase.as_str(), "adding" | "added") {
@@ -653,7 +666,15 @@ async fn add(
     } else {
         reviewing(&mut tx, id).await?
     };
-    online(&mut tx, &check.root_path).await?;
+    if !input.mounted && storage::unproven(&mut tx, &check).await? {
+        return Err(fail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &format!(
+                "Hamster has no files in {} yet. Confirm that its storage is connected.",
+                check.root_path
+            ),
+        ));
+    }
     let found = assess(&mut tx, &check).await?;
     if found.revision != input.revision {
         return Err(fail(

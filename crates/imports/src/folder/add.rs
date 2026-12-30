@@ -38,7 +38,6 @@ struct Owner {
 
 pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
     let media = root("HAMSTER_MEDIA_ROOT")?;
-    online(&mut *pool.acquire().await.map_err(db)?, &check.root_path).await?;
     let queue: Vec<Queued> = decode(
         sqlx::query_scalar(
             "SELECT to_jsonb(f)||jsonb_build_object('modified',extract(epoch FROM modified_at)::bigint)
@@ -49,13 +48,25 @@ pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
         .await
         .map_err(db)?,
     )?;
+    let mut checked: Option<Instant> = None;
     for file in queue {
+        // Lost storage or a database problem concerns every file. Each `?` here stops and
+        // keeps the rest queued for Continue. The library check reads many rows, so its
+        // answer counts for a few seconds. The previewed files are looked at every time.
+        if checked.is_none_or(|at| at.elapsed() > FRESH) {
+            storage::library(pool, &check.root_path).await?;
+            checked = Some(Instant::now());
+        }
+        storage::previewed(pool, check).await?;
         let id = file.id;
-        if let Err((status, Json(body))) = link(pool, check, file, &media).await {
-            // Lost storage or a database problem concerns every file. Stop, and keep
-            // the rest queued for Continue.
-            online(&mut *pool.acquire().await.map_err(db)?, &check.root_path).await?;
-            if status == StatusCode::INTERNAL_SERVER_ERROR {
+        let mut result = link(pool, check, &file, &media).await;
+        if matches!(&result, Err((status, _)) if !status.is_server_error()) {
+            // The share may have been away for just this moment.
+            storage::ready(pool, check).await?;
+            result = link(pool, check, &file, &media).await;
+        }
+        if let Err((status, Json(body))) = result {
+            if status.is_server_error() {
                 return Err((status, Json(body)));
             }
             sqlx::query("UPDATE folder_check_files SET state='failed',error=$2 WHERE id=$1 AND state='queued'")
@@ -87,11 +98,14 @@ pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
     Ok(())
 }
 
+/// How long one look at the registered files counts.
+const FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+
 fn gone(message: &str) -> Error {
     fail(StatusCode::CONFLICT, message)
 }
 
-async fn link(pool: &PgPool, check: &Check, file: Queued, media: &Path) -> Result<(), Error> {
+async fn link(pool: &PgPool, check: &Check, file: &Queued, media: &Path) -> Result<(), Error> {
     let source = PathBuf::from(&file.relative_path);
     let (base, dest, path) = (
         media.to_owned(),

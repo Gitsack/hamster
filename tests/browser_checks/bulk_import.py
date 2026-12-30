@@ -54,7 +54,10 @@ def check_bulk_import(page):
             phase[0], data = 'review', dict(id='c1')
         elif path == 'imports/folders/c1':
             data = dict(state(), id='c1', root='Old collection', path='/media/old', phase=phase[0], registered=4, skipped=0,
-                        partial=False, error=None, interrupted=False, lookup=True)
+                        partial=False, error=None, interrupted=phase[0] == 'adding', offline=phase[0] == 'adding', lookup=True, unproven=True,
+                        progress=dict(files=8, titles=3, lookedUp=3, queued=4, done=2))
+            if phase[0] == 'adding':
+                data['error'] = 'The library storage is not responding.'
         elif path == 'imports/folders/c1/titles/t':
             revision[0] += 1
             titles['t'].update(state='chosen', reason=None, choice=body['title'])
@@ -73,6 +76,8 @@ def check_bulk_import(page):
                 refuse[0] = False
                 revision[0] += 1
                 return route.fulfill(status=409, json=dict(error='Your library or this review changed in the meantime.'))
+            phase[0], data = 'adding', dict(id='c1')
+        elif path == 'imports/folders/c1/continue':
             phase[0], data = 'added', dict(id='c1')
             for f in files.values():
                 f.update(state='added' if f['selected'] else f['state'], selected=False)
@@ -131,17 +136,31 @@ def check_bulk_import(page):
         press(review)
         dialog = page.get_by_role('dialog', name='Add 6 files from Old collection?')
         dialog.get_by_text('Nothing is moved, renamed or copied.').wait_for()
+        # The folder is new, so its mount must be confirmed by the administrator.
+        add = dialog.get_by_role('button', name='Add 6 files')
+        mounted = dialog.get_by_role('checkbox', name='The storage for /media/old is connected')
+        assert add.is_disabled()
         page.keyboard.press('Escape')
         dialog.wait_for(state='detached')
         assert review.evaluate('el => el === document.activeElement')
         assert not any(path.endswith('/add') for path, _ in sent)
         press(review)
-        press(dialog.get_by_role('button', name='Add 6 files'))
+        press(mounted, 'Space')
+        press(add)
         page.get_by_text('Your library or this review changed in the meantime.').wait_for()
         press(review)
-        press(dialog.get_by_role('button', name='Add 6 files'))
+        press(mounted, 'Space')
+        press(add)
+        # The share goes away halfway. The page says how to go on and keeps the progress.
+        page.get_by_role('heading', name='Paused: Old collection').wait_for()
+        page.get_by_text('2 of 6 files done').wait_for()
+        page.get_by_text('none is added twice').wait_for()
+        for width in (320, 1280):
+            page.set_viewport_size(dict(width=width, height=844))
+            fits()
+        press(page.get_by_role('button', name='Continue'))
         page.get_by_role('heading', name='Added 2 movies and 4 episodes').wait_for()
-        assert [body for path, body in sent if path.endswith('/add')] == [dict(revision='3'), dict(revision='4')], sent
+        assert [body for path, body in sent if path.endswith('/add')] == [dict(revision=n, mounted=True) for n in ('3', '4')], sent
 
         page.set_viewport_size(dict(width=390, height=844))
         fits()

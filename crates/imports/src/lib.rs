@@ -556,10 +556,12 @@ async fn attach(
     } else {
         let dest = PathBuf::from(&plan.target.2);
         let source = plan.source.clone();
-        let stamp = tokio::task::spawn_blocking(move || files::existing(&media, &dest, &source))
-            .await
-            .map_err(internal)?
-            .map_err(file_error)?;
+        let stamp = hamster_storage::run(&plan.target.2, move || {
+            files::existing(&media, &dest, &source)
+        })
+        .await
+        .map_err(|problem| fail(StatusCode::SERVICE_UNAVAILABLE, &problem.to_string()))?
+        .map_err(file_error)?;
         if stamp != plan.stamp {
             return Err(stale());
         }
