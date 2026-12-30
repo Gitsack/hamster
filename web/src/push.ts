@@ -119,10 +119,12 @@ export async function holdOwner(account?: string) {
 
 /** Notes this account, but only when the server confirms that its session is the current one. */
 async function claim(request: Api, account: string) {
+  if (!('serviceWorker' in navigator)) return
   const owner = await withNote((read) => read('/owner'))
   if (owner === account) return
   await holdOwner(owner)
-  await request('me')
+  // Without a worker nothing was ever turned on here, so there is nothing to protect.
+  if (await navigator.serviceWorker.getRegistration('/')) await request('me')
   await withNote(async (read, store) => {
     if (await read('/owner')) return
     // Messages from the time in between only said that there is news. They are this account's.

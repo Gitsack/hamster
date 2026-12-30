@@ -196,7 +196,8 @@ def replaced(tab, state, by='kim', fails=False):
     assert any(entry[2:] == (412,) for entry in state.log[before:]), state.log[before:]
     if fails:
         assert state.release(503) == 1
-        tab.locator('[name=email]').wait_for()
+        # The sign-in form, or a failure with Retry.
+        tab.locator('.desktop-sidebar').wait_for(state='detached')
     settle(tab)
 def tapped(tab, shown):
     """A tap that was already on its way when the message was taken off the screen."""
