@@ -54,7 +54,7 @@ Each server checks up to 25 pending records per minute, rotating through them by
 - The filename has a supported extension and matches the linked catalog record after case and separator normalization. Movies require the title and year when known, episodes require the show name and a two-digit season and episode such as `Skyline.S01E02.mkv`, and books require the title optionally preceded by the author. Extra release tags and sample, trailer, partial or incomplete markers block automatic import.
 - The destination is absent, belongs to the correct library root and has no existing file record. Neither upgrades nor replacements are attempted.
 
-The worker skips a library folder whose storage is stalled, unreadable or apparently not mounted and tries again on a later pass. Manual imports are refused with the reason. See [Library on a NAS](../../README.md#library-on-a-nas).
+The worker skips a library folder whose storage is stalled, unreadable or apparently not mounted and tries again on a later pass. Manual imports and **Link in place** are refused with the reason. This includes a folder in which none of the registered files can be found, for example after renaming all of them outside Hamster. See [Library on a NAS](../../README.md#library-on-a-nas).
 
 The worker copies the original into a staging file, rechecks source identity and queue state, and uses the same no-overwrite publication and database transaction as manual copying. It never removes the download. Unmatched records stay pending. These checks rely on the client’s completion report and catalog IDs and do not inspect the actual media content.
 

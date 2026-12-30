@@ -395,4 +395,5 @@ async fn single_file_worker() {
             .unwrap();
     }
     fs::remove_dir_all(base).unwrap();
+    super::outage_tests::exercise(&pool).await;
 }
