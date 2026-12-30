@@ -1,4 +1,5 @@
 """The menus of actions: More actions of a title, file actions and the bulk edit menus."""
+import base64
 from urllib.parse import urlsplit
 
 ROOT = 'http://127.0.0.1:43337/'
@@ -87,6 +88,77 @@ def check_rows(rows, least=40):
     assert len({row['color'] for row in plain}) == 1 and last['color'] != plain[0]['color'], rows
 
 
+def marked(page, menu, end):
+    """Whether the right corner at this end shows more than the plain menu."""
+    box = menu.bounding_box()
+    y = box['y'] + 3 if end == 'top' else box['y'] + box['height'] - 23
+    shot = page.screenshot(clip=dict(x=box['x'] + box['width'] - 34, y=y, width=20, height=20))
+    return page.evaluate("""async png => {
+        const image = await createImageBitmap(new Blob([Uint8Array.from(atob(png), c => c.charCodeAt(0))]))
+        const canvas = new OffscreenCanvas(image.width, image.height), at = canvas.getContext('2d')
+        at.drawImage(image, 0, 0)
+        const { data } = at.getImageData(0, 0, image.width, image.height), light = []
+        for (let i = 0; i < data.length; i += 4) light.push(data[i] + data[i + 1] + data[i + 2])
+        return Math.max(...light) - Math.min(...light) > 90
+    }""", base64.b64encode(shot).decode())
+
+
+def swipe(page, touch, menu, up):
+    box = menu.bounding_box()
+    x, low, high = box['x'] + box['width'] / 2, box['y'] + box['height'] - 20, box['y'] + 12
+    start, end = (low, high) if up else (high, low)
+    touch.send('Input.dispatchTouchEvent', dict(type='touchStart', touchPoints=[dict(x=x, y=start)]))
+    for step in range(1, 11):
+        touch.send('Input.dispatchTouchEvent', dict(type='touchMove',
+            touchPoints=[dict(x=x, y=start + (end - start) * step / 10)]))
+        page.wait_for_timeout(16)
+    touch.send('Input.dispatchTouchEvent', dict(type='touchEnd', touchPoints=[]))
+    page.wait_for_timeout(200)
+
+
+def check_short_screens(phone):
+    """A menu that scrolls says so, by touch and keyboard, and leaves the title where it is."""
+    writes = []
+    mock_menus(phone, writes)
+    touch = phone.context.new_cdp_session(phone)
+    under = lambda: phone.locator('dialog[open]').evaluate_all('ds => [scrollY, ...ds.map(d => d.scrollTop)]')
+    for theme, width, height in (('dark', 320, 568), ('light', 568, 320), ('dark', 667, 375), ('dark', 844, 390)):
+        phone.emulate_media(color_scheme=theme)
+        phone.set_viewport_size(dict(width=width, height=height))
+        menu = open_show(phone, f'menu-short-{width}')
+        assert menu.evaluate('m => m.scrollHeight > m.clientHeight + 1'), (width, height)
+        assert min(row['height'] for row in rows_of(menu)) >= 44
+        ends = lambda: (marked(phone, menu, 'top'), marked(phone, menu, 'bottom'))
+        assert ends() == (False, True), (width, height, ends())
+        before = under()
+        for _ in range(4):
+            swipe(phone, touch, menu, up=True)
+        assert menu.evaluate('m => m.scrollTop + m.clientHeight >= m.scrollHeight - 1')
+        assert ends() == (True, False), (width, height, ends())
+        # Nothing was pressed, opened or moved underneath, even past the end.
+        assert under() == before and not writes, (under(), before, writes)
+        for _ in range(4):
+            swipe(phone, touch, menu, up=False)
+        assert under() == before and not writes, (under(), before, writes)
+        phone.keyboard.press('Escape')
+        phone.keyboard.press('Enter')
+        menu.get_by_role('button', name='Metadata').wait_for()
+        for _ in ROWS:
+            phone.keyboard.press('Tab')
+        last = menu.get_by_role('button', name='Remove from library')
+        assert last.evaluate("""b => { const r = b.getBoundingClientRect(), m = b.parentElement.getBoundingClientRect()
+            return b === document.activeElement && r.top >= m.top && r.bottom <= m.bottom + 1 }""")
+        assert under() == before
+        phone.keyboard.press('Escape')
+        assert not phone.locator('.item-tools:popover-open').count()
+        assert phone.evaluate("document.activeElement.getAttribute('aria-label')") == 'More actions'
+    # No marks where every row fits.
+    phone.set_viewport_size(dict(width=390, height=844))
+    menu = open_show(phone, 'menu-tall')
+    assert not marked(phone, menu, 'top') and not marked(phone, menu, 'bottom')
+    phone.unroute_all(behavior='wait')
+
+
 def check_action_menus(page):
     writes = []
     mock_menus(page, writes)
@@ -172,6 +244,8 @@ def check_action_menus(page):
     try:
         phone = touch.new_page()
         phone.set_default_timeout(12000)
+        check_short_screens(phone)
+        phone.emulate_media(color_scheme='dark')
         mock_menus(phone, writes)
         check_rows(rows_of(open_show(phone, 'menu-touch')), 44)
         phone.goto(f'{ROOT}?qa=menu-files#/movies')
