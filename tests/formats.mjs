@@ -274,6 +274,27 @@ export async function checkFormats(api, base, db, env, viewer, password) {
       const [resumed] = await api('user/resume', undefined, 'GET', 200, device.token)
       assert.equal(resumed.place, '1:1204')
       await api('user/resume', { ...place, start: 0 }, 'PUT', 204, device.token)
+      // A first save may still be on its way when the book is cleared. Clearings last 30 days.
+      const forget = (days) =>
+        db.query(
+          `UPDATE users SET preferences=jsonb_set(preferences,'{clearedPlaces}',CASE WHEN $2::int IS NULL THEN '{}'
+            ELSE jsonb_build_object($3::text,now()-make_interval(days=>$2::int)) END) WHERE id=$1`,
+          [viewer.user.id, days, bookFile.id]
+        )
+      await forget(null)
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, device.token)
+      assert.equal((await late('')).status, 409)
+      await forget(29)
+      assert.equal((await late('')).status, 409)
+      await forget(31)
+      await api('user/resume', { ...unrelated, start: 3 }, 'PUT', 204, device.token)
+      const { rows: kept30 } = await db.query(
+        "SELECT preferences->'clearedPlaces' AS cleared FROM users WHERE id=$1",
+        [viewer.user.id]
+      )
+      assert.deepEqual(kept30[0].cleared, {})
+      assert.equal((await late('')).status, 204)
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, device.token)
       await api('user/resume', { ...admin, start: 0, place: undefined }, 'PUT', 204)
       assert.equal((await api('books/' + shelf.books[1].id)).bookFile.id, bookFile.id)
       await stat(join(shelfDir, path))

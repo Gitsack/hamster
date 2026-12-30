@@ -40,9 +40,7 @@ class EpubLibrary:
 
     def clear(self):
         """What removing the position on another device does."""
-        if self.marks:
-            now = datetime.now(timezone.utc)
-            self.cleared, self.marks = now, []
+        self.cleared, self.marks = datetime.now(timezone.utc), []
 
     def handle(self, route):
         path = unquote(urlsplit(route.request.url).path).removeprefix('/api/v1/')

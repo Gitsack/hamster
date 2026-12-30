@@ -290,6 +290,9 @@ export function Playback({
       while (pending.size) {
         const [src, { turned, ...mark }] = pending.entries().next().value!
         pending.delete(src)
+        // The server forgets clearings after as long, so it could no longer tell. The place stays
+        // on this device.
+        if (turned && Date.now() - turned >= retention) continue
         const clearing = clearings.get(src)
         if (turned && clearing && turned <= clearing.at) {
           journal.drop(src, mark.place)

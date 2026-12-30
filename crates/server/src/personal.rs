@@ -179,9 +179,8 @@ pub(crate) async fn bookmark(
             .map_err(problem)?;
     }
     // Readers send their place along when they finish a book. Without one it is cleared by hand.
-    if mark.kind == "book" && mark.start == 0. && mark.place.is_none() {
-        clear_place(&mut tx, user.id, mark.id).await?;
-    }
+    let cleared = mark.kind == "book" && mark.start == 0. && mark.place.is_none();
+    note_clearings(&mut tx, user.id, cleared.then_some(mark.id)).await?;
     let saved = sqlx::query("UPDATE users u SET preferences=jsonb_set(coalesce(preferences,'{}'),'{resume}',coalesce((
         SELECT jsonb_agg(entry ORDER BY stamp DESC) FROM (
             SELECT entry,stamp,row_number() OVER (ORDER BY stamp DESC) AS n FROM (
@@ -207,18 +206,28 @@ pub(crate) async fn bookmark(
     Ok(StatusCode::NO_CONTENT)
 }
 
-// Another device may still have the book open, or a save on its way. Remember when the
-// place was cleared, so that only pages turned after that count.
-async fn clear_place(conn: &mut PgConnection, user: Uuid, file: Uuid) -> Result<(), StatusCode> {
+// Another device may still have the book open, or a save on its way, even the first one.
+// Remember when an EPUB was cleared, so that only pages turned after that count. Each save
+// also forgets what is older than 30 days, as the reader does not send older pages, and
+// what belonged to a file that is gone.
+async fn note_clearings(
+    conn: &mut PgConnection,
+    user: Uuid,
+    cleared: Option<Uuid>,
+) -> Result<(), StatusCode> {
     sqlx::query(
-        "UPDATE users SET preferences=jsonb_set(preferences,'{clearedPlaces}',(
+        "WITH epub AS (SELECT id FROM book_files WHERE id=$2 AND relative_path ILIKE '%.epub')
+         UPDATE users SET preferences=jsonb_set(coalesce(preferences,'{}'),'{clearedPlaces}',(
             SELECT coalesce(jsonb_object_agg(c.key,c.value),'{}')
-            FROM jsonb_each(coalesce(preferences->'clearedPlaces','{}')) c JOIN book_files f ON f.id=c.key::uuid
-         ) || jsonb_build_object($2::uuid::text,clock_timestamp())) WHERE id=$1 AND EXISTS(
-            SELECT FROM jsonb_array_elements(preferences->'resume') x WHERE x->>'id'=$2::uuid::text AND x ? 'place')",
+            FROM jsonb_each_text(coalesce(preferences->'clearedPlaces','{}')) c JOIN book_files f ON f.id=c.key::uuid
+            WHERE c.value::timestamptz>now()-interval '30 days'
+         ) || (SELECT coalesce(jsonb_object_agg(id,clock_timestamp()),'{}') FROM epub))
+         WHERE id=$1 AND (EXISTS(SELECT FROM epub) OR EXISTS(
+            SELECT FROM jsonb_each_text(coalesce(preferences->'clearedPlaces','{}')) c
+            WHERE c.value::timestamptz<=now()-interval '30 days' OR NOT EXISTS(SELECT FROM book_files f WHERE f.id=c.key::uuid)))",
     )
     .bind(user)
-    .bind(file)
+    .bind(cleared)
     .execute(conn)
     .await
     .map_err(problem)?;
@@ -459,7 +468,7 @@ mod tests {
             "INSERT INTO users(email,password,preferences,created_at) VALUES ('a@test','x','{\"theme\":\"dark\"}',now()),('b@test','x','{}',now());
             INSERT INTO authors(name,created_at) VALUES ('Mara Lind',now());
             INSERT INTO books(author_id,title,created_at) SELECT id,t,now() FROM authors,unnest(ARRAY['Harbour','Comic']) t;
-            INSERT INTO book_files(book_id,relative_path,size_bytes,created_at) SELECT id,title,1,now() FROM books;
+            INSERT INTO book_files(book_id,relative_path,size_bytes,created_at) SELECT id,title||CASE title WHEN 'Comic' THEN '.cbz' ELSE '.epub' END,1,now() FROM books;
             INSERT INTO albums(artist_id,title,created_at) VALUES (gen_random_uuid(),'Album',now());
             INSERT INTO tracks(album_id,title,track_number,created_at) SELECT id,'Song '||n,n,now() FROM albums,generate_series(1,60) n;
             INSERT INTO track_files(album_id,track_id,relative_path,size_bytes,created_at) SELECT album_id,id,title,1,now() FROM tracks;",
@@ -484,7 +493,7 @@ mod tests {
     }
 
     async fn book(pool: &PgPool, title: &str) -> Uuid {
-        sqlx::query_scalar("SELECT id FROM book_files WHERE relative_path=$1")
+        sqlx::query_scalar("SELECT id FROM book_files WHERE split_part(relative_path,'.',1)=$1")
             .bind(title)
             .fetch_one(pool)
             .await
@@ -618,7 +627,7 @@ mod tests {
         assert!(place(&pool, users[1], "Harbour").await.is_some());
 
         // An expired place goes with its file.
-        sqlx::query("DELETE FROM book_files WHERE relative_path='Harbour'")
+        sqlx::query("DELETE FROM book_files WHERE relative_path='Harbour.epub'")
             .execute(&pool)
             .await
             .unwrap();
@@ -690,6 +699,76 @@ mod tests {
         // The other reader was never asked about it.
         let theirs = send(users[1], 43., Some("3:1300"), Some("")).await.unwrap();
         assert_eq!(theirs.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// Whose clearing of the book is still remembered.
+    async fn noted(pool: &PgPool, users: &[Uuid]) -> Vec<bool> {
+        sqlx::query_scalar(
+            "SELECT coalesce(preferences->'clearedPlaces','{}')<>'{}' FROM users WHERE id=ANY($1) ORDER BY email",
+        )
+        .bind(users)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn clearings_are_forgotten_after_thirty_days() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        let file = book(&pool, "Harbour").await;
+        let late = async |user| {
+            let mut mark = mark(user, "book", file, 42., Some(100.));
+            mark.place = Some("3:1204".to_owned());
+            mark.known = Some(String::new());
+            bookmark(State(pool.clone()), reader(user), Json(mark)).await
+        };
+        let age = async |time: &str| {
+            sqlx::query("UPDATE users SET preferences=jsonb_set(preferences,'{clearedPlaces}',(
+                SELECT jsonb_object_agg(key,now()-$1::text::interval) FROM jsonb_each(preferences->'clearedPlaces')))")
+                .bind(time)
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        // The first save has not arrived when the book is cleared. It must not come back with it.
+        for user in &users {
+            read(&pool, *user, "Harbour", 0., None).await;
+            assert_eq!(late(*user).await, Err(StatusCode::CONFLICT));
+        }
+        read(&pool, me, "Comic", 7., None).await;
+
+        age("29 days 23 hours").await;
+        listen(&pool, me, 1).await;
+        assert_eq!(noted(&pool, &users).await, [true, true]);
+        assert_eq!(late(me).await, Err(StatusCode::CONFLICT));
+
+        // Any save of an account forgets its own, and nothing else.
+        age("30 days 1 hour").await;
+        listen(&pool, me, 1).await;
+        assert_eq!(noted(&pool, &users).await, [false, true]);
+        assert_eq!(positions(&pool, me).await.len(), 2);
+        assert_eq!(late(me).await, Ok(StatusCode::NO_CONTENT));
+        listen(&pool, me, 2).await;
+        let kept = Some((Value::from("3:1204"), false));
+        assert_eq!(place(&pool, me, "Harbour").await, kept);
+        assert_eq!(positions(&pool, me).await.len(), 4);
+        // An old one does not get in the way of the save that forgets it.
+        assert_eq!(late(users[1]).await, Ok(StatusCode::NO_CONTENT));
+        assert_eq!(noted(&pool, &users).await, [false, false]);
+
+        // The file goes, and the next save of anything forgets that it was cleared.
+        read(&pool, me, "Harbour", 0., None).await;
+        assert_eq!(noted(&pool, &users).await, [true, false]);
+        sqlx::query("DELETE FROM book_files WHERE id=$1")
+            .bind(file)
+            .execute(&pool)
+            .await
+            .unwrap();
+        listen(&pool, me, 1).await;
+        assert_eq!(noted(&pool, &users).await, [false, false]);
+        assert_eq!(place(&pool, me, "Comic").await, Some((Value::Null, false)));
     }
 
     #[tokio::test]

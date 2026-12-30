@@ -136,6 +136,59 @@ def check_epub_two_devices(page):
     genuine('reconnected', library, tab)
     context.close()
 
+    # Read offline after the place was cleared elsewhere: the next page sends it all.
+    library, context, tab, net = reading()
+    library.clear()
+    net['mode'] = 'down'
+    turn(tab)
+    tab.wait_for_timeout(400)
+    net['mode'] = 'up'
+    genuine('read offline since', library, tab)
+    context.close()
+
+    # Cleared on the very device whose first save is still stuck.
+    library = EpubLibrary()
+    context, tab, net = device(library)
+    net['mode'] = 'hold'
+    turn(tab)
+    assert until(tab, lambda: net['held'])
+    net['mode'] = 'up'
+    tab.keyboard.press('Escape')
+    tab.get_by_role('button', name='Continue ' + TITLE).wait_for()
+    tab.once('dialog', lambda dialog: dialog.accept())
+    tab.locator('dialog[open]').get_by_role('button', name='More actions').click()
+    tab.get_by_role('button', name='Clear reading position').click()
+    tab.get_by_role('button', name='Read ' + TITLE, exact=True).wait_for()
+    library.handle(net['held'].pop())
+    tab.wait_for_timeout(500)
+    expect('first save stuck', not library.marks, library.marks)
+    assert tab.get_by_role('button', name='Read ' + TITLE, exact=True).is_visible()
+    tab.get_by_role('button', name='Read ' + TITLE, exact=True).click()
+    reader_of(tab)
+    genuine('first save stuck', library, tab)
+    context.close()
+
+    # A page that waited, as in a sleeping laptop, is sent for as long as clearings are remembered.
+    for days in (29, 31):
+        library, context, tab, net = reading()
+        net['mode'] = 'hold'
+        turn(tab)
+        assert until(tab, lambda: net['held'])
+        before = library.marks[0]['place']
+        turn(tab)
+        tab.wait_for_timeout(400)
+        tab.evaluate('days => { const now = Date.now.bind(Date); Date.now = () => now() + days * 864e5 }', days)
+        net['mode'] = 'up'
+        net['held'].pop().abort()
+        tab.wait_for_timeout(500)
+        sent = library.marks[0]['place'] != before
+        expect(f'{days} days asleep', sent == (days < 30), library.marks)
+        # Either way it is still known here, and what the server had is untouched.
+        local = tab.evaluate("Object.entries(localStorage).find(([k]) => k.startsWith('hamster.playback'))[1]")
+        expect(f'{days} days asleep: kept here', '"place":"1:' in local and before not in local, local)
+        genuine(f'{days} days asleep', library, tab)
+        context.close()
+
     # On the last chapter a window that shows its end, and then does not, saves without a page turn.
     library = EpubLibrary(('notes', 'one harbour'))
     context, tab, net = device(library)
