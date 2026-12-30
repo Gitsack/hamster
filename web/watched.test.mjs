@@ -71,8 +71,10 @@ test('a show counts days on the server clock around midnight, in both directions
     assert.equal(upcoming(rows.slice(2)).episodeNumber, 16)
     assert.deepEqual(
       markable(rows).map((r) => r.episodeNumber),
-      [14, 15]
+      [14]
     )
+    const here = rows.map((r) => ({ ...r, available: r.episodeNumber > 14 }))
+    assert.equal(markable(here).length, 4)
     assert.equal(seasonsOf(rows)[0].upcoming, 2)
   }
 })

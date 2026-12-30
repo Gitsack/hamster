@@ -227,6 +227,8 @@ export default function Episodes({
   const season = focus?.episodes ?? []
   const marks = markable(season)
   const seasonSeen = marks.length > 0 && marks.every(seen)
+  // Clearing a season also clears episodes marked in another way.
+  const toggled = seasonSeen ? season.filter(seen) : marks
   const words = query.toLowerCase().trim().split(/\s+/)
   const searching = !!words[0]
   const matches = (searching ? rows : season).filter((row) => {
@@ -272,8 +274,8 @@ export default function Episodes({
               key={current}
               context={context}
               kind="episode"
-              ids={marks.map((row) => row.episodeId!)}
-              sources={marks.map((row) => row.media?.src)}
+              ids={toggled.map((row) => row.episodeId!)}
+              sources={toggled.map((row) => row.media?.src)}
               watched={seasonSeen}
               name={focus.name}
               text="season"

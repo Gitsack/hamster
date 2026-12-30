@@ -47,9 +47,12 @@ export function unwatched(item: LibraryItem, state?: WatchState) {
   return item.hasFile && !state?.watched
 }
 
-/** Everything a season mark covers. Without a file, an episode must have aired. */
+/**
+ * Everything a season mark covers: files, and episodes from before today. One due today without
+ * a file may not have aired yet, and a mark would keep it out of Next up once it arrives.
+ */
 export function markable(rows: DetailRow[]) {
-  return rows.filter((row) => row.episodeId && (row.available || daysUntilAired(row) <= 0))
+  return rows.filter((row) => row.episodeId && (row.available || daysUntilAired(row) < 0))
 }
 
 const byNumber = (a: DetailRow, b: DetailRow) =>

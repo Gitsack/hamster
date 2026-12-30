@@ -109,6 +109,33 @@ def check_watched(page):
             chips.get_by_role('button',name='Unwatched').click()
             assert page.locator('.movie strong').all_inner_texts()==['Skyfall Bay']
             chips.get_by_role('button',name='All').click()
+
+            # Episode 6 is due today without a file. A season mark skips it, but clears an earlier mark on it.
+            today=dict(id='e6',episodeNumber=6,title='Part 6',hasFile=False,airDate='2026-01-01',daysUntil=0)
+            series['seasons'][0]['episodes']=episodes+[today]
+            seen['episode'].clear()
+            page.goto(base+'?qa=today-'+str(size['width'])+'#/tvshows/'+show)
+            button('Mark Season 1 watched').click()
+            button('Mark Season 1 unwatched').wait_for()
+            assert writes[-1]['ids']==['e1','e2','e3','e4'],writes
+            assert not button('Mark S01E06 watched').count()
+            seen['episode'].add('e6')
+            page.goto(base+'?qa=earlier-'+str(size['width'])+'#/tvshows/'+show)
+            button('Mark S01E06 unwatched').wait_for()
+            button('Mark Season 1 unwatched').click()
+            button('Mark Season 1 watched').wait_for()
+            assert writes[-1]==dict(kind='episode',ids=['e1','e2','e3','e4','e6'],watched=False),writes
+            # The file arrives, so the season mark and its own button both cover it.
+            today.update(hasFile=True,episodeFileId='f6')
+            page.goto(base+'?qa=arrived-'+str(size['width'])+'#/tvshows/'+show)
+            button('Mark S01E06 watched').click()
+            button('Mark S01E06 unwatched').wait_for()
+            assert writes[-1]['ids']==['e6'],writes
+            button('Mark Season 1 watched').click()
+            button('Mark Season 1 unwatched').wait_for()
+            assert writes[-1]['ids']==['e1','e2','e3','e4','e6'],writes
+            check_width(page)
+            series['seasons'][0]['episodes']=episodes
     finally:
         page.unroute('**/api/v1/**',mock)
         page.set_viewport_size(original)
