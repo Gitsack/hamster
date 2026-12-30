@@ -2,6 +2,8 @@
 //! Selection never follows a redirect, edits files, or enqueues a whole batch.
 use super::*;
 pub(crate) mod automation;
+#[cfg(test)]
+mod min_size_tests;
 pub(crate) mod replace;
 use sqlx::PgConnection;
 use std::collections::HashSet;

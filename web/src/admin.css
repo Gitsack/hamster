@@ -109,6 +109,11 @@
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+.profile-sizes p {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--dim);
+}
 .setting-edit legend {
   font-size: 13px;
   font-weight: 600;
