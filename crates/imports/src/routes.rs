@@ -138,7 +138,11 @@ async fn start(
                 let result = scan::candidates(
                     State(pool.clone()),
                     Extension(user.clone()),
-                    Query(scan::Scan { kind, root_id }),
+                    Query(scan::Scan {
+                        kind,
+                        root_id,
+                        after: None,
+                    }),
                 )
                 .await;
                 let Ok(Json(report)) = result else {
@@ -230,7 +234,7 @@ async fn inventory(pool: &PgPool, base: PathBuf) -> Result<Value, Error> {
         .collect();
     let untracked=sqlx::query_scalar::<_,String>("SELECT p FROM unnest($1::text[]) p WHERE NOT EXISTS (SELECT FROM downloads d WHERE d.output_path IS NOT NULL AND (p=d.output_path OR starts_with(p,d.output_path||'/'))) ORDER BY p LIMIT 201")
        .bind(paths).fetch_all(pool).await.map_err(db)?;
-    let truncated = scan.truncated || untracked.len() > 200;
+    let truncated = scan.truncated() || untracked.len() > 200;
     let entries:Vec<_>=untracked.iter().take(200).filter_map(|s|{
         let p=Path::new(s);
         let path=p.strip_prefix(&base).ok()?;
@@ -241,7 +245,7 @@ async fn inventory(pool: &PgPool, base: PathBuf) -> Result<Value, Error> {
         Some(json!({"name":name,"path":s,"relativePath":path,"title":p.file_stem()?.to_str()?,"kind":kind,"mediaType":match kind{"book"|"audiobook"=>"books","track"=>"music",_=>"movies"}}))
     }).collect();
     Ok(
-        json!({"processed":scan.paths.len(),"entries":entries,"truncated":truncated,"skipped":scan.skipped,"imported":0,"created":0,"errors":[],"success":true,"message":"Download folder checked. Review files before importing."}),
+        json!({"processed":scan.paths.len(),"entries":entries,"truncated":truncated,"skipped":scan.skipped(),"imported":0,"created":0,"errors":[],"success":true,"message":"Download folder checked. Review files before importing."}),
     )
 }
 

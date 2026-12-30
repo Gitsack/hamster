@@ -1,13 +1,15 @@
 import PackImport, { type FolderSelection } from './PackImport'
+import { pageSize, scanSteps, withoutFile, type Report, type Scan } from './folderScan'
 import { formatDate } from './formatDate'
 import DownloadCleanup from './DownloadCleanup'
 import { SyncAvailability } from './MediaFiles'
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
 import { NewTitle, canAddTitle, newTitleKinds, type NewTitleChoice } from './NewTitle'
 import { types, ImportRow, ImportEmpty, fileSize } from './ImportRows'
 import {
+  ArrowLeft,
   ArrowRight,
   Copy,
   RefreshCw,
@@ -19,7 +21,10 @@ import {
   Search,
   Plus,
   Folder,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  Square,
 } from 'lucide-react'
 import './imports.css'
 
@@ -44,6 +49,8 @@ type Inventory = { entries: Source[]; importing: Pending[]; truncated: boolean; 
 export default function Imports({ request, writable }: Props) {
   const [page, setPage] = useState('Scan a folder')
   const [source, setSource] = useState<Source>()
+  // Kept here so that matching one file by hand does not lose the place in a long scan.
+  const [scan, setScan] = useState<Scan>({ selected: '', kind: 'movie' })
   function choose(file: Source) {
     setSource(file)
     setPage('Choose a file')
@@ -75,13 +82,39 @@ export default function Imports({ request, writable }: Props) {
         })}
       </div>
       {page === 'Scan a folder' ? (
-        <FolderScan request={request} writable={writable} choose={choose} />
+        <FolderScan
+          request={request}
+          writable={writable}
+          choose={choose}
+          scan={scan}
+          setScan={setScan}
+        />
       ) : page === 'Downloads' ? (
         <Downloads request={request} writable={writable} choose={choose} />
       ) : page === 'Browse client' ? (
         <BrowseClient request={request} writable={writable} choose={choose} />
       ) : (
-        writable && <ImportForm key={source?.relativePath} request={request} initial={source} />
+        writable && (
+          <>
+            {source?.rootId && scan.report && (
+              <button className="import-back" onClick={() => setPage('Scan a folder')}>
+                <ArrowLeft />
+                Back to scan results
+              </button>
+            )}
+            <ImportForm
+              key={source?.relativePath}
+              request={request}
+              initial={source}
+              scanned={!!source?.rootId}
+              onLinked={
+                source?.rootId
+                  ? () => setScan((scan) => withoutFile(scan, source.relativePath))
+                  : undefined
+              }
+            />
+          </>
+        )
       )}
       {writable && page === 'Scan a folder' && <SyncAvailability request={request} />}
     </div>
@@ -438,21 +471,55 @@ function Downloads({ request, writable, choose }: BrowseProps) {
 }
 
 type Folder = { id: string; name: string; media: string | null }
-type Candidate = { path: string; matches: { id: string; label: string }[] }
-type Report = { files: Candidate[]; registered: number; skipped: number; truncated: boolean }
-function FolderScan({ request, writable, choose: manual }: BrowseProps) {
+function FolderScan({
+  request,
+  writable,
+  choose: manual,
+  scan: state,
+  setScan,
+}: BrowseProps & { scan: Scan; setScan: Dispatch<SetStateAction<Scan>> }) {
+  const { selected, kind, report } = state
   const cache = useQueryClient()
   const roots = useQuery({
     queryKey: ['imports', 'roots'],
     queryFn: ({ signal }) => request<Folder[]>('imports/roots', undefined, signal),
   })
-  const [selected, setSelected] = useState('')
-  const [kind, setKind] = useState('movie')
-  const [report, setReport] = useState<Report>()
   const [error, setError] = useState('')
+  // A long list needs its errors beside the file, or beside "Continue scanning".
+  const [errorAt, setErrorAt] = useState('')
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
   const [review, setReview] = useState<Preview & { path: string }>()
+  // Scan remaining leaves the page usable. Anything else the user starts ends it.
+  const [auto, setAuto] = useState<'' | 'running' | 'stopping'>('')
+  const job = useRef<AbortController>(undefined)
+  const stopping = useRef(false)
+  const giveUp = useRef(0)
+  useEffect(
+    () => () => {
+      clearTimeout(giveUp.current)
+      job.current?.abort()
+    },
+    []
+  )
+  const list = useRef<HTMLDivElement>(null)
+  const [jump, setJump] = useState<{ row: number }>()
+  useEffect(() => {
+    if (jump) list.current?.children[jump.row]?.scrollIntoView()
+  }, [jump])
+  const filter = state.filter ?? ''
+  const files = useMemo(() => {
+    const words = filter.trim().toLowerCase()
+    const all = report?.files ?? []
+    return words ? all.filter((file) => file.path.toLowerCase().includes(words)) : all
+  }, [report, filter])
+  // Only one page is in the document, however long the scan gets.
+  const pages = Math.max(1, Math.ceil(files.length / pageSize))
+  const page = Math.min(state.page ?? 0, pages - 1)
+  function turn(page: number) {
+    setScan((scan) => ({ ...scan, page }))
+    setJump({ row: 0 })
+  }
   const scanStatus = useQuery({
     queryKey: ['imports', 'scan-status', selected],
     enabled: !!selected,
@@ -467,7 +534,7 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
   })
   const stats = scanStatus.data?.summary?.[types.find((item) => item[0] === kind)?.[1] ?? '']
   function background(all: boolean) {
-    reset()
+    reset({ selected, kind })
     void run(async () => {
       const started = await request<{ message: string }>(
         all ? 'rootfolders/scan-all' : 'rootfolders/' + selected + '/scan',
@@ -478,14 +545,22 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
     })
   }
   const folder = roots.data?.find((row) => row.id === selected)
-  function reset() {
-    setReport(undefined)
+  function halt() {
+    clearTimeout(giveUp.current)
+    job.current?.abort()
+    job.current = undefined
+    setAuto('')
+  }
+  function reset(next: Scan) {
+    halt()
+    setScan(next)
     setError('')
     setSuccess('')
     setReview(undefined)
   }
-  async function run(work: () => Promise<void>) {
+  async function run(work: () => Promise<void>, at = '') {
     setError('')
+    setErrorAt(at)
     setSuccess('')
     setBusy(true)
     try {
@@ -497,13 +572,69 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
       setBusy(false)
     }
   }
-  function scan() {
-    reset()
-    void run(async () =>
-      setReport(await request<Report>('imports/candidates?rootId=' + selected + '&kind=' + kind))
-    )
+  /** One bounded step, or with `all` one after another until the end or Stop. */
+  async function walk(from?: Report, all = false) {
+    if (from) halt()
+    else reset({ selected, kind })
+    const controller = new AbortController()
+    const { signal } = controller
+    job.current = controller
+    stopping.current = false
+    setError('')
+    setErrorAt(from ? 'continue' : '')
+    setSuccess('')
+    if (all) {
+      setAuto('running')
+      setScan((scan) => ({ ...scan, paused: true }))
+    } else setBusy(true)
+    try {
+      await scanSteps(
+        from,
+        (after) =>
+          request<Report>(
+            'imports/candidates?rootId=' +
+              selected +
+              '&kind=' +
+              kind +
+              (after ? '&after=' + encodeURIComponent(after) : ''),
+            undefined,
+            signal
+          ),
+        (report) => {
+          if (signal.aborted) return false
+          const row = from?.files.length ?? 0
+          // A manual step turns to its first new file. Scan remaining leaves the page alone.
+          const show = !all && !!from && !filter && report.files.length > row
+          setScan((scan) => ({
+            ...scan,
+            report,
+            steps: (scan.steps ?? 0) + 1,
+            page: show ? Math.floor(row / pageSize) : scan.page,
+          }))
+          if (show) setJump({ row: row % pageSize })
+          return all && !stopping.current
+        }
+      )
+    } catch (e) {
+      // fetch reports a lost connection as a TypeError with a different text per browser.
+      const offline = e instanceof TypeError
+      if (!signal.aborted)
+        setError(
+          offline
+            ? 'Hamster could not be reached. Check your connection, then try again. Files found so far are kept.'
+            : (e as Error).message
+        )
+    } finally {
+      if (job.current === controller) {
+        clearTimeout(giveUp.current)
+        job.current = undefined
+        setAuto('')
+        setBusy(false)
+      }
+    }
   }
   function choose(path: string, targetId: string) {
+    halt()
     void run(async () => {
       const plan = await request<Preview>('imports/preview', {
         source: path,
@@ -513,22 +644,18 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
         linkInPlace: true,
       })
       setReview({ ...plan, path })
-    })
+    }, path)
   }
   function confirm() {
     if (!review || !report) return
     void run(async () => {
       await request('imports/confirm', { token: review.token })
-      setReport({
-        ...report,
-        files: report.files.filter((file) => file.path !== review.path),
-        registered: report.registered + 1,
-      })
+      setScan((scan) => withoutFile(scan, review.path))
       setSuccess('Linked ' + review.title + '. Scan again to refresh suggestions.')
       setReview(undefined)
       void cache.invalidateQueries({ queryKey: ['library'] })
       void cache.invalidateQueries({ queryKey: ['imports', 'targets'] })
-    })
+    }, review.path)
   }
   return (
     <section className="import-file">
@@ -544,10 +671,11 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
               aria-label="Registered folder"
               value={selected}
               onChange={(e) => {
-                reset()
-                setSelected(e.target.value)
                 const media = roots.data?.find((row) => row.id === e.target.value)?.media
-                setKind(types.find((row) => row[1] === media)?.[0] ?? 'movie')
+                reset({
+                  selected: e.target.value,
+                  kind: types.find((row) => row[1] === media)?.[0] ?? 'movie',
+                })
               }}
             >
               <option value="" disabled>
@@ -570,10 +698,7 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
               aria-label="Scan for"
               disabled={!!folder?.media}
               value={kind}
-              onChange={(e) => {
-                reset()
-                setKind(e.target.value)
-              }}
+              onChange={(e) => reset({ selected, kind: e.target.value })}
             >
               {types.map(([key, , label]) => (
                 <option value={key} key={key}>
@@ -582,7 +707,7 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
               ))}
             </select>
           </label>
-          <button className="primary" disabled={!folder} onClick={scan}>
+          <button className="primary" disabled={!folder} onClick={() => void walk()}>
             <FolderSearch />
             {busy ? 'Working…' : 'Scan folder'}
           </button>
@@ -620,13 +745,15 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
           </small>
         )}
         {!writable && <small>Read only. Enable database writes to link a match.</small>}
-        {(error || roots.error || scanStatus.error) && (
-          <p role="alert">{error || roots.error?.message || scanStatus.error?.message}</p>
+        {((error && !errorAt) || roots.error || scanStatus.error) && (
+          <p role="alert">
+            {(!errorAt && error) || roots.error?.message || scanStatus.error?.message}
+          </p>
         )}
         {success && <p role="status">{success}</p>}
         {report && (
           <>
-            <div className="import-summary" role="status">
+            <div className="import-summary" role={auto ? undefined : 'status'}>
               <span>
                 <strong>{report.files.length}</strong> unregistered
               </span>
@@ -637,13 +764,66 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
                 <strong>{report.skipped}</strong> skipped
               </span>
             </div>
-            {report.truncated && (
-              <small>Partial results. The scan reached its time, depth or result limit.</small>
+            {report.tooDeep && (
+              <small>
+                Folders nested more than 12 levels deep are not scanned.
+                {writable && ' Link their files with Choose a file.'}
+              </small>
             )}
-            {!report.files.length && <ImportEmpty>No unregistered files found.</ImportEmpty>}
-            {!!report.files.length && (
-              <div className="import-list">
-                {report.files.map((file) => (
+            {!!report.skipped && (
+              <div className="import-skipped">
+                <strong>
+                  {report.skipped === 1
+                    ? '1 entry could not be read. Files may be missing here.'
+                    : report.skipped.toLocaleString('en') +
+                      ' entries could not be read. Files may be missing here.'}
+                </strong>
+                {!!report.unreadable?.length && (
+                  <ul>
+                    {report.unreadable.map((path, i) => (
+                      <li key={i}>
+                        <code>{path}</code>
+                      </li>
+                    ))}
+                    {report.skipped > report.unreadable.length && <li>and more</li>}
+                  </ul>
+                )}
+                <small>
+                  Check that they still exist, have valid names and can be read by Hamster. Then
+                  scan the folder again.
+                </small>
+              </div>
+            )}
+            {report.targetsLimited && (
+              <small>
+                Suggestions cover only the first 2,000 missing entries.
+                {writable && ' Use Match manually for the others.'}
+              </small>
+            )}
+            {!report.files.length && (
+              <ImportEmpty>
+                {report.next
+                  ? 'No unregistered files so far.'
+                  : report.registered
+                    ? 'No unregistered files found.'
+                    : 'No files found. If this folder should have some, check that its storage is connected.'}
+              </ImportEmpty>
+            )}
+            {report.files.length > pageSize && (
+              <input
+                type="search"
+                aria-label="Filter scan results"
+                placeholder="Filter files…"
+                value={filter}
+                onChange={(e) => setScan({ ...state, filter: e.target.value, page: 0 })}
+              />
+            )}
+            {!!report.files.length && !files.length && (
+              <ImportEmpty>No files match your search.</ImportEmpty>
+            )}
+            {!!files.length && (
+              <div className="import-list" ref={list}>
+                {files.slice(page * pageSize, (page + 1) * pageSize).map((file) => (
                   <ImportRow
                     key={file.path}
                     path={file.path}
@@ -662,6 +842,7 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
                     }
                   >
                     <div className="import-match">
+                      {error && errorAt === file.path && <span role="alert">{error}</span>}
                       {review?.path === file.path ? (
                         <div className="import-plan">
                           <strong>{review.title}</strong>
@@ -702,6 +883,68 @@ function FolderScan({ request, writable, choose: manual }: BrowseProps) {
                 ))}
               </div>
             )}
+            {pages > 1 && (
+              <div className="import-pages">
+                <button disabled={!page} onClick={() => turn(page - 1)}>
+                  <ChevronLeft />
+                  Previous
+                </button>
+                <span>
+                  Page {page + 1} of {pages}
+                </span>
+                <button disabled={page + 1 >= pages} onClick={() => turn(page + 1)}>
+                  Next
+                  <ChevronRight />
+                </button>
+              </div>
+            )}
+            <div className="import-more" data-open={!!report.next}>
+              <p role="status">
+                {auto === 'stopping'
+                  ? 'Stopping…'
+                  : auto
+                    ? 'Scanning the rest of this folder…'
+                    : !report.next
+                      ? report.skipped
+                        ? 'End of folder, but not everything could be read.'
+                        : 'End of folder. Scan again to pick up files added since.'
+                      : state.paused
+                        ? 'Scan paused.'
+                        : 'More of this folder is left to scan.'}
+              </p>
+              {report.next && (
+                <>
+                  {auto && <progress aria-label="Folder scan" />}
+                  <small>
+                    {(report.files.length + report.registered).toLocaleString('en')} files checked
+                    in {state.steps} {state.steps === 1 ? 'step' : 'steps'}, up to{' '}
+                    <code>{report.next}</code>
+                  </small>
+                  {error && errorAt === 'continue' && <span role="alert">{error}</span>}
+                  <div className="import-buttons">
+                    {/* The same button, so it keeps the focus. */}
+                    <button
+                      disabled={!!review || auto === 'stopping'}
+                      onClick={() => {
+                        if (!auto) return void walk(report, true)
+                        stopping.current = true
+                        setAuto('stopping')
+                        // Slow storage: drop the step. Resume asks for it again.
+                        giveUp.current = window.setTimeout(halt, 1000)
+                      }}
+                    >
+                      {auto ? <Square /> : <FolderSearch />}
+                      {auto ? 'Stop' : state.paused ? 'Resume scan' : 'Scan remaining'}
+                    </button>
+                    {!auto && (
+                      <button disabled={!!review} onClick={() => void walk(report)}>
+                        {busy ? 'Working…' : 'Continue scanning'}
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
           </>
         )}
       </fieldset>
@@ -713,7 +956,10 @@ export function ImportForm({
   request,
   initial,
   onLinked,
+  scanned,
 }: {
+  /** Opened from the results of a folder scan. */
+  scanned?: boolean
   request: Api
   initial?: Source
   /** Called with a summary once the file is linked. */
@@ -846,7 +1092,7 @@ export function ImportForm({
     >
       <h2>{locked && linkInPlace ? 'Match a library file' : 'Import a file'}</h2>
       <p>
-        {onLinked
+        {onLinked && !scanned
           ? 'Confirming links the file in place and moves this record to Matched.'
           : linkInPlace
             ? 'Register an existing file in its current folder. Only the database changes.'

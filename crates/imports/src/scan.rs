@@ -1,6 +1,15 @@
 use super::*;
+use hamster_storage::Offline;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, statat};
-use std::{collections::HashSet, fs::File, io};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs::File,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 fn scope(user: &User) -> Result<PathBuf, Error> {
     if !user.is_admin {
@@ -33,6 +42,24 @@ pub(super) async fn roots(State(pool): State<PgPool>, Extension(user): Extension
 pub(super) struct Scan {
     pub(super) kind: Kind,
     pub(super) root_id: Uuid,
+    /// Continue behind this path, the `next` of the previous report.
+    pub(super) after: Option<String>,
+}
+
+fn away(problem: impl std::fmt::Display) -> Error {
+    fail(
+        StatusCode::SERVICE_UNAVAILABLE,
+        &format!("{problem} Reconnect the storage, then try again. Files found so far are kept."),
+    )
+}
+
+/// Ends the walk early when the browser gives up on the request, so its place is free
+/// for the next scan.
+struct CancelOnDrop(Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed)
+    }
 }
 
 pub(super) async fn candidates(
@@ -42,10 +69,10 @@ pub(super) async fn candidates(
 ) -> Reply {
     static SLOT: Semaphore = Semaphore::const_new(1);
     let base = scope(&user)?;
-    let permit = SLOT.try_acquire().map_err(|_| {
+    let _permit = SLOT.try_acquire().map_err(|_| {
         fail(
             StatusCode::TOO_MANY_REQUESTS,
-            "Another library scan is running.",
+            "Another library scan is running. Try again in a few seconds.",
         )
     })?;
     let path = sqlx::query_scalar::<_, String>(
@@ -63,88 +90,269 @@ pub(super) async fn candidates(
             "Choose a registered folder for this media type.",
         )
     })?;
-    // Keep the permit in the worker if a NAS call stalls after the request times out.
-    let task = tokio::task::spawn_blocking(move || (walk(Path::new(&path), scan.kind), permit));
-    let (result, _permit) = tokio::time::timeout(Duration::from_secs(8), task)
-        .await
-        .map_err(|_| {
-            fail(
-                StatusCode::GATEWAY_TIMEOUT,
-                "Library folder did not respond.",
-            )
-        })?
-        .map_err(internal)?;
-    suggestions(&pool, scan, result.map_err(file_error)?).await
+    let after = scan.after.clone();
+    let cancel = CancelOnDrop(Arc::default());
+    let cancelled = cancel.0.clone();
+    let folder = path.clone();
+    // A stalled call blocks further ones for this folder only, not the permit.
+    let walk = hamster_storage::run(&path, move || {
+        let extensions = scan.kind.spec().extensions;
+        let after = after.as_deref();
+        walk_from(Path::new(&folder), extensions, after, cancelled, true)
+    })
+    .await
+    .map_err(away)?
+    .map_err(|fault| {
+        tracing::warn!(error=%fault.error, "library scan interrupted");
+        if fault.at.is_empty() {
+            return away(
+                if fault.error.kind() == io::ErrorKind::StaleNetworkFileHandle {
+                    Offline::Unmounted
+                } else {
+                    Offline::Unreadable
+                },
+            );
+        }
+        away(format!(
+            "“{}” could not be read. Its storage may be disconnected.",
+            fault.at
+        ))
+    })?;
+    if walk.empty {
+        // An empty mount point must not pass for a folder without files.
+        let mut conn = pool.acquire().await.map_err(db)?;
+        hamster_storage::ready(&mut conn, &path)
+            .await
+            .map_err(db)?
+            .map_err(away)?;
+    }
+    if walk.stopped && walk.last.is_none() {
+        // Without a new position, continuing would repeat this step forever.
+        return Err(fail(
+            StatusCode::GATEWAY_TIMEOUT,
+            "The next folder took too long to read. Check the connection to the storage, then try again. Files found so far are kept.",
+        ));
+    }
+    suggestions(&pool, scan, walk).await
 }
 
+const MAX_VISITED: usize = 4096;
+const MAX_FILES: usize = 2000;
+const MAX_DEPTH: usize = 12;
+const PAGE: usize = 100;
+
+#[derive(Debug)]
 pub(super) struct Walk {
     pub(super) paths: Vec<String>,
     visited: usize,
-    pub(super) skipped: usize,
-    pub(super) truncated: bool,
+    // Unreadable entries and folders below the depth limit, each stored with the number
+    // of paths found before it. A page that ends early leaves the rest to the next one.
+    skips: Vec<(usize, String)>,
+    deep: Vec<usize>,
+    /// More entries follow `last`, the newest entry visited.
+    stopped: bool,
+    last: Option<String>,
     deadline: Instant,
+    cancelled: Arc<AtomicBool>,
+    /// The root itself holds nothing visible.
+    empty: bool,
+    /// End with an error when the storage fails, instead of skipping what it cannot read.
+    strict: bool,
+    failed: Option<String>,
 }
-fn walk(root: &Path, kind: Kind) -> io::Result<Walk> {
-    walk_formats(root, kind.spec().extensions)
+/// The storage failed at this path below the root, empty for the root itself.
+#[derive(Debug)]
+struct Fault {
+    at: String,
+    error: io::Error,
+}
+/// Whether an error concerns one entry only: no permission, or changed since it was listed.
+/// Anything else, such as an I/O error or a stale handle, comes from the storage.
+fn local(error: &io::Error) -> bool {
+    use io::ErrorKind::*;
+    matches!(
+        error.kind(),
+        PermissionDenied | NotFound | NotADirectory | InvalidFilename
+    ) || error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
+}
+#[cfg(test)]
+fn walk(root: &Path, kind: Kind, after: Option<&str>) -> Result<Walk, Fault> {
+    walk_from(root, kind.spec().extensions, after, Arc::default(), true)
 }
 
 pub(super) fn walk_formats(root: &Path, extensions: &str) -> io::Result<Walk> {
-    let mut walk = Walk {
-        paths: vec![],
-        visited: 0,
-        skipped: 0,
-        truncated: false,
-        deadline: Instant::now() + Duration::from_secs(6),
-    };
-    walk.visit(files::directory(root)?, "", 0, extensions)?;
+    let mut walk =
+        walk_from(root, extensions, None, Arc::default(), false).map_err(|fault| fault.error)?;
     walk.paths.sort();
     Ok(walk)
 }
 
+/// Visit entries in name order, folder by folder, so that `after` marks one position.
+/// It is only compared with names read from disk and never opened.
+fn walk_from(
+    root: &Path,
+    extensions: &str,
+    after: Option<&str>,
+    cancelled: Arc<AtomicBool>,
+    strict: bool,
+) -> Result<Walk, Fault> {
+    let mut walk = Walk {
+        paths: vec![],
+        visited: 0,
+        skips: vec![],
+        deep: vec![],
+        stopped: false,
+        last: None,
+        deadline: Instant::now() + Duration::from_secs(6),
+        cancelled,
+        empty: false,
+        strict,
+        failed: None,
+    };
+    let after: Vec<_> = after
+        .map(|path| path.split('/').collect())
+        .unwrap_or_default();
+    match files::directory(root).and_then(|dir| walk.visit(dir, "", 0, &after, extensions)) {
+        Ok(()) => Ok(walk),
+        Err(error) => Err(Fault {
+            at: walk.failed.unwrap_or_default(),
+            error,
+        }),
+    }
+}
+
 impl Walk {
-    fn visit(&mut self, dir: File, prefix: &str, depth: usize, extensions: &str) -> io::Result<()> {
-        for entry in Dir::read_from(&dir)? {
-            if self.visited >= 4096 || self.paths.len() >= 2000 || Instant::now() >= self.deadline {
-                self.truncated = true;
-                break;
+    pub(super) fn skipped(&self) -> usize {
+        self.skips.len()
+    }
+    pub(super) fn truncated(&self) -> bool {
+        self.stopped || !self.deep.is_empty()
+    }
+    fn expired(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed) || Instant::now() >= self.deadline
+    }
+    fn skip(&mut self, path: String) {
+        self.skips.push((self.paths.len(), path))
+    }
+    /// Skip an entry that cannot be read, or give up when its storage is failing.
+    fn unreadable(&mut self, path: &str, error: io::Error, counted: bool) -> io::Result<()> {
+        if self.strict && !local(&error) {
+            self.failed.get_or_insert_with(|| path.to_owned());
+            return Err(error);
+        }
+        if !counted {
+            self.skip(path.to_owned())
+        }
+        Ok(())
+    }
+
+    /// The next names in order, starting with the one `after` points at. Holds no more
+    /// than this walk can still visit, however large the folder is.
+    fn names(&mut self, dir: &File, prefix: &str, after: &[&str]) -> io::Result<BTreeSet<String>> {
+        // One extra for the entry being resumed and one to notice that more follow.
+        let room = MAX_VISITED.saturating_sub(self.visited) + 2;
+        let mut names = BTreeSet::new();
+        let mut empty = true;
+        for entry in Dir::read_from(dir)? {
+            if self.expired() {
+                self.stopped = true;
+                return Ok(BTreeSet::new());
             }
             let entry = entry?;
             let Ok(name) = entry.file_name().to_str() else {
-                self.skipped += 1;
+                empty = false;
+                // A resumed folder has already counted these.
+                if after.is_empty() {
+                    self.skip(format!("{prefix}{}", entry.file_name().to_string_lossy()))
+                }
                 continue;
             };
-            if name == "." || name == ".." {
+            if name.starts_with('.') {
                 continue;
             }
-            self.visited += 1;
-            if name.starts_with('.') || name.chars().any(|c| c.is_control() || c == '\\') {
+            empty = false;
+            if name.chars().any(|c| c.is_control() || c == '\\')
+                || after.first().is_some_and(|first| name < *first)
+                || (names.len() == room
+                    && names
+                        .last()
+                        .is_some_and(|last: &String| last.as_str() < name))
+            {
                 continue;
             }
+            names.insert(name.to_owned());
+            if names.len() > room {
+                names.pop_last();
+            }
+        }
+        if empty && self.strict && !after.is_empty() {
+            // An earlier step found entries here. This is what a lost mount looks like.
+            return Err(rustix::io::Errno::STALE.into());
+        }
+        self.empty |= empty && prefix.is_empty();
+        if after.len() > 1 && names.first().is_none_or(|name| name != after[0]) {
+            // The folder being resumed is gone, and with it what was left to scan in it.
+            self.skip(format!("{prefix}{}", after[0]))
+        }
+        Ok(names)
+    }
+
+    fn visit(
+        &mut self,
+        dir: File,
+        prefix: &str,
+        depth: usize,
+        after: &[&str],
+        extensions: &str,
+    ) -> io::Result<()> {
+        for name in self.names(&dir, prefix, after)? {
+            let name = name.as_str();
             let rel = format!("{prefix}{name}");
-            let Ok(info) = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) else {
-                self.skipped += 1;
-                continue;
+            // An earlier page visited this entry. Only the rest of a folder is still open.
+            let resumed = after.first() == Some(&name);
+            let inner = if resumed { &after[1..] } else { &[] };
+            if !resumed {
+                if self.visited >= MAX_VISITED || self.paths.len() >= MAX_FILES || self.expired() {
+                    self.stopped = true;
+                    return Ok(());
+                }
+                self.visited += 1;
+                self.last = Some(rel.clone());
+            }
+            let info = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(info) => info,
+                Err(error) => {
+                    self.unreadable(&rel, error.into(), resumed && inner.is_empty())?;
+                    continue;
+                }
             };
             match FileType::from_raw_mode(info.st_mode) {
                 FileType::Directory => {
-                    if depth >= 12 {
-                        self.truncated = true;
+                    if depth >= MAX_DEPTH {
+                        if !resumed {
+                            self.deep.push(self.paths.len())
+                        }
                         continue;
                     }
-                    let Ok(next) =
-                        openat(&dir, name, files::FLAGS | OFlags::DIRECTORY, Mode::empty())
-                    else {
-                        self.skipped += 1;
-                        continue;
-                    };
-                    if self
-                        .visit(next.into(), &format!("{rel}/"), depth + 1, extensions)
-                        .is_err()
-                    {
-                        self.skipped += 1
+                    let opened =
+                        openat(&dir, name, files::FLAGS | OFlags::DIRECTORY, Mode::empty());
+                    let read = opened.map_err(io::Error::from).and_then(|next| {
+                        self.visit(
+                            next.into(),
+                            &format!("{rel}/"),
+                            depth + 1,
+                            inner,
+                            extensions,
+                        )
+                    });
+                    if let Err(error) = read {
+                        self.unreadable(&rel, error, resumed && inner.is_empty())?
+                    }
+                    if self.stopped {
+                        return Ok(());
                     }
                 }
-                FileType::RegularFile if info.st_size > 0 => {
+                FileType::RegularFile if info.st_size > 0 && !resumed => {
                     if let Some((_, ext)) = name.rsplit_once('.')
                         && extensions
                             .split_whitespace()
@@ -157,6 +365,15 @@ impl Walk {
             }
         }
         Ok(())
+    }
+
+    /// Keep the first `count` paths and leave everything behind them to the next page.
+    fn cut(&mut self, count: usize) {
+        self.paths.truncate(count);
+        self.skips.retain(|(position, _)| *position < count);
+        self.deep.retain(|position| *position < count);
+        self.last = self.paths.last().cloned();
+        self.stopped = true;
     }
 }
 
@@ -207,11 +424,18 @@ pub(super) async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Re
                 .map_err(db)?,
         );
     }
-    walk.paths.retain(|p| !known.contains(p));
-    if walk.paths.len() > 100 {
-        walk.paths.truncate(100);
-        walk.truncated = true
+    let unregistered = walk.paths.iter().enumerate();
+    let overflow = unregistered.filter(|(_, p)| !known.contains(*p)).nth(PAGE);
+    if let Some((end, _)) = overflow {
+        walk.cut(end)
     }
+    let found = walk.paths.len();
+    walk.paths.retain(|p| !known.contains(p));
+    let registered = found - walk.paths.len();
+    let (skipped, too_deep) = (walk.skipped(), !walk.deep.is_empty());
+    let unreadable: Vec<_> = walk.skips.iter().take(5).map(|(_, path)| path).collect();
+    let unreadable = json!(unreadable);
+    let next = walk.last.take().filter(|_| walk.stopped);
     let s = scan.kind.spec();
     let (title, hint) = match scan.kind {
         Kind::Movie => ("i.title", "coalesce(i.year::text,'')"),
@@ -236,10 +460,8 @@ pub(super) async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Re
         .fetch_all(pool)
         .await
         .map_err(db)?;
-    if targets.len() > 2000 {
-        targets.truncate(2000);
-        walk.truncated = true
-    }
+    let targets_limited = targets.len() > 2000;
+    targets.truncate(2000);
     let items = tokio::task::spawn_blocking(move || {
         let targets: Vec<_> = targets
             .into_iter()
@@ -273,16 +495,25 @@ pub(super) async fn suggestions(pool: &PgPool, scan: Scan, mut walk: Walk) -> Re
     .await
     .map_err(internal)?;
     Ok(Json(
-        json!({"files":items,"skipped":walk.skipped,"truncated":walk.truncated,"registered":known.len()}),
+        json!({"files":items,"skipped":skipped,"unreadable":unreadable,"registered":registered,"next":next,"tooDeep":too_deep,
+            "targetsLimited":targets_limited,"truncated":next.is_some()||too_deep||targets_limited}),
     ))
 }
 
 #[cfg(test)]
 pub(super) async fn check(pool: &PgPool, root_id: Uuid, kind: Kind, path: &Path, registered: bool) {
-    let report = suggestions(pool, Scan { root_id, kind }, walk(path, kind).unwrap())
-        .await
-        .unwrap()
-        .0;
+    let report = suggestions(
+        pool,
+        Scan {
+            root_id,
+            kind,
+            after: None,
+        },
+        walk(path, kind, None).unwrap(),
+    )
+    .await
+    .unwrap()
+    .0;
     let files = report["files"].as_array().unwrap();
     if registered {
         assert!(files.is_empty());
@@ -310,9 +541,153 @@ mod tests {
         symlink(folder.join("films"), folder.join("cycle")).unwrap();
         symlink(folder.join("films/movie.MKV"), folder.join("link.mkv")).unwrap();
         fs::create_dir_all(folder.join("deep/".repeat(15))).unwrap();
-        let scanned = walk(&folder, Kind::Movie).unwrap();
+        let scanned = walk(&folder, Kind::Movie, None).unwrap();
         assert_eq!(scanned.paths, ["films/movie.MKV"]);
-        assert!(scanned.truncated);
+        assert!(scanned.truncated() && !scanned.stopped);
+        // A request the browser gave up on stops reading at once.
+        let flag = Arc::<AtomicBool>::default();
+        drop(CancelOnDrop(flag.clone()));
+        let given_up = walk_from(&folder, "mkv", None, flag, true).unwrap();
+        assert!(given_up.stopped && given_up.visited == 0);
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn a_walk_continues_from_any_entry_without_gaps_or_repeats() {
+        let folder = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        // Names around the separator sort differently as whole paths.
+        for dir in ["a", "a b", "a-b/c", "empty", "z"] {
+            fs::create_dir_all(folder.join(dir)).unwrap();
+        }
+        let files = [
+            "a/1.mkv",
+            "a/2.mkv",
+            "a b/1.mkv",
+            "a-b/c/1.mkv",
+            "a-b/d.mkv",
+            "a.mkv",
+            "z/ü.mkv",
+        ];
+        for file in files {
+            fs::write(folder.join(file), "video").unwrap();
+        }
+        let all = walk(&folder, Kind::Movie, None).unwrap();
+        assert_eq!(all.paths, files);
+        let entries = ["a", "a b", "a-b", "a-b/c", "empty", "z"];
+        for (after, seen) in files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| (*file, i + 1))
+            .chain(entries.into_iter().zip([0, 2, 3, 3, 6, 6]))
+        {
+            let rest = walk(&folder, Kind::Movie, Some(after)).unwrap();
+            assert_eq!(rest.paths, files[seen..], "{after}");
+        }
+        for outside in ["../a", "/etc", ".."] {
+            let rest = walk(&folder, Kind::Movie, Some(outside)).unwrap();
+            assert!(rest.paths.iter().all(|path| files.contains(&path.as_str())));
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn a_lost_share_is_not_the_end_of_the_folder() {
+        let folder = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        for dir in ["a", "b", "c"] {
+            fs::create_dir_all(folder.join(dir)).unwrap();
+            for file in ["1.mkv", "2.mkv"] {
+                fs::write(folder.join(dir).join(file), "video").unwrap();
+            }
+        }
+        let resume = |after| walk(&folder, Kind::Movie, Some(after));
+        let away = folder.with_file_name(Uuid::new_v4().to_string());
+
+        // The folder being resumed is an empty mount point, below the root or the root itself.
+        fs::rename(folder.join("b"), &away).unwrap();
+        fs::create_dir(folder.join("b")).unwrap();
+        assert_eq!(resume("b/1.mkv").unwrap_err().at, "b");
+        // A folder without entries of its own is still a normal position.
+        assert_eq!(resume("b").unwrap().paths, ["c/1.mkv", "c/2.mkv"]);
+        // Removed for good, the scan goes on and names it.
+        fs::remove_dir(folder.join("b")).unwrap();
+        let gone = resume("b/1.mkv").unwrap();
+        assert_eq!(gone.paths, ["c/1.mkv", "c/2.mkv"]);
+        assert_eq!(gone.skips, [(0, "b".to_owned())]);
+        // A single file that is gone is no loss: it was already listed.
+        assert_eq!(resume("a/1.mkv.gone").unwrap().skipped(), 0);
+        fs::rename(&away, folder.join("b")).unwrap();
+        assert_eq!(resume("b/1.mkv").unwrap().paths[0], "b/2.mkv");
+
+        fs::rename(&folder, &away).unwrap();
+        assert_eq!(resume("a/1.mkv").unwrap_err().at, "");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(".hidden"), "x").unwrap();
+        assert_eq!(resume("a/1.mkv").unwrap_err().at, "");
+        assert!(walk(&folder, Kind::Movie, None).unwrap().empty);
+        fs::remove_dir_all(&folder).unwrap();
+        fs::remove_dir_all(away).unwrap();
+    }
+    #[test]
+    fn storage_errors_end_a_scan_and_local_ones_skip_an_entry() {
+        use rustix::io::Errno;
+        for (errno, one_entry) in [
+            (Errno::ACCESS, true),
+            (Errno::NOENT, true),
+            (Errno::NOTDIR, true),
+            (Errno::LOOP, true),
+            (Errno::IO, false),
+            (Errno::STALE, false),
+            (Errno::NOTCONN, false),
+            (Errno::HOSTDOWN, false),
+            (Errno::TIMEDOUT, false),
+        ] {
+            for strict in [true, false] {
+                let mut walk = walk_from(
+                    &std::env::temp_dir().canonicalize().unwrap(),
+                    "none",
+                    None,
+                    Arc::new(true.into()),
+                    strict,
+                )
+                .unwrap();
+                let result = walk.unreadable("a/b", errno.into(), false);
+                assert_eq!(result.is_ok(), one_entry || !strict, "{errno}");
+                assert_eq!(walk.skipped(), usize::from(result.is_ok()));
+                assert_eq!(walk.failed.is_some(), result.is_err());
+            }
+        }
+    }
+    #[test]
+    fn folders_above_every_limit_are_finished_in_bounded_steps() {
+        let folder = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(Uuid::new_v4().to_string());
+        fs::create_dir_all(folder.join("many")).unwrap();
+        for i in 0..5000 {
+            // Mostly other formats, so the entry limit is reached before the file limit.
+            let ext = if i % 2 == 0 { "mkv" } else { "txt" };
+            fs::write(folder.join(format!("many/{i:04}.{ext}")), "x").unwrap();
+        }
+        fs::write(folder.join("zulu.mkv"), "x").unwrap();
+        let (mut found, mut after, mut steps) = (vec![], None::<String>, 0);
+        loop {
+            let step = walk(&folder, Kind::Movie, after.as_deref()).unwrap();
+            assert!(step.visited <= MAX_VISITED && step.paths.len() <= MAX_FILES);
+            found.extend(step.paths);
+            steps += 1;
+            if !step.stopped {
+                break;
+            }
+            assert!(step.last > after);
+            after = step.last;
+        }
+        assert_eq!((steps, found.len()), (2, 2501));
+        assert!(found.is_sorted_by(|a, b| a < b));
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]

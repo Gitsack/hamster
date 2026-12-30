@@ -4,6 +4,7 @@ import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
+import { checkFolderScan } from './scan.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -480,6 +481,7 @@ try {
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkRequests(api, base, fixtures, viewer, password)
+    await checkFolderScan(api, fixtures, env, viewer)
   } finally {
     await fixtures.end()
   }
