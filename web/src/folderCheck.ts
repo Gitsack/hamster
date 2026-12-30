@@ -1,0 +1,239 @@
+/** The review of a whole library folder, as the server sends it. See crates/imports/src/folder. */
+export type Option = {
+  title: string
+  year?: number | null
+  providerId?: string | null
+  image?: string | null
+  overview?: string | null
+}
+export type CheckTitle = {
+  id: string
+  section: 'movies' | 'tvshows'
+  name: string
+  year: number | null
+  state: 'clear' | 'chosen' | 'choice' | 'waiting' | 'out'
+  reason: string | null
+  error: string | null
+  options: Option[]
+  choice: Option | null
+  libraryId: string | null
+  /** Season, episode and title. */
+  guide: [number, number, string][]
+}
+export type CheckFile = {
+  id: string
+  titleId: string | null
+  path: string
+  size: number
+  season: number | null
+  episodes: number[]
+  episodeTitle: string | null
+  fixed: boolean
+  state: 'ready' | 'choice' | 'out' | 'queued' | 'added' | 'failed' | 'undone'
+  reason: string | null
+  detail: string | null
+  /** Files with the same target exclude each other. */
+  target: string | null
+  selectable: boolean
+  selected: boolean
+}
+export type Totals = Record<
+  | 'files'
+  | 'selected'
+  | 'movies'
+  | 'episodes'
+  | 'newMovies'
+  | 'newShows'
+  | 'filled'
+  | 'requested'
+  | 'downloading'
+  | 'upgrades'
+  | 'open',
+  number
+>
+export type Change = {
+  titles: CheckTitle[]
+  files: CheckFile[]
+  totals: Totals
+  revision: string
+}
+export type Summary = {
+  id: string
+  root: string
+  path: string
+  phase: 'scanning' | 'matching' | 'review' | 'adding' | 'added' | 'undoing'
+  registered: number
+  skipped: number
+  partial: boolean
+  error: string | null
+  interrupted: boolean
+}
+export type Check = Summary &
+  Partial<Change> & {
+    lookup?: boolean
+    progress?: { files: number; titles: number; lookedUp: number; queued: number; done: number }
+  }
+/** `asked` keeps answered questions in their place until the page is opened again. */
+export type Review = Check & Change & { asked: Set<string> }
+
+export const resolved = (title?: CheckTitle) =>
+  title?.state === 'clear' || title?.state === 'chosen'
+
+export function openReview(check: Check, before?: Review): Review {
+  const review = check as Check & Change
+  const asked = new Set(before?.id === check.id ? before.asked : [])
+  const titles = new Map(review.titles.map((title) => [title.id, title]))
+  for (const title of review.titles) if (!resolved(title)) asked.add(title.id)
+  for (const file of review.files)
+    if (file.state === 'choice' && resolved(titles.get(file.titleId ?? ''))) asked.add(file.id)
+  return { ...review, asked }
+}
+
+function replace<T extends { id: string }>(list: T[], changed: T[]) {
+  const next = new Map(changed.map((item) => [item.id, item]))
+  return list.map((item) => next.get(item.id) ?? item)
+}
+
+export function applyChange(review: Review, change: Change): Review {
+  return openReview(
+    {
+      ...review,
+      ...change,
+      titles: replace(review.titles, change.titles),
+      files: replace(review.files, change.files),
+    },
+    review
+  )
+}
+
+/** What one click shows at once. The answer of the server replaces it. */
+export function tick(review: Review, ids: string[], selected: boolean): Review {
+  const list = new Set(ids)
+  return {
+    ...review,
+    files: review.files.map((file) =>
+      list.has(file.id) && file.selectable ? { ...file, selected } : file
+    ),
+  }
+}
+
+export type Question = { key: string; title: CheckTitle; files: CheckFile[] }
+export type Sorted = {
+  /** Movies and shows without a certain match, with their files. */
+  titles: Question[]
+  /** Files that need a decision: one, or several for the same movie or episode. */
+  files: Question[]
+  movies: Question[]
+  shows: Question[]
+  out: CheckFile[]
+}
+
+export function sorted(review: Review): Sorted {
+  const titles = new Map(review.titles.map((title) => [title.id, title]))
+  const found: Sorted = { titles: [], files: [], movies: [], shows: [], out: [] }
+  const groups = new Map<string, Question>()
+  const add = (list: Question[], key: string, title: CheckTitle, file: CheckFile) => {
+    const known = groups.get(key)
+    if (known) return known.files.push(file)
+    const question = { key, title, files: [file] }
+    groups.set(key, question)
+    list.push(question)
+  }
+  for (const file of review.files) {
+    const title = titles.get(file.titleId ?? '')
+    if (file.state === 'out' || !title) {
+      found.out.push(file)
+      continue
+    }
+    const askedTitle = review.asked.has(title.id)
+    if (askedTitle) add(found.titles, 'title/' + title.id, title, file)
+    if (!resolved(title)) continue
+    if (review.asked.has(file.id)) add(found.files, 'file/' + (file.target ?? file.id), title, file)
+    else if (title.section === 'tvshows') add(found.shows, 'show/' + title.id, title, file)
+    // The answered question already shows this movie.
+    else if (!askedTitle) add(found.movies, 'movie/' + file.id, title, file)
+  }
+  const name = (question: Question) =>
+    (question.title.choice?.title ?? question.title.name).toLowerCase()
+  for (const list of [found.titles, found.movies, found.shows])
+    list.sort((a, b) => name(a).localeCompare(name(b)))
+  const place = ({ files: [file] }: Question) =>
+    (file.season ?? 1e4) * 1e5 + (file.episodes[0] ?? 0)
+  found.files.sort((a, b) => name(a).localeCompare(name(b)) || place(a) - place(b))
+  return found
+}
+
+const two = (n: number) => String(n).padStart(2, '0')
+export const seasonName = (season: number | null) =>
+  season == null ? 'No season' : season ? 'Season ' + season : 'Specials'
+
+/** `S01E02`, `S02E01–E02` or nothing. */
+export function episodeCode(file: Pick<CheckFile, 'season' | 'episodes'>) {
+  if (file.season == null || !file.episodes.length) return ''
+  const { episodes } = file
+  const run = episodes.every((n, i) => !i || n === episodes[i - 1] + 1)
+  const list = run && episodes.length > 1 ? [episodes[0], episodes.at(-1)!] : episodes
+  return 'S' + two(file.season) + list.map((n) => 'E' + two(n)).join(run ? '–' : '+')
+}
+
+export function count(n: number, one: string, many = one + 's') {
+  return n.toLocaleString() + ' ' + (n === 1 ? one : many)
+}
+
+/** Why a title has no certain match. */
+export function titleReason(title: CheckTitle) {
+  const kind = title.section === 'movies' ? 'movie' : 'show'
+  const texts: Record<string, string> = {
+    several: `More than one ${kind} has this name and year.`,
+    no_year: 'The name has no year, so this is only a guess.',
+    year_differs: `TMDB knows this ${kind} only with another year.`,
+    name_differs: 'Nothing on TMDB has exactly this name.',
+    no_match: `TMDB knows no ${kind} with this name.`,
+    unnamed: `The file does not say which ${kind} it is.`,
+    no_key: 'Not in your library, and Hamster has no TMDB key to look it up.',
+    no_guide: 'The list of episodes is missing. Choose the show again to load it.',
+    left_out: 'Left out.',
+  }
+  return texts[title.reason ?? ''] ?? title.error ?? 'Not looked up yet.'
+}
+
+/** Why a file of a matched title is not selected by itself. */
+export function fileReason(file: CheckFile) {
+  const texts: Record<string, string> = {
+    duplicate: 'More than one file for this title. Choose one.',
+    several_episodes:
+      'This file holds more than one episode. Hamster links a file to one episode. Choose which, or leave it out.',
+    no_number: 'The name has no episode number.',
+    not_in_guide: 'The show has no such episode.',
+    guessed_number: 'The number comes from the folder and the start of the name.',
+    upgrades:
+      'Followed with automatic upgrades on. Once added, Hamster may download a better release.',
+    downloading: 'A download for it is already running and will go on.',
+  }
+  return texts[file.reason ?? ''] ?? ''
+}
+
+export const outReasons: Record<string, string> = {
+  has_file: 'Already has a file in your library',
+  same_file: 'The same file under another name',
+  other_folder: 'The title belongs to another library folder',
+  wrong_type: 'Not for this type of folder',
+  settling: 'Changed a moment ago and may still be copied. Check again later',
+}
+
+/** Why undo leaves a title alone. */
+export const stayReasons: Record<string, string> = {
+  watched: 'watched',
+  started: 'started playing',
+  tagged: 'tagged',
+  reported: 'has a problem report',
+  followed: 'follow setting changed',
+  requested: 'requested',
+  download: 'has a download',
+  version: 'has another version',
+  other_file: 'has another file',
+  file_changed: 'file moved or replaced',
+  edited: 'edited',
+  removed: 'already removed',
+  moving: 'being moved',
+}

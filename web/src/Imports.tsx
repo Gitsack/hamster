@@ -1,3 +1,4 @@
+import BulkImport from './BulkImport'
 import PackImport, { type FolderSelection } from './PackImport'
 import { pageSize, scanSteps, withoutFile, type Report, type Scan } from './folderScan'
 import { formatDate } from './formatDate'
@@ -16,6 +17,7 @@ import {
   Link2,
   FolderSearch,
   FolderInput,
+  FolderPlus,
   Download,
   FolderOpen,
   Search,
@@ -62,9 +64,9 @@ export default function Imports({ request, writable }: Props) {
           'Scan a folder',
           'Downloads',
           'Browse client',
-          ...(writable ? ['Choose a file'] : []),
+          ...(writable ? ['Choose a file', 'Add a folder'] : []),
         ].map((label, index) => {
-          const Icon = [FolderSearch, Download, FolderOpen, FolderInput][index]
+          const Icon = [FolderSearch, Download, FolderOpen, FolderInput, FolderPlus][index]
           return (
             <button
               key={label}
@@ -93,6 +95,8 @@ export default function Imports({ request, writable }: Props) {
         <Downloads request={request} writable={writable} choose={choose} />
       ) : page === 'Browse client' ? (
         <BrowseClient request={request} writable={writable} choose={choose} />
+      ) : page === 'Add a folder' ? (
+        <BulkImport request={request} writable={writable} />
       ) : (
         writable && (
           <>
