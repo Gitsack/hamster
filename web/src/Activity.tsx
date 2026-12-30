@@ -366,7 +366,7 @@ export function EntryRow({
               <button
                 className="activity-find"
                 disabled={busy || looking}
-                aria-label={'Search again for ' + title}
+                aria-label={'Choose a release · ' + title}
                 onClick={find}
               >
                 Choose a release
@@ -429,7 +429,7 @@ export function EntryRow({
           <button
             className="icon activity-replace"
             title="Find another release"
-            aria-label={'Search again for ' + title}
+            aria-label={'Find releases · ' + title}
             onClick={find}
           >
             <Search />

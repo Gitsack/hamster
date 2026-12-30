@@ -14,6 +14,9 @@ def check_release_episode(page):
                   errorMessage='Torrent failed', completedAt='2026-03-15T13:00:00Z', downloadClient='Attic', episodeId='return',
                   media=dict(tvShowId='show', tvShowTitle='Harbor Lights', seasonNumber=1, episodeNumber=2,
                              episodeTitle='Return'))
+    # A routine failure offers the other button for the same dialog.
+    whole = dict(failed, id='whole', title='Silver.Coast.S01.1080p.WEB-OLD', severity='info', episodeId=None,
+                 media=dict(tvShowId='coast', tvShowTitle='Silver Coast'))
     several = 'Contains several episodes'
     calls = []
 
@@ -29,12 +32,12 @@ def check_release_episode(page):
         if path == 'capabilities':
             data = dict(writable=True, jobs=True, media=['tv'])
         elif path == 'activity/counts':
-            data = dict(active=0, importing=0, failed=1, failedRoutine=0, archived=0, stuckImporting=0, unmatchedPending=0,
+            data = dict(active=0, importing=0, failed=2, failedRoutine=0, archived=0, stuckImporting=0, unmatchedPending=0,
                         unreachable=[], stalled=0)
         elif path == 'queue':
             data = []
         elif path == 'queue/history':
-            rows = [failed] if 'failed' in parse_qs(url.query).get('status', []) else []
+            rows = [failed, whole] if 'failed' in parse_qs(url.query).get('status', []) else []
             data = dict(data=rows, meta=dict(lastPage=1, currentPage=1, total=len(rows)))
         elif path == 'tvshows/show':
             data = dict(id='show', title='Harbor Lights', seasons=[dict(seasonNumber=1, episodes=episodes)])
@@ -62,7 +65,19 @@ def check_release_episode(page):
         calls.clear()
         page.set_viewport_size(dict(width=width, height=844))
         page.goto(BASE + f'?qa=release-episode-{width}#/tools/activity/failed')
-        page.locator('.activity-transfer').get_by_role('button', name='Search again for Harbor Lights').click()
+        choose = page.get_by_role('button', name='Choose a release · Harbor Lights · S01E02 · Return', exact=True)
+        choose.wait_for()
+        # Voice control matches what is shown, so every name starts with it.
+        for button in (choose, page.get_by_role('button', name='Find releases · Silver Coast', exact=True)):
+            # On a phone the second one is only an icon.
+            shown = button.inner_text().strip()
+            assert shown or width == 390, width
+            assert button.get_attribute('aria-label').startswith(shown), shown
+        assert choose.inner_text() == 'Choose a release'
+        page.locator('.activity-transfer').filter(has_text='Harbor Lights').locator('.activity-swap').focus()
+        page.keyboard.press('Tab')
+        assert choose.evaluate('e => e === document.activeElement && e.matches(":focus-visible")')
+        page.keyboard.press('Enter')
         dialog.get_by_role('button', name='Confirm download').wait_for()
         assert dialog.get_by_label('Episode', exact=True).input_value() == 'return', calls
         dialog.locator('.best-proposal strong').filter(has_text='S01E02').wait_for()
@@ -84,4 +99,6 @@ def check_release_episode(page):
         dialog.get_by_text('Queued', exact=True).wait_for()
         assert calls == [('tvshows/show/episodes/return/download',
                           dict(token='S01E02E03', downloadClientId='attic', overrideProfile=True))], calls
-        dialog.get_by_role('button', name='Close releases').click()
+        page.keyboard.press('Escape')
+        dialog.wait_for(state='detached')
+        assert choose.evaluate('e => e === document.activeElement'), 'Focus returns to the button'
