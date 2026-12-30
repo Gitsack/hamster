@@ -231,6 +231,10 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
                 reason.get_or_insert(why);
                 continue;
             }
+            if look.owned {
+                existing += 1;
+                continue;
+            }
             let found = look.left;
             // So that a check of the folder tells films apart, whatever IMDb calls them.
             item.tmdb_id = item.tmdb_id.or(look.tmdb);

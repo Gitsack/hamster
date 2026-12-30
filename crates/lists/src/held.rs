@@ -1,6 +1,7 @@
 //! An undone folder addition may have left the file of a listed movie behind. Such a movie
 //! is added, but not requested: a list is no decision to download it a second time. If TMDB
-//! has to tell which film it is and cannot be asked, it is left for the next sync.
+//! has to tell which film it is and cannot be asked, it is left for the next sync. A movie that
+//! a folder check linked may be in the library under another title. The list then adds nothing.
 use super::*;
 use hamster_discovery::{ListVideo, new_movies};
 use hamster_imports::{Found, Sought, leftovers};

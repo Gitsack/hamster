@@ -61,8 +61,11 @@ pub struct Found {
     /// The TMDB ID, if it is known by now.
     pub tmdb: Option<String>,
     pub left: Option<Leftover>,
-    /// Why TMDB could not tell whether this is an undone movie that may still have its file.
-    /// Only with a TMDB key, and only if nothing here can tell either.
+    /// The library has it from a folder check, maybe under another title. For lists only.
+    pub owned: bool,
+    /// Why TMDB could not tell whether this is a movie from a folder check: an undone one that
+    /// may still have its file, or one in the library whose IMDb ID is not known. Only with a
+    /// TMDB key, and only if nothing here can tell either.
     pub deferred: Option<String>,
 }
 
@@ -77,8 +80,9 @@ struct Target {
     same: Vec<Uuid>,
     /// Why TMDB did not say which film this is.
     unreached: Option<String>,
-    /// It could be an undone film that nobody knows the IMDb ID of.
+    /// It could be a checked film that nobody knows the IMDb ID of.
     doubtful: bool,
+    owned: bool,
 }
 
 impl Target {
@@ -95,6 +99,7 @@ impl Target {
             same: Vec::new(),
             unreached: None,
             doubtful: false,
+            owned: false,
         };
         // A page or a request may only know the library ID.
         if let Some(id) = sought.id.and_then(|id| Uuid::parse_str(id).ok()) {
@@ -176,10 +181,11 @@ type Undone = (
     Option<i32>,
 );
 
-/// An undone movie.
+/// An undone movie, or one that is still in the library.
 #[derive(Deserialize)]
 struct Film {
     id: Uuid,
+    kept: bool,
     tmdb: Option<String>,
     year: Option<i32>,
     /// Saved with the check or by the undo.
@@ -192,12 +198,16 @@ struct Film {
 /// an IMDb ID is compared with the saved ones first. TMDB is only asked if an undone film
 /// from around that year has none and may still have its file. If it cannot be asked, the
 /// path may help. What is open then is marked, see `Found::deferred`.
-async fn identify(pool: &PgPool, targets: &mut [Target]) -> Result<(), Error> {
-    if !targets.iter().any(Target::open) {
+///
+/// With `kept`, the same goes for films that a check linked and that are in the library
+/// without an IMDb ID. They count whether or not their file is there.
+async fn identify(pool: &PgPool, targets: &mut [Target], kept: bool) -> Result<(), Error> {
+    if !kept && !targets.iter().any(Target::open) {
         return Ok(());
     }
     let mut films: Vec<Film> = decode(
         sqlx::query_scalar(include_str!("leftover_films.sql"))
+            .bind(kept)
             .fetch_all(pool)
             .await
             .map_err(db)?,
@@ -222,7 +232,8 @@ async fn identify(pool: &PgPool, targets: &mut [Target]) -> Result<(), Error> {
             .filter(|film| film.imdb.is_none() && open.iter().any(|t| t.near(film)))
             .collect();
         let there = still_there(pool, &unnamed).await?;
-        unnamed.retain(|film| there.contains(&film.id));
+        // TMDB can only tell a film in the library apart by its own ID.
+        unnamed.retain(|film| there.contains(&film.id) || (film.kept && film.tmdb.is_some()));
         ask_tmdb(pool, targets, &unnamed).await;
     }
     for target in targets.iter_mut().filter(|t| t.open()) {
@@ -231,6 +242,32 @@ async fn identify(pool: &PgPool, targets: &mut [Target]) -> Result<(), Error> {
         let doubt = |film: &&Film| film.tag.is_none() && target.near(film);
         target.doubtful = unnamed.iter().any(doubt);
     }
+    for target in targets.iter_mut() {
+        target.owned = films.iter().any(|film| {
+            film.kept
+                && (target.same.contains(&film.id)
+                    || (film.tmdb.is_some() && film.tmdb == target.tmdb))
+        });
+    }
+    learn(pool, targets).await
+}
+
+/// Saves what TMDB said about films in the library, so that the next sync need not ask.
+async fn learn(pool: &PgPool, targets: &[Target]) -> Result<(), Error> {
+    let (tmdb, imdb): (Vec<_>, Vec<_>) = targets
+        .iter()
+        .filter(|target| target.owned && target.same.is_empty())
+        .filter_map(|target| Some((target.tmdb.clone()?, target.imdb.clone()?)))
+        .unzip();
+    if tmdb.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(include_str!("leftover_learn.sql"))
+        .bind(tmdb)
+        .bind(imdb)
+        .execute(pool)
+        .await
+        .map_err(db)?;
     Ok(())
 }
 
@@ -314,17 +351,28 @@ pub async fn leftover(
     kind: &str,
     sought: Sought<'_>,
 ) -> Result<Option<Leftover>, Error> {
-    Ok(leftovers(pool, kind, &[sought])
+    Ok(find_all(pool, kind, &[sought], false)
         .await?
         .pop()
         .and_then(|found| found.left))
 }
 
-/// The same for many titles, in their order.
+/// The same for the titles of a list, in their order. With a TMDB key, this also recognizes
+/// movies that a folder check linked, see `Found::owned`.
 pub async fn leftovers(
     pool: &PgPool,
     kind: &str,
     sought: &[Sought<'_>],
+) -> Result<Vec<Found>, Error> {
+    let keyed = hamster_discovery::tmdb_key(pool).await.map_err(db)?;
+    find_all(pool, kind, sought, kind == "movie" && keyed.is_some()).await
+}
+
+async fn find_all(
+    pool: &PgPool,
+    kind: &str,
+    sought: &[Sought<'_>],
+    kept: bool,
 ) -> Result<Vec<Found>, Error> {
     let none = || sought.iter().map(|_| Found::default()).collect();
     let section = match kind {
@@ -332,20 +380,21 @@ pub async fn leftovers(
         "tv" => "tvshows",
         _ => return Ok(none()),
     };
-    let undone = sqlx::query_scalar::<_, bool>(
+    let checked = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT FROM folder_check_titles t JOIN folder_check_files f ON f.title_id=t.id
-            WHERE t.section=$1 AND f.state='undone')",
+            WHERE t.section=$1 AND (f.state='undone' OR ($2 AND f.state='added')))",
     )
     .bind(section)
+    .bind(kept)
     .fetch_one(pool)
     .await;
-    match undone {
+    match checked {
         // Before the upgrade there are no checks either.
         Err(e) if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("42P01") => {
             return Ok(none());
         }
-        undone => {
-            if !undone.map_err(db)? {
+        checked => {
+            if !checked.map_err(db)? {
                 return Ok(none());
             }
         }
@@ -355,7 +404,7 @@ pub async fn leftovers(
         targets.push(Target::new(pool, section == "movies", sought).await?);
     }
     if section == "movies" {
-        identify(pool, &mut targets).await?;
+        identify(pool, &mut targets, kept).await?;
     }
     let mut undone: Vec<Undone> = sqlx::query_as(
         "SELECT t.id,t.snapshot->>'tmdb',t.library_id::text,t.snapshot->>'imdb',t.snapshot->>'title',(t.snapshot->>'year')::integer
@@ -418,10 +467,11 @@ pub async fn leftovers(
                 .filter_map(|row| Some(((*seen.get(&place(&row))?)?, row)))
                 .collect();
             let left = summary(found, !sure);
-            let uncertain = !sure && (target.doubtful || left.is_some());
+            let uncertain = !sure && !target.owned && (target.doubtful || left.is_some());
             Found {
                 deferred: target.unreached.filter(|_| uncertain),
                 tmdb: target.tmdb,
+                owned: target.owned,
                 left,
             }
         })

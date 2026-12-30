@@ -238,9 +238,17 @@ fn title_reason(title: &Title) -> &'static str {
     }
 }
 
+/// Only title and year say that the entry of an IMDb list is this film. Another one may share
+/// both, so a person has to confirm it.
+fn unproven(title: &Title, entry: &Entry) -> bool {
+    let imdb = title.choice.as_ref().and_then(|c| c["imdbId"].as_str());
+    entry.tmdb_id.is_none() && entry.imdb_id.is_some() && entry.imdb_id.as_deref() != imdb
+}
+
 struct Known<'a> {
     view: TitleView,
     entry: Option<&'a Entry>,
+    unproven: bool,
     resolved: bool,
     guide: HashMap<(i32, i32), (String, Option<&'a Episode>)>,
 }
@@ -316,6 +324,7 @@ fn known<'a>(
             guide: list,
         },
         entry,
+        unproven: entry.is_some_and(|entry| unproven(title, entry)),
         guide,
     }
 }
@@ -412,7 +421,9 @@ fn view(file: &File, title: Option<&Known>) -> FileView {
     }
     v.upgrades = title.entry.is_some_and(|e| e.upgrades);
     v.selectable = true;
-    let reason = if v.downloading {
+    let reason = if title.unproven {
+        Some("imdb_entry")
+    } else if v.downloading {
         Some("downloading")
     } else if v.upgrades {
         Some("upgrades")
@@ -424,6 +435,16 @@ fn view(file: &File, title: Option<&Known>) -> FileView {
     v.state = if reason.is_some() { "choice" } else { "ready" }.into();
     v.reason = reason;
     v
+}
+
+/// One of several files for the same movie or episode.
+fn duplicate(reason: &str) -> bool {
+    matches!(reason, "duplicate" | "imdb_duplicate")
+}
+
+/// Nobody can answer these for many files at once.
+pub(super) fn one_by_one(reason: &str) -> bool {
+    duplicate(reason) || reason == "imdb_entry"
 }
 
 pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Review {
@@ -468,7 +489,11 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
     for group in targets.values().filter(|group| group.len() > 1) {
         for i in group {
             views[*i].state = "choice".into();
-            views[*i].reason = Some("duplicate");
+            views[*i].reason = Some(if views[*i].reason == Some("imdb_entry") {
+                "imdb_duplicate"
+            } else {
+                "duplicate"
+            });
         }
     }
     let mut taken = HashSet::new();
@@ -523,7 +548,7 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
         .iter()
         .zip(files)
         .filter(|(v, file)| {
-            v.selected || (file.selected == Some(false) && v.reason == Some("duplicate"))
+            v.selected || (file.selected == Some(false) && v.reason.is_some_and(duplicate))
         })
         .filter_map(|(v, _)| v.target.clone())
         .collect();
@@ -534,7 +559,7 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
         }
         if title.is_some_and(|t| !t.resolved) {
             open.insert(v.title_id.map(|id| id.to_string()));
-        } else if v.reason == Some("duplicate") {
+        } else if v.reason.is_some_and(duplicate) {
             if !v.target.as_ref().is_some_and(|t| answered.contains(t)) {
                 open.insert(v.target.clone());
             }
@@ -787,7 +812,57 @@ mod tests {
         assert_eq!(found(vec![other.clone()]), None);
         assert_eq!(found(vec![other.clone(), same]).as_deref(), Some("Ember"));
         let abroad = entry_with(Some("tt1"), "Glut");
-        assert_eq!(found(vec![other, abroad]).as_deref(), Some("Glut"));
+        assert_eq!(
+            found(vec![other.clone(), abroad.clone()]).as_deref(),
+            Some("Glut")
+        );
+
+        // Without the ID of the match, the entry may be another film with its title and year.
+        let asked = |titles: &[Title], files: &[File], entry: &Entry| {
+            let library = Library {
+                entries: vec![entry.clone()],
+                ..Default::default()
+            };
+            let found = review(titles, files, &library);
+            let file = &found.files[0];
+            (file.reason, file.selected, found.totals.filled)
+        };
+        let blind = title("movies", Some(hit("1", 2016)), true);
+        let mut files = vec![file(&blind, "a.mkv", None, &[])];
+        let mut titles = vec![blind];
+        assert_eq!(
+            asked(&titles, &files, &other),
+            (Some("imdb_entry"), false, 0)
+        );
+        // An answer to another question does not count.
+        files[0].selected = Some(true);
+        assert_eq!(
+            asked(&titles, &files, &other),
+            (Some("imdb_entry"), false, 0)
+        );
+        files[0].accepted = Some("imdb_entry".into());
+        assert_eq!(
+            asked(&titles, &files, &other),
+            (Some("imdb_entry"), true, 1)
+        );
+        // Nor does it cover the choice between two files.
+        titles.push(title("movies", Some(hit("1", 2016)), true));
+        files.push(file(&titles[1], "b.mkv", None, &[]));
+        assert_eq!(
+            asked(&titles, &files, &other),
+            (Some("imdb_duplicate"), false, 0)
+        );
+        // Its IMDb ID or TMDB ID proves an entry, and one without any has nothing to compare.
+        files.pop();
+        titles.pop();
+        files[0].selected = None;
+        let mut numbered = other.clone();
+        numbered.tmdb_id = Some("1".into());
+        let own = [file(&one, "c.mkv", None, &[])];
+        for entry in [entry_with(None, "Ember"), numbered] {
+            assert_eq!(asked(&titles, &files, &entry), (None, true, 1));
+        }
+        assert_eq!(asked(&[one], &own, &abroad), (None, true, 1));
     }
 
     #[test]

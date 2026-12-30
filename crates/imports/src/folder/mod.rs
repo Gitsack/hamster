@@ -600,8 +600,7 @@ async fn select(
         if selected {
             chosen.retain(|f| f.selectable);
             if ids.len() > 1 {
-                // Between duplicates only a single file can be picked.
-                chosen.retain(|f| f.reason != Some("duplicate"));
+                chosen.retain(|f| !f.reason.is_some_and(review::one_by_one));
             } else if chosen.is_empty() {
                 return Err(fail(
                     StatusCode::CONFLICT,

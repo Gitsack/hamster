@@ -211,10 +211,15 @@ export function titleReason(title: CheckTitle) {
   return texts[title.reason ?? ''] ?? title.error ?? 'Not looked up yet.'
 }
 
+const sameName =
+  'Your library has a movie with this title and year, but knows it only by its IMDb ID. The IMDb ID of this match is missing, so it could be a different film. If they are the same, select the file. If you are not sure, leave it out and check the folder again later.'
+
 /** Why a file of a matched title is not selected by itself. */
 export function fileReason(file: CheckFile) {
   const texts: Record<string, string> = {
     duplicate: 'More than one file for this title. Choose one.',
+    imdb_entry: sameName,
+    imdb_duplicate: sameName,
     several_episodes:
       'This file holds more than one episode. Hamster links a file to one episode. Choose which, or leave it out.',
     no_number: 'The name has no episode number.',

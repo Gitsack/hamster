@@ -10,6 +10,7 @@ import { checkBulkImport } from './bulk-import.mjs'
 import { checkBulkUndo } from './bulk-undo.mjs'
 import { checkListUndo } from './list-undo.mjs'
 import { checkIdLookups } from './id-lookups.mjs'
+import { checkKeptImports } from './kept-imports.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -552,6 +553,7 @@ try {
     await checkBulkUndo(api, fixtures, env, { ...viewer, email: memberEmail }, token)
     await checkListUndo(api, fixtures, env, viewer, token)
     await checkIdLookups(api, fixtures, env)
+    await checkKeptImports(api, fixtures, env)
   } finally {
     await fixtures.end()
   }

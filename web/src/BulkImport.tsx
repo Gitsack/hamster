@@ -913,6 +913,12 @@ function FileQuestion({
   const answered = files.some((f) => f.selected)
   const name = [matchName(title), code].filter(Boolean).join(' · ')
   const place = [code && seasonName(file.season), file.episodeTitle].filter(Boolean).join(' · ')
+  const sameName = file.reason === 'imdb_entry' || file.reason === 'imdb_duplicate'
+  const entry = title.libraryId && (
+    <small>
+      <a href={'#/movies/' + title.libraryId}>Open the movie in your library</a>
+    </small>
+  )
   return (
     <article className="intake-ask" aria-label={name}>
       <h4>
@@ -925,6 +931,8 @@ function FileQuestion({
               ? 'More than one file for this episode. Choose one.'
               : 'More than one file for this movie. Choose one.'}
           </Why>
+          {sameName && <Why done={answered}>{fileReason(file)}</Why>}
+          {sameName && entry}
           <fieldset className="intake-options" disabled={!writable}>
             <legend className="sr">Which file should be added?</legend>
             {files.map((f) => (
@@ -953,6 +961,7 @@ function FileQuestion({
         <>
           <Paths files={files} />
           {fileReason(file) && <Why done={file.selected}>{fileReason(file)}</Why>}
+          {sameName && entry}
           {show && (!file.selectable || file.reason === 'guessed_number') && (
             <EpisodeSelect writable={writable} title={title} file={file} choose={choose} />
           )}
