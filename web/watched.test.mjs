@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { asDetail, asItem } from './src/catalog.ts'
 import { seasonsOf } from './src/seasons.ts'
-import { lastSeen, markable, unwatched, upcoming, watchStates } from './src/watched.ts'
+import { lastSeen, markable, seasonMark, unwatched, upcoming, watchStates } from './src/watched.ts'
 
 const row = (seasonNumber, episodeNumber, extra = {}) => ({
   seasonNumber,
@@ -77,6 +77,36 @@ test('a show counts days on the server clock around midnight, in both directions
     assert.equal(markable(here).length, 4)
     assert.equal(seasonsOf(rows)[0].upcoming, 2)
   }
+})
+
+test('a season mark tells which episodes it skips and which early marks it clears', () => {
+  const rows = [
+    row(1, 1),
+    row(1, 2, { available: false, daysUntil: -1 }),
+    row(1, 3, { available: false, daysUntil: 0 }),
+    row(1, 4, { available: false, daysUntil: 1 }),
+    row(1, 5, { available: false }),
+  ]
+  const mark = (list, ...ids) => {
+    const { watched, ...groups } = seasonMark(list, (r) => ids.includes(r.episodeNumber))
+    const [changes, skipped, early] = [groups.rows, groups.skipped, groups.early].map((group) =>
+      group.map((r) => r.episodeNumber)
+    )
+    return { watched, changes, skipped, early }
+  }
+  const none = { watched: false, early: [] }
+  assert.deepEqual(mark(rows), { ...none, changes: [1, 2], skipped: [3, 4, 5] })
+  // An early mark is neither skipped nor cleared while the button still marks.
+  assert.deepEqual(mark(rows, 1, 3), { ...none, changes: [1, 2], skipped: [4, 5] })
+  assert.deepEqual(mark(rows, 1, 2, 3), {
+    watched: true,
+    changes: [1, 2, 3],
+    skipped: [4, 5],
+    early: [3],
+  })
+  // Nothing to mark, so there is no button. An early mark has its own.
+  assert.deepEqual(mark(rows.slice(2)), { ...none, changes: [], skipped: [3, 4, 5] })
+  assert.deepEqual(mark(rows.slice(2), 3), { ...none, changes: [], skipped: [4, 5] })
 })
 
 test('the place in a show is the regular episode watched last', () => {

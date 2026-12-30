@@ -1,3 +1,5 @@
+from playwright.sync_api import expect
+
 from browser_helpers import check_width
 
 def check_watched(page):
@@ -115,16 +117,33 @@ def check_watched(page):
             series['seasons'][0]['episodes']=episodes+[today]
             seen['episode'].clear()
             page.goto(base+'?qa=today-'+str(size['width'])+'#/tvshows/'+show)
+            why='not on disk and may not have aired yet.'
+            def told(action,text):
+                # The same words on screen and for a screen reader, before the button is used.
+                expect(button('Mark Season 1 '+action)).to_have_accessible_description(text)
+                assert guide.get_by_text(text,exact=True).is_visible()
+                check_width(page)
+            told('watched','Mark watched skips S01E05, S01E06: '+why)
             button('Mark Season 1 watched').click()
-            button('Mark Season 1 unwatched').wait_for()
+            told('unwatched','Still unwatched: S01E05, S01E06, '+why)
             assert writes[-1]['ids']==['e1','e2','e3','e4'],writes
             assert not button('Mark S01E06 watched').count()
             seen['episode'].add('e6')
             page.goto(base+'?qa=earlier-'+str(size['width'])+'#/tvshows/'+show)
             button('Mark S01E06 unwatched').wait_for()
+            told('unwatched','Mark unwatched also clears S01E06. Still unwatched: S01E05, '+why)
             button('Mark Season 1 unwatched').click()
             button('Mark Season 1 watched').wait_for()
             assert writes[-1]==dict(kind='episode',ids=['e1','e2','e3','e4','e6'],watched=False),writes
+            # A season with nothing to mark has no season button. An early mark still has its own.
+            series['seasons'][0]['episodes']=[today]
+            seen['episode'].add('e6')
+            page.goto(base+'?qa=skipped-'+str(size['width'])+'#/tvshows/'+show)
+            button('Mark S01E06 unwatched').click()
+            guide.get_by_text('S01E06 · Jan 1, 2026 · Airs today',exact=True).wait_for()
+            assert writes[-1]==dict(kind='episode',ids=['e6'],watched=False),writes
+            assert not guide.locator('.watched-toggle, .watched-note').count()
+            series['seasons'][0]['episodes']=episodes+[today]
             # The file arrives, so the season mark and its own button both cover it.
             today.update(hasFile=True,episodeFileId='f6')
             page.goto(base+'?qa=arrived-'+str(size['width'])+'#/tvshows/'+show)

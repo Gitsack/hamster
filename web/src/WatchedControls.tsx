@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, EyeOff } from 'lucide-react'
 import type { Context } from './Tools'
@@ -73,6 +73,7 @@ export function WatchedToggle({
   watched,
   name,
   text,
+  note,
 }: {
   context: Context
   kind: 'movie' | 'episode'
@@ -83,7 +84,10 @@ export function WatchedToggle({
   name: string
   /** Show a label, such as "season". */
   text?: string
+  /** Shown next to the button, for anything its label does not say. */
+  note?: string
 }) {
+  const noteId = useId()
   const cache = useQueryClient()
   const forget = usePlaybackHistory()
   const [busy, setBusy] = useState(false)
@@ -116,6 +120,7 @@ export function WatchedToggle({
         className={text ? 'watched-toggle' : 'icon watched-toggle'}
         aria-label={'Mark ' + name + ' ' + action}
         title={error || 'Mark ' + (text ? text + ' ' : '') + action}
+        aria-describedby={note ? noteId : undefined}
         data-watched={watched || undefined}
         disabled={busy}
         onClick={change}
@@ -124,6 +129,11 @@ export function WatchedToggle({
         {watched && text ? <EyeOff /> : <Eye />}
         {text && 'Mark ' + text + ' ' + action}
       </button>
+      {note && (
+        <small className="watched-note" id={noteId}>
+          {note}
+        </small>
+      )}
       {error && (
         <span role="alert" className="watched-error">
           {error}

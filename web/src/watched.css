@@ -67,6 +67,17 @@
   width: 32px;
   height: 32px;
 }
+/* Below the season buttons, on a line of its own. */
+.season-focus .watched-note {
+  order: 1;
+  flex-basis: 100%;
+  text-align: right;
+}
+@container (max-width: 560px) {
+  .season-focus .watched-note {
+    text-align: left;
+  }
+}
 .watched-error {
   color: var(--red);
   font-size: 12px;

@@ -57,7 +57,7 @@ def check_shows(tab, address, server, where):
             state = STATES[n]
             button = tab.get_by_role('button', name=f'S12E{104 + n} · {state}', exact=True)
             assert button.count(), (*where, n, state)
-        assert '2 air today · 2 upcoming' in tab.locator('.season-focus small').inner_text(), where
+        assert '2 air today · 2 upcoming' in tab.locator('.season-focus div small').inner_text(), where
         for n in STATES:
             line = tab.locator('.episode-label').filter(has_text=f'S12E{104 + n} ')
             assert ('Airs today' in line.inner_text()) == (n in (0, 10)), (*where, n, line.inner_text())
