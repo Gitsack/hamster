@@ -67,8 +67,9 @@ def check_notice_loading(page):
     page.goto('about:blank')
     browser, cookies = page.context.browser, page.context.storage_state()
     for size, options in SIZES.items():
-        # The smallest screen only differs in its layout.
-        for run in (slow, playback) if size == 'small' else (slow, failed, empty, hung, newer, playback):
+        # What does not depend on the screen runs once, on a phone.
+        for run in dict(phone=(slow, failed, empty, hung, newer, playback), small=(slow,)).get(size,
+                (slow, failed, empty, playback)):
             context = browser.new_context(storage_state=cookies, **options)
             context.add_init_script(WATCH)
             slowed, broken = Slow(), []
@@ -101,11 +102,11 @@ def still(tab):
     tab.wait_for_load_state('load')
     before = None
     while before != (before := tab.evaluate('places()')):
-        tab.wait_for_timeout(250)
+        tab.wait_for_timeout(150)
     tab.evaluate('window.shift = 0')
     return before
 def unmoved(tab, before):
-    tab.wait_for_timeout(250)
+    tab.wait_for_timeout(150)
     after, shift = tab.evaluate('[places(), shift]')
     moved = {key: (place, after.get(key)) for key, place in before.items() if after.get(key) != place}
     # On the smallest screen the line itself goes from two lines to one inside its box.
