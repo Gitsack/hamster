@@ -11,7 +11,8 @@ import {
   RefreshCw,
 } from 'lucide-react'
 import type { Api } from './api'
-import type { Target } from './types'
+import type { Bitrate, Target } from './types'
+import { ReleaseBitrate } from './ReleaseBitrate'
 import { ReleaseNotes } from './ReleaseNotes'
 import './search.css'
 
@@ -42,6 +43,7 @@ type Release = {
   accepted?: boolean
   rejections?: string[]
   notes?: string[]
+  bitrate?: Bitrate
 }
 type Show = {
   seasons: {
@@ -501,6 +503,7 @@ export default function Search({
                           <b>{r.protocol === 'usenet' ? 'Usenet' : 'Torrent'}</b>
                           <span>{r.indexer}</span>
                           <span>{size(r.size)}</span>
+                          <ReleaseBitrate bitrate={r.bitrate} />
                         </p>
                         {r.quality && (
                           <div className="release-verdict">
@@ -815,6 +818,7 @@ function BestMatch({
             <span>{proposal.profile}</span>
             <span>{proposal.release.quality?.name || 'Unknown quality'}</span>
             <span>{size(proposal.release.size)}</span>
+            <ReleaseBitrate bitrate={proposal.release.bitrate} />
             <span>{proposal.release.indexer}</span>
           </p>
           <ReleaseNotes notes={proposal.release.notes} />
