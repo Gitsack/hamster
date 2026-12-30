@@ -51,6 +51,7 @@ import {
 import { ReleaseDialog } from './ReleaseDialog'
 import { useSetup } from './SetupChecklist'
 import { OpenReports, reportsPath, useOpenReports } from './ReportProblem'
+import { useOutcomeFocus } from './useOutcomeFocus'
 import type { User, Target } from './types'
 import './activity.css'
 
@@ -595,7 +596,7 @@ export default function Activity({ request, writable, user }: Props) {
   const [pendingSearch, setPendingSearch] = useState(false)
   useEffect(() => setPendingSearch(false), [term, tab])
   const [replacing, setReplacing] = useState('')
-  const outcome = useRef<HTMLDivElement>(null)
+  const { outcome, follow } = useOutcomeFocus(route + '?' + selected)
   const [undo, setUndo] = useState<{ ids: string[]; restore: boolean } | { batch: string }>()
   const [result, setResult] = useState('')
   const [progress, setProgress] = useState('')
@@ -696,6 +697,7 @@ export default function Activity({ request, writable, user }: Props) {
     )
       return
     setReplacing(row.id)
+    const lead = follow()
     void run(async () => {
       const { message } = await request<{ message: string }>(
         'queue/' + row.id + '/replace',
@@ -707,7 +709,7 @@ export default function Activity({ request, writable, user }: Props) {
     }).finally(() => {
       setReplacing('')
       // The row may be gone, so take the reader and the keyboard to what happened.
-      requestAnimationFrame(() => outcome.current?.focus())
+      lead()
     })
   }
   function batch(jobs: Entry[], action: 'pause' | 'resume') {
@@ -1020,10 +1022,12 @@ export default function Activity({ request, writable, user }: Props) {
           </button>
         </p>
       )}
-      {(notice || progress || result) && (
-        <div className="activity-heading" ref={outcome} tabIndex={-1}>
-          <p role={notice ? 'alert' : 'status'}>{notice || progress || result}</p>
-          {progress ? (
+      <div className="activity-heading activity-result" ref={outcome} tabIndex={-1}>
+        {/* Always there, so a result is announced even when focus stays elsewhere. */}
+        <p role="status">{!notice && (progress || result)}</p>
+        {notice && <p role="alert">{notice}</p>}
+        {(notice || progress || result) &&
+          (progress ? (
             <button
               onClick={() => {
                 stop.current = true
@@ -1054,9 +1058,8 @@ export default function Activity({ request, writable, user }: Props) {
                 <X />
               </button>
             </div>
-          )}
-        </div>
-      )}
+          ))}
+      </div>
       {fullQueue && (
         <>
           {stats && issues > 0 && (
