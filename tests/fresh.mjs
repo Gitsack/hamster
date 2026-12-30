@@ -7,6 +7,7 @@ import { checkRegroup } from './regroup.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { checkFolderScan } from './scan.mjs'
 import { checkBulkImport } from './bulk-import.mjs'
+import { checkBulkUndo } from './bulk-undo.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
@@ -546,6 +547,7 @@ try {
     await checkRequests(api, base, fixtures, viewer, password)
     await checkFolderScan(api, fixtures, env, viewer)
     await checkBulkImport(api, fixtures, env, viewer)
+    await checkBulkUndo(api, fixtures, env, { ...viewer, email: memberEmail })
   } finally {
     await fixtures.end()
   }

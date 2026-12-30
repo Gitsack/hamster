@@ -52,6 +52,32 @@ fn grouped(rows: Vec<Added>) -> Vec<Added> {
     found
 }
 
+type Moment = Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>;
+
+async fn added_at(conn: &mut PgConnection, check: Uuid) -> Result<Moment, Error> {
+    sqlx::query_scalar("SELECT added_at FROM folder_checks WHERE id=$1")
+        .bind(check)
+        .fetch_one(conn)
+        .await
+        .map_err(db)
+}
+
+/// Traces of use that a lock on the title does not hold back.
+async fn used(conn: &mut PgConnection, title: &Added, since: Moment) -> Result<Vec<String>, Error> {
+    let tmdb = title.snapshot.as_ref().and_then(|s| s["tmdb"].as_str());
+    sqlx::query_scalar(include_str!("used.sql"))
+        .bind(title.library_id)
+        .bind(&title.section)
+        .bind(title.files.iter().map(|f| f.item).collect::<Vec<_>>())
+        .bind(since)
+        .bind(title.files.iter().map(|f| f.file).collect::<Vec<_>>())
+        .bind(title.created)
+        .bind(tmdb)
+        .fetch_one(conn)
+        .await
+        .map_err(db)
+}
+
 fn tables(section: &str) -> (&'static str, &'static str, &'static str) {
     if section == "movies" {
         ("movies", "movies", "movie")
@@ -60,16 +86,52 @@ fn tables(section: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-/// Why a title stays. Empty if nothing happened since. Locks the title when undoing.
+/// Someone else is changing the title right now.
+const HELD: StatusCode = StatusCode::LOCKED;
+
+/// Holds a title and its episodes until the transaction ends. Marking a season as watched
+/// holds its episodes in another order, so this gives up before PostgreSQL has to end one
+/// of the two. `run` then tries again.
+async fn lock(conn: &mut PgConnection, title: &Added) -> Result<(), Error> {
+    let held = |error: sqlx::Error| match error.as_database_error().and_then(|e| e.code()) {
+        Some(code) if matches!(code.as_ref(), "55P03" | "40P01") => fail(
+            HELD,
+            "A title is being changed by someone else. Continue in a moment.",
+        ),
+        _ => db(error),
+    };
+    let (table, items, _) = tables(&title.section);
+    sqlx::query("SET LOCAL lock_timeout='300ms'")
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    sqlx::query(&format!("SELECT FROM {table} WHERE id=$1 FOR UPDATE"))
+        .bind(title.library_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(held)?;
+    if items == "episodes" {
+        sqlx::query("SELECT FROM episodes WHERE tv_show_id=$1 ORDER BY id FOR UPDATE")
+            .bind(title.library_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(held)?;
+    }
+    sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
+        .execute(conn)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+/// Why a title stays. Empty if nothing happened since.
 async fn reasons(
     conn: &mut PgConnection,
     check: Uuid,
     title: &Added,
-    lock: bool,
 ) -> Result<Vec<String>, Error> {
-    let (table, items, file) = tables(&title.section);
-    let lock = if lock { " FOR UPDATE" } else { "" };
-    let present = sqlx::query(&format!("SELECT FROM {table} WHERE id=$1{lock}"))
+    let (table, _, file) = tables(&title.section);
+    let present = sqlx::query(&format!("SELECT FROM {table} WHERE id=$1"))
         .bind(title.library_id)
         .fetch_optional(&mut *conn)
         .await
@@ -84,35 +146,18 @@ async fn reasons(
     let ids: Vec<_> = title.files.iter().map(|f| f.item).collect();
     let records: Vec<_> = title.files.iter().map(|f| f.file).collect();
     let paths: Vec<_> = title.files.iter().map(|f| f.path.as_str()).collect();
-    if items == "episodes" {
-        sqlx::query(&format!(
-            "SELECT FROM episodes WHERE tv_show_id=$1 ORDER BY id{lock}"
-        ))
+    let since = added_at(conn, check).await?;
+    let mut found: Vec<String> = sqlx::query_scalar(include_str!("activity.sql"))
         .bind(title.library_id)
-        .execute(&mut *conn)
+        .bind(&title.section)
+        .bind(&ids)
+        .bind(since)
+        .bind(&records)
+        .bind(title.created)
+        .fetch_one(&mut *conn)
         .await
         .map_err(db)?;
-    }
-    let mut found: Vec<String> =
-        sqlx::query_scalar(include_str!("activity.sql"))
-            .bind(title.library_id)
-            .bind(&title.section)
-            .bind(&ids)
-            .bind(
-                sqlx::query_scalar::<
-                    _,
-                    Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
-                >("SELECT added_at FROM folder_checks WHERE id=$1")
-                .bind(check)
-                .fetch_one(&mut *conn)
-                .await
-                .map_err(db)?,
-            )
-            .bind(&records)
-            .bind(title.created)
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(db)?;
+    found.extend(used(conn, title, since).await?);
     let same: i64 = sqlx::query_scalar(&format!(
         "SELECT count(*) FROM {file}_files f JOIN unnest($1::uuid[],$2::uuid[],$3::text[]) AS x(id,item,path)
          ON x.id=f.id AND x.item=f.{file}_id AND x.path=f.relative_path"
@@ -132,10 +177,21 @@ async fn reasons(
         .await
         .map_err(db)?;
     let before = title.snapshot.clone().unwrap_or_default();
-    for (key, reason) in [("requested", "requested"), ("monitored", "followed")] {
-        if now[key] != before[key] {
-            found.push(reason.into());
-        }
+    if now["monitored"] != before["monitored"] {
+        found.push("followed".into());
+    }
+    // A request that someone cancelled since must not come back with the old state.
+    let mut requests = vec![(&before["requested"], &now["requested"])];
+    if let Some(seasons) = before["seasons"].as_object() {
+        requests.extend(seasons.iter().map(|(n, was)| (was, &now["seasons"][n])));
+    }
+    for (_, is) in requests.into_iter().filter(|(was, is)| was != is) {
+        let reason = if *is == json!(true) {
+            "requested"
+        } else {
+            "unrequested"
+        };
+        found.push(reason.into());
     }
     if ["title", "year", "tmdb", "kind", "type", "profile", "folder"]
         .iter()
@@ -153,7 +209,7 @@ pub(super) async fn preview(conn: &mut PgConnection, check: &Check) -> Result<Va
     let (mut remove, mut restore, mut files, mut wanted) = (0, 0, 0, 0);
     let mut stays = Vec::new();
     for title in &titles {
-        let why = reasons(conn, check.id, title, false).await?;
+        let why = reasons(conn, check.id, title).await?;
         if !why.is_empty() {
             let (table, ..) = tables(&title.section);
             let name: Option<(String, Option<i32>)> =
@@ -187,11 +243,13 @@ pub(super) async fn preview(conn: &mut PgConnection, check: &Check) -> Result<Va
 pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
     let titles = grouped(added(&mut *pool.acquire().await.map_err(db)?, check.id).await?);
     for title in titles {
-        let mut tx = pool.begin().await.map_err(db)?;
-        let why = reasons(&mut tx, check.id, &title, true).await?;
-        if why.is_empty() {
-            revert(&mut tx, &title).await?;
-            tx.commit().await.map_err(db)?;
+        let mut tries = 0;
+        while let Err((status, body)) = take_back(pool, check, &title).await {
+            tries += 1;
+            if status != HELD || tries == 40 {
+                return Err((status, body));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
     sqlx::query("UPDATE folder_checks SET undone_at=now() WHERE id=$1")
@@ -200,6 +258,22 @@ pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
         .await
         .map_err(db)?;
     advance(pool, check.id, "added").await
+}
+
+/// One title in one transaction. It stays whole or goes whole.
+async fn take_back(pool: &PgPool, check: &Check, title: &Added) -> Result<(), Error> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    lock(&mut tx, title).await?;
+    if !reasons(&mut tx, check.id, title).await?.is_empty() {
+        return Ok(());
+    }
+    revert(&mut tx, title).await?;
+    // Someone may have started or saved it in the meantime. Then it stays after all.
+    let since = added_at(&mut tx, check.id).await?;
+    if used(&mut tx, title, since).await?.is_empty() {
+        tx.commit().await.map_err(db)?;
+    }
+    Ok(())
 }
 
 async fn revert(conn: &mut PgConnection, title: &Added) -> Result<(), Error> {

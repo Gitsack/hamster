@@ -69,6 +69,8 @@ export type Summary = {
   interrupted: boolean
   /** The storage of the folder went away. */
   offline: boolean
+  /** The last undo. What is still added was used or changed before it. */
+  undoneAt: string | null
 }
 export type Check = Summary &
   Partial<Change> & {
@@ -233,14 +235,14 @@ export const outReasons: Record<string, string> = {
   settling: 'Changed a moment ago and may still be copied. Check again later',
 }
 
-/** Why undo leaves a title alone. */
+/** Why undo leaves a title alone. Never says who, nor what exactly someone did in private. */
 export const stayReasons: Record<string, string> = {
-  watched: 'watched',
-  started: 'started playing',
+  used: 'someone played, watched or saved it',
   tagged: 'tagged',
   reported: 'has a problem report',
   followed: 'follow setting changed',
   requested: 'requested',
+  unrequested: 'request cancelled',
   download: 'has a download',
   version: 'has another version',
   other_file: 'has another file',

@@ -59,6 +59,7 @@ struct Check {
     error: Option<String>,
     /// The storage went away. Nothing else is wrong.
     offline: bool,
+    undone_at: Option<String>,
 }
 
 fn table_missing(e: sqlx::Error) -> Error {
@@ -182,7 +183,7 @@ fn summary(check: &Check) -> Value {
         "id":check.id,"root":check.root_name,"path":check.root_path,"media":check.media,
         "phase":check.phase,"registered":check.registered,"skipped":check.skipped,
         "partial":check.partial,"error":check.error,"position":check.position,
-        "interrupted":busy && !running(check.id),"offline":check.offline,
+        "interrupted":busy && !running(check.id),"offline":check.offline,"undoneAt":check.undone_at,
     })
 }
 
@@ -215,7 +216,6 @@ async fn list(State(pool): State<PgPool>, Extension(user): Extension<User>) -> R
         for (key, column) in [
             ("createdAt", "created_at"),
             ("addedAt", "added_at"),
-            ("undoneAt", "undone_at"),
             ("movies", "movies"),
             ("episodes", "episodes"),
             ("undone", "undone"),

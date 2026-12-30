@@ -77,7 +77,11 @@ These cases remain:
 
 ### Undo
 
-Open the check under **Earlier checks** and select **Undo…**. The preview says what goes and what stays. Undo removes only database records and never opens a file. New titles are removed. Titles that were there before lose the file and get their request back, so Hamster may download them again. The preview counts those. A title that was watched, started, requested, followed, tagged, edited, reported, moved, downloaded or given another file since stays as it is, with all its files.
+Open the check under **Earlier checks** and select **Undo…**. The preview says what goes and what stays. Undo removes only database records and never opens a file. New titles are removed. Titles that were there before lose the file and get their request back, so Hamster may download them again. The preview counts those. A title that anyone used or changed since stays as it is, with all its files: played, watched, saved to a watchlist, requested, followed, tagged, edited, reported, moved, downloaded or given another file. So does a title with a request that was cancelled since, because undo would open it again.
+
+The preview gives the reason for each title that stays, and so does the page afterwards. Playback and watchlists are private, so it only says that someone played, watched or saved a title, never who or which of the three. Undo looks again right before each title goes. If someone starts or saves it meanwhile, it stays. If someone is changing it at that moment, undo waits and tries again for a few seconds, then pauses until you select **Continue**. A playback position saved in the very instant a title goes can still be lost.
+
+Undo itself never searches or downloads. Only a request from before the addition can lead to a download, later and if automation is on.
 
 The administrator endpoints are `GET` and `POST /imports/folders`, `GET` and `DELETE /imports/folders/{id}`, `POST …/continue`, `PATCH …/titles/{title}`, `PATCH …/files`, `POST …/add` with the reviewed `revision` and `mounted` for a new folder, and `GET` and `POST …/undo`. A check covers up to 20,000 new files. Add them and check again for more.
 

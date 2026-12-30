@@ -10,7 +10,9 @@ pub(super) fn snapshot(section: &str) -> &'static str {
             'monitored',monitored,'profile',quality_profile_id,'folder',root_folder_id) FROM movies WHERE id=$1"
     } else {
         "SELECT jsonb_build_object('title',title,'year',year,'tmdb',tmdb_id,'type',series_type,'requested',coalesce(requested,false),
-            'monitored',monitored,'profile',quality_profile_id,'folder',root_folder_id) FROM tv_shows WHERE id=$1"
+            'monitored',monitored,'profile',quality_profile_id,'folder',root_folder_id,
+            'seasons',(SELECT jsonb_object_agg(season_number,coalesce(requested,false)) FROM seasons WHERE tv_show_id=tv_shows.id))
+         FROM tv_shows WHERE id=$1"
     }
 }
 

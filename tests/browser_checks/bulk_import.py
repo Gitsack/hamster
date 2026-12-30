@@ -31,7 +31,7 @@ def check_bulk_import(page):
         file('a', 's', 'Tidal Row (2014)/S01E02 1080p.mkv', **twice), file('b', 's', 'Tidal Row (2014)/S01E02 480p.mkv', **twice),
         file('d', 's', 'Tidal Row (2014)/S02E01E02.mkv', 'choice', season=2, episodes=[1, 2], reason='several_episodes'),
         file('o', 'm', 'Old Lantern (1990).mkv', 'out', reason='has_file', detail='Elsewhere/Old Lantern.mkv')]}
-    phase, sent, refuse, revision = ['none'], [], [True], [0]
+    phase, sent, refuse, revision, undone = ['none'], [], [True], [0], [None]
 
     def state():
         chosen = [f for f in files.values() if f['selected']]
@@ -54,7 +54,7 @@ def check_bulk_import(page):
             phase[0], data = 'review', dict(id='c1')
         elif path == 'imports/folders/c1':
             data = dict(state(), id='c1', root='Old collection', path='/media/old', phase=phase[0], registered=4, skipped=0,
-                        partial=False, error=None, interrupted=phase[0] == 'adding', offline=phase[0] == 'adding', lookup=True, unproven=True,
+                        partial=False, error=None, interrupted=phase[0] == 'adding', offline=phase[0] == 'adding', undoneAt=undone[0], lookup=True, unproven=True,
                         progress=dict(files=8, titles=3, lookedUp=3, queued=4, done=2, added=2, failed=0))
             if phase[0] == 'adding':
                 data['error'] = 'The library storage is not responding.'
@@ -82,12 +82,13 @@ def check_bulk_import(page):
             for f in files.values():
                 f.update(state='added' if f['selected'] else f['state'], selected=False)
         elif path == 'imports/folders/c1/undo' and body is None:
-            data = dict(remove=2, restore=0, files=6, wanted=0, stays=[dict(section='movies', id='x', title='Brass Weather',
-                        year=2009, files=1, reasons=['watched'])])
+            data = dict(remove=2, restore=0, files=0 if undone[0] else 5, wanted=0, stays=[dict(section='movies', id='x', title='Brass Weather',
+                        year=2009, files=1, reasons=['used', 'requested'])])
         elif path == 'imports/folders/c1/undo':
             data = dict(id='c1')
+            undone[0] = '2026-01-01T00:00:00Z'
             for f in files.values():
-                f.update(state='undone' if f['state'] == 'added' else f['state'])
+                f.update(state='undone' if f['state'] == 'added' and f['id'] != 'm1' else f['state'])
         else:
             return route.fallback()
         route.fulfill(json=data)
@@ -168,10 +169,20 @@ def check_bulk_import(page):
         fits()
         press(page.get_by_role('button', name='Undo…'))
         undo = page.get_by_role('dialog', name='Undo this addition?')
-        undo.get_by_text('1 file · watched').wait_for()
+        why = '1 file · someone played, watched or saved it, requested'
+        undo.get_by_text(why).wait_for()
         undo.get_by_text('No file is deleted, moved or changed.').wait_for()
-        press(undo.get_by_role('button', name=re.compile('^Undo 6')))
+        press(undo.get_by_role('button', name=re.compile('^Undo 5')))
         page.get_by_text('taken out of your library again').wait_for()
+        # What undo left alone keeps its reason on the page, and undo has nothing more to do.
+        page.get_by_role('heading', name='Added 1 movie').wait_for()
+        page.get_by_role('heading', name='Used or changed since, so undo left them alone').wait_for()
+        page.get_by_text(why).wait_for()
+        press(page.get_by_role('button', name='Undo…'))
+        undo.get_by_text(why).wait_for()
+        assert undo.get_by_role('button', name='Undo 0 files').is_disabled()
+        page.keyboard.press('Escape')
+        undo.wait_for(state='detached')
         fits()
     finally:
         page.unroute('**/api/v1/**', mock)

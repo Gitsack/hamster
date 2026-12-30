@@ -1362,6 +1362,7 @@ function Result({
   const titles = new Map(review.titles.map((title) => [title.id, title]))
   const of = (state: string) => review.files.filter((file) => file.state === state)
   const [added, failed, undone] = ['added', 'failed', 'undone'].map(of)
+  const left = useUndoPreview(request, review.id, !!review.undoneAt && !!added.length)
   const parts = (files: CheckFile[]) => {
     const movies = files.filter((f) => titles.get(f.titleId ?? '')?.section === 'movies').length
     return [
@@ -1412,6 +1413,12 @@ function Result({
         )}
       </div>
       {error && <p role="alert">{error}</p>}
+      {!!review.undoneAt && !!added.length && !!left.data?.stays.length && (
+        <section className="intake-part">
+          <h3>Used or changed since, so undo left them alone</h3>
+          <Stays titles={left.data.stays} />
+        </section>
+      )}
       {!!added.length && (
         <section className="intake-part">
           <h3>In your library now</h3>
@@ -1453,6 +1460,34 @@ function Result({
   )
 }
 
+/** Titles that undo leaves alone, each with the reason. */
+function Stays({ titles }: { titles: UndoPreview['stays'] }) {
+  return (
+    <ul className="intake-rows intake-stays">
+      {titles.map((title) => (
+        <li key={title.id}>
+          <strong>{label(title)}</strong>
+          <small>
+            {count(title.files, 'file')} ·{' '}
+            {title.reasons.map((reason) => stayReasons[reason] ?? reason).join(', ')}
+          </small>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function useUndoPreview(request: Api, id: string, enabled = true) {
+  return useQuery({
+    queryKey: ['folder-check', id, 'undo'],
+    queryFn: ({ signal }) =>
+      request<UndoPreview>('imports/folders/' + id + '/undo', undefined, signal),
+    staleTime: 0,
+    gcTime: 0,
+    enabled,
+  })
+}
+
 type UndoPreview = {
   remove: number
   restore: number
@@ -1480,13 +1515,7 @@ function Undo({
   run: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
-  const preview = useQuery({
-    queryKey: ['folder-check', id, 'undo'],
-    queryFn: ({ signal }) =>
-      request<UndoPreview>('imports/folders/' + id + '/undo', undefined, signal),
-    staleTime: 0,
-    gcTime: 0,
-  })
+  const preview = useUndoPreview(request, id)
   const data = preview.data
   return (
     <Dialog title="Undo this addition?" busy={busy} close={close}>
@@ -1515,17 +1544,7 @@ function Undo({
           {!!data.stays.length && (
             <>
               <h3>Used or changed since, so left alone</h3>
-              <ul className="intake-rows intake-stays">
-                {data.stays.map((title) => (
-                  <li key={title.id}>
-                    <strong>{label(title)}</strong>
-                    <small>
-                      {count(title.files, 'file')} ·{' '}
-                      {title.reasons.map((reason) => stayReasons[reason] ?? reason).join(', ')}
-                    </small>
-                  </li>
-                ))}
-              </ul>
+              <Stays titles={data.stays} />
             </>
           )}
         </>

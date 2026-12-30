@@ -24,6 +24,10 @@ const films = [
 const shows = [
   { id: 920001, name: 'Tidal Row', first_air_date: '2014-02-02', overview: 'Invented.' },
   { id: 920002, name: 'Granite Choir', first_air_date: '2008-02-02', overview: 'Invented.' },
+  // For bulk-undo.mjs.
+  { id: 920003, name: 'Slate Harbor', first_air_date: '2011-02-02', overview: 'Invented.' },
+  { id: 920004, name: 'Copper Vale', first_air_date: '2017-02-02', overview: 'Invented.' },
+  { id: 920005, name: 'Quiet Ferry', first_air_date: '2003-02-02', overview: 'Invented.' },
 ]
 const episodes = { 0: ['Bonus'], 1: ['Slack', 'Neap', 'Spring', 'Ebb'], 2: ['Rip', 'Swell', 'Calm'] }
 const asked = []
@@ -348,10 +352,17 @@ export async function checkBulkImport(api, db, env, viewer) {
     await writeFile(join(folder, files.retry), 'another file')
     const again = { revision: check.revision }
     await Promise.all([1, 2].map(() => api(`${at}/${check.id}/add`, again)))
-    const held = await paused(check.id)
-    assert.deepEqual([held.offline, held.progress.failed], [false, 1])
-    assert.match(held.error, /changed or disappeared after the preview/)
-    await api(`${at}/${check.id}/continue`, {})
+    // Titles are added in the order of their random IDs. After the last one nothing is left to pause.
+    const { rows: order } = await db.query(
+      'SELECT DISTINCT title_id AS id FROM folder_check_files WHERE id=ANY($1) ORDER BY 1',
+      [check.files.filter((file) => file.selected).map((file) => file.id)]
+    )
+    if (order.at(-1).id !== line(check, files.retry).titleId) {
+      const held = await paused(check.id)
+      assert.deepEqual([held.offline, held.progress.failed], [false, 1])
+      assert.match(held.error, /changed or disappeared after the preview/)
+      await api(`${at}/${check.id}/continue`, {})
+    }
     check = await settle(check.id, 'added')
     assert.equal(facts(check, files.retry), 'failed  false')
     assert.match(line(check, files.retry).detail, /Check the folder again/)
@@ -412,7 +423,7 @@ export async function checkBulkImport(api, db, env, viewer) {
     const preview = await api(undoing)
     assert.deepEqual(
       preview.stays.map((title) => [title.title, title.files, title.reasons]).sort(),
-      [['Ashen Quay', 1, ['followed']], ['Tidal Row', 5, ['watched']]]
+      [['Ashen Quay', 1, ['followed']], ['Tidal Row', 5, ['used']]]
     )
     assert.deepEqual([preview.remove, preview.restore, preview.files], [4, 2, 6])
     await Promise.all([1, 2].map(() => api(undoing, {})))
