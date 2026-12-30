@@ -112,6 +112,8 @@ export function BestMatch({
   // Set at once, so a second press before the next render sends nothing.
   const confirmed = useRef(false)
   const added = useRef<HTMLParagraphElement>(null)
+  const failed = useRef<HTMLDivElement>(null)
+  const again = useRef<HTMLButtonElement>(null)
   function useOptions(key: string) {
     return useQuery({
       queryKey: ['admin', key],
@@ -206,6 +208,12 @@ export function BestMatch({
   useEffect(() => {
     if (queued) focusResult(added.current)
   }, [queued])
+  useEffect(() => {
+    if (error) focusResult(failed.current)
+  }, [error])
+  useEffect(() => {
+    if (pending) focusResult(again.current)
+  }, [pending])
   const compare = (
     <button disabled={sending} onClick={onCompare}>
       <List />
@@ -256,8 +264,15 @@ export function BestMatch({
               Profile &amp; client
               <ChevronDown />
             </button>
-            {(answer || error) && (
-              <button className="best-again" disabled={sending} onClick={find}>
+            {/* Stays while it checks, so the keyboard keeps its place. */}
+            {(answer || pending) && (
+              <button
+                className="best-again"
+                ref={again}
+                disabled={sending}
+                aria-disabled={pending}
+                onClick={() => !pending && find()}
+              >
                 <RefreshCw />
                 Check again
               </button>
@@ -314,9 +329,16 @@ export function BestMatch({
         <p role="status">Checking releases for the best match…</p>
       )}
       {error && (
-        <div className="best-none">
+        // The alert announces the message, so the group that takes the focus has its own short name.
+        <div className="best-none" role="group" aria-label="Error" ref={failed} tabIndex={-1}>
           <p role="alert">{error.message}</p>
-          {compare}
+          <div className="best-retry">
+            <button disabled={sending} onClick={find}>
+              <RefreshCw />
+              Check again
+            </button>
+            {compare}
+          </div>
         </div>
       )}
       {queued && (

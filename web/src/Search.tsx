@@ -175,6 +175,7 @@ export default function Search({
   }
   // Set at once, so a second press before the next render sends nothing.
   const grabbing = useRef(false)
+  const unsent = useRef<string>(undefined)
   async function grab() {
     if (!chosen || !client || busy || sending || grabbing.current || !writable) return
     grabbing.current = true
@@ -195,6 +196,7 @@ export default function Search({
       setRound((n) => n + 1)
       setBestOpened(false)
     } catch (e) {
+      unsent.current = result?.results.find((r) => r.token === chosen)?.title
       setError(e instanceof Error ? e.message : 'Check the download client before retrying.')
       setChosen('')
     } finally {
@@ -214,8 +216,11 @@ export default function Search({
   const wholeShow = target?.section === 'tvshows' && !episode
   const searched = (submitted?.query ?? query).trim()
   const edited = !wholeShow && searched && searched !== original.trim() ? searched : undefined
+  const refreshing = useRef<HTMLButtonElement>(null)
+  const retrying = useRef(false)
   const refresh = submitted && (
     <button
+      ref={refreshing}
       className="icon refresh-releases"
       aria-label="Refresh releases"
       title="Search again for new releases"
@@ -228,7 +233,10 @@ export default function Search({
   const retry = submitted && (
     <button
       disabled={busy || sending}
-      onClick={() => submit({ query: submitted.query, refresh: true })}
+      onClick={() => {
+        retrying.current = true
+        submit({ query: submitted.query, refresh: true })
+      }}
     >
       Try again
     </button>
@@ -243,13 +251,23 @@ export default function Search({
   useEffect(() => {
     if (queued.length) focusResult(added.current)
   }, [queued])
+  const problem = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (error) focusResult(problem.current)
+  }, [error])
+  const downloadOf = (title: string) =>
+    list.current?.querySelector<HTMLElement>(
+      `[aria-label="${CSS.escape('Download ' + title)}"]`
+    ) ?? null
+  // Trying again removes its button too. Go on at the release that was not sent, if it is still there.
+  useEffect(() => {
+    if (busy || !retrying.current) return
+    retrying.current = false
+    focusResult((unsent.current && downloadOf(unsent.current)) || refreshing.current)
+  }, [busy])
   function cancel(title: string) {
     setChosen('')
-    requestAnimationFrame(() =>
-      list.current
-        ?.querySelector<HTMLElement>(`[aria-label="${CSS.escape('Download ' + title)}"]`)
-        ?.focus()
-    )
+    requestAnimationFrame(() => downloadOf(title)?.focus())
   }
   function showAll() {
     if (!submitted && query.trim()) submit({ query })
@@ -383,9 +401,12 @@ export default function Search({
         )}
         {busy && !result && <p role="status">Searching indexers…</p>}
         {error && (
-          <p role="alert">
-            {error} {retry}
-          </p>
+          // The alert announces the message, so the group that takes the focus has its own short name.
+          <div role="group" aria-label="Error" ref={problem} tabIndex={-1}>
+            <p role="alert">
+              {error} {retry}
+            </p>
+          </div>
         )}
         {result && !result.sources && (
           <p>

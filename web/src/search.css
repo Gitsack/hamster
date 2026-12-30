@@ -202,6 +202,15 @@
 .best-again {
   margin-left: auto;
 }
+.best-again[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+.best-retry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 /* Borderless buttons end where the fields and cards below them end. */
 .best-bar .best-again,
 .release-tools .edit-query {

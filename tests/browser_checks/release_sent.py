@@ -5,18 +5,22 @@ from browser_helpers import check_width
 BASE = 'http://127.0.0.1:43337/'
 TITLE = 'Harbor.Lights.S01E02.1080p.WEB-NEW'
 ITEM = 'tvshows/show/episodes/back'
+REFUSED = 'Attic refused the release. Check the client before trying again.'
+# Three failures for each tab and size.
+EXPECTED_ERRORS = [(BASE + 'api/v1/' + ITEM + end, 502) for end in ('/search', '/download')] * 6
 
 
 def check_release_sent(page):
     """Sending removes the pressed button, so the focus goes to the result, unless the person has
-    moved on or closed the dialog. However often it is pressed, one release is sent."""
+    moved on or closed the dialog. However often it is pressed, one release is sent. After a failure
+    the focus goes to the error, and from there the keyboard leads to another try."""
     failed = dict(id='one', title='Old', status='failed', severity='error', errorMessage='Torrent failed', episodeId='back',
                   completedAt='2026-03-15T13:00:00Z', downloadClient='Attic',
                   media=dict(tvShowId='show', tvShowTitle='Harbor Lights', seasonNumber=1, episodeNumber=2, episodeTitle='Back'))
     release = dict(title=TITLE, token='pick', protocol='torrent', indexer='Pier', size=2**31, grabs=12, seeders=30, score=995,
                    accepted=True, rejections=[],
                    quality=dict(name='Web 1080p', resolution='1080p', codec='x264', hdr=None, audioCodec=None, languages=[]))
-    sent, held = [], []
+    sent, held, looked = [], [], []
 
     def mock(route):
         url = urlsplit(route.request.url)
@@ -36,9 +40,11 @@ def check_release_sent(page):
             data = dict(id='show', title='Harbor Lights', seasons=[dict(seasonNumber=1, episodes=[
                 dict(id='back', episodeNumber=2, title='Back', requested=True, hasFile=False, downloading=False)])])
         elif path == ITEM + '/search' and 'confirmToken' not in body:
+            looked.append(path)
             data = dict(found=True, confirmToken='best', client=dict(name='Attic'), profile='HD', release=release, sources=1,
                         considered=1, eligible=1, reasons=[], skippedIndexers=[], episodeId='back')
         elif path == ITEM + '/releases':
+            looked.append(path)
             data = dict(sources=1, skippedIndexers=[], hasFile=False, results=[release],
                         clients=[dict(id='attic', name='Attic', protocol='torrent')])
         elif path in (ITEM + '/search', ITEM + '/download'):
@@ -64,10 +70,10 @@ def check_release_sent(page):
                 return
         raise AssertionError(page.evaluate('document.activeElement.outerHTML'))
 
-    def answer():
+    def answer(refused=False):
         # The reply is in and the screen has settled.
         with page.expect_response(lambda r: r.url.endswith(sent[-1][0])):
-            held.pop().fulfill(json=dict(success=True))
+            held.pop().fulfill(**(dict(status=502, json=dict(error=REFUSED)) if refused else dict(json=dict(success=True))))
         page.wait_for_timeout(150)
 
     def best():
@@ -150,4 +156,66 @@ def check_release_sent(page):
             answer()
             page.keyboard.press('Escape')
             dialog.wait_for(state='detached')
+
+            # Refused: the error takes over, on screen. The alert speaks once, the focused group is only named.
+            start()
+            answer(refused=True)
+            group = dialog.get_by_role('group', name='Error', exact=True)
+            assert at(group), page.evaluate('document.activeElement.outerHTML')
+            alert = dialog.get_by_role('alert')
+            assert alert.count() == 1 and alert.inner_text().startswith(REFUSED)
+            assert dialog.get_by_text(REFUSED).count() == 1 and not group.get_attribute('aria-describedby')
+            box = group.bounding_box()
+            assert box['y'] >= 0 and box['y'] + box['height'] <= height and box['x'] + box['width'] <= width, box
+            check_width(page)
+            page.keyboard.press('Enter')
+            assert len(sent) == 1, sent
+            # The next stop looks again, which sends nothing by itself.
+            again = group.get_by_role('button', name='Check again' if tab is best else 'Try again', exact=True)
+            page.keyboard.press('Tab')
+            assert at(again)
+            looked.clear()
+            page.keyboard.press('Enter')
+            page.keyboard.press('Enter')
+            group.wait_for(state='detached')
+            if tab is best:
+                button = dialog.get_by_role('button', name='Confirm download', exact=True)
+                button.wait_for()
+                assert at(dialog.get_by_role('button', name='Check again', exact=True))
+                page.wait_for_timeout(100)
+                assert looked and set(looked) == {ITEM + '/search'}, looked
+            else:
+                # Back at the same release, where it can be chosen again.
+                row = dialog.get_by_role('button', name='Download ' + TITLE)
+                page.wait_for_function("name => document.activeElement.getAttribute('aria-label') === name", arg='Download ' + TITLE)
+                assert at(row) and looked == [ITEM + '/releases'], looked
+                page.keyboard.press('Enter')
+                button = dialog.get_by_role('button', name='Add to queue', exact=True)
+                button.wait_for()
+            assert len(sent) == 1, sent
+            tab_to(button)
+            page.keyboard.press('Enter')
+            page.keyboard.press('Enter')
+            sending.wait_for()
+            assert len(sent) == 2, sent
+            answer()
+            result = dialog.get_by_role('status').filter(has_text='Added to queue.' if tab is best else 'Queued')
+            assert at(result) and not dialog.get_by_role('alert').count()
+            page.keyboard.press('Escape')
+            dialog.wait_for(state='detached')
+            assert at(opener) and len(sent) == 2, sent
+
+            # Refused after moving on, and after closing.
+            start()
+            tab_to(close)
+            answer(refused=True)
+            dialog.get_by_role('alert').wait_for()
+            assert at(close)
+            page.keyboard.press('Enter')
+            dialog.wait_for(state='detached')
+            start()
+            page.keyboard.press('Escape')
+            dialog.wait_for(state='detached')
+            answer(refused=True)
+            assert at(opener) and not dialog.count() and len(sent) == 1, sent
     page.emulate_media(color_scheme=None)
