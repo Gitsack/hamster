@@ -12,7 +12,7 @@ import { countdown } from './releaseDay'
 import { DetailHero } from './DetailHero'
 import { DeclineRequest } from './DeclineRequest'
 import { PlayRequest, RequestNotices, useNotices } from './RequestNotices'
-import { Check, Users, Clock3 } from 'lucide-react'
+import { Check, Users, Clock3, Play } from 'lucide-react'
 import './watchlist.css'
 
 type Props = {
@@ -269,6 +269,34 @@ function RequestCard({
   )
 }
 
+/**
+ * Holds the place of the play button until the answers are there, so that it moves nothing when
+ * it arrives. Also when they fail to load, because trying again may bring it.
+ */
+function PlaySlot({ item, waiting }: { item: Item; waiting: boolean }) {
+  const ready = item.available || !!item.onDisk
+  // Part of an album or audiobook can be there before the whole of it counts as available.
+  const maybe = !!item.id && (item.mediaType === 'album' || item.mediaType === 'book')
+  if (!ready && !maybe) return null
+  return (
+    <button className="primary play-request" disabled data-blank={!waiting || !ready}>
+      <Play />
+      Play
+    </button>
+  )
+}
+
+/** Two lines, and the rest on request. */
+function Reason({ text }: { text?: string }) {
+  const [open, setOpen] = useState(false)
+  if (!text) return <span className="watch-reason">{text === '' && 'No reason given'}</span>
+  return (
+    <button className="watch-reason" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <q>{text}</q>
+    </button>
+  )
+}
+
 export default function Watchlist({ request, writable, user, open, mine, context }: Props) {
   const view = location.hash.split('?')[0].split('/')[3]
   // Bookmarks from before requests had their own page.
@@ -298,7 +326,8 @@ export default function Watchlist({ request, writable, user, open, mine, context
     queryFn: ({ signal }) => request<{ items: Item[] }>(page, undefined, signal),
   })
   const { change, busy, error: notice, setError } = useChange(request, user)
-  const answers = useNotices(page === 'me/requests' ? request : undefined, user).data?.requests
+  const asked = page === 'me/requests'
+  const answers = useNotices(asked ? request : undefined, user).data?.requests
   const term = filter.trim().toLocaleLowerCase()
   const list = (data?.items ?? []).filter(
     (i) =>
@@ -358,7 +387,7 @@ export default function Watchlist({ request, writable, user, open, mine, context
       </div>
       <p>{descriptions[page]}</p>
       {feedback && <p role="status">{feedback}</p>}
-      {page === 'me/requests' && <RequestNotices context={context} heading="New" />}
+      {page === 'me/requests' && <RequestNotices context={context} heading="Answers" />}
       {!!data?.items?.length && (
         <div className="watch-filters">
           <input
@@ -584,8 +613,8 @@ export default function Watchlist({ request, writable, user, open, mine, context
                         : ''}
                     </small>
                   )}
-                  {item.status === 'declined' && answer?.reason && (
-                    <q className="watch-reason">{answer.reason}</q>
+                  {asked && item.status === 'declined' && (
+                    <Reason text={answers && (answer?.reason ?? '')} />
                   )}
                 </div>
                 {video && showing && (
@@ -603,13 +632,15 @@ export default function Watchlist({ request, writable, user, open, mine, context
                     Request
                   </button>
                 )}
-                {answer?.play && (
+                {answer?.play ? (
                   <PlayRequest
                     play={answer.play}
                     title={name}
                     art={item.posterUrl}
                     item={item.id}
                   />
+                ) : (
+                  asked && <PlaySlot item={item} waiting={!answers} />
                 )}
                 {writable && !saved && !review && (
                   <button

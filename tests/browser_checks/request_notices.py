@@ -114,6 +114,15 @@ class Server:
             return route.fulfill(status=204)
         return route.fallback()
 
+def reveal(tab):
+    """The list is part of the first picture or waits to be opened, because it would move the page."""
+    notices = tab.locator('.request-notices')
+    show = notices.get_by_role('button', name='Show', exact=True)
+    show.or_(notices.locator('li')).first.wait_for()
+    if show.count():
+        show.click()
+    notices.locator('li').first.wait_for()
+
 def server():
     state = Server()
     state.asked = {user: list(items) for user, items in state.items.items()}
@@ -147,6 +156,7 @@ def check_request_notices(page):
         page.set_viewport_size(dict(width=390, height=844))
         page.goto(BASE + '#/tools/overview')
         page.get_by_role('heading', name='Your requests').wait_for()
+        reveal(page)
         assert rows() == ['Night Drive', 'Harbor Watch', 'Long Night', 'The Orchard'], rows()
         page.get_by_role('button', name='Show 1 more').click()
         assert len(rows()) == 5
@@ -164,6 +174,7 @@ def check_request_notices(page):
                 fits()
                 assert notices.locator('li').evaluate_all('els => els.every(e => e.scrollWidth <= e.clientWidth)')
             # Every button of a row stays beside or below its title, never alone on a line.
+            assert notices.locator('.notice-head').evaluate('e => e.scrollHeight <= e.clientHeight'), width
             assert notices.locator('li').evaluate_all('''els => els.every(e => {
                 const top = s => e.querySelector(s)?.getBoundingClientRect()
                 const x = top(':scope > .icon'), text = top(':scope > :first-child')
@@ -184,7 +195,8 @@ def check_request_notices(page):
         # Another device of the same account, opened before and after.
         tablet = context.new_page()
         tablet.goto(BASE + '#/requests')
-        tablet.get_by_role('heading', name='New', exact=True).wait_for()
+        tablet.get_by_role('heading', name='Answers', exact=True).wait_for()
+        reveal(tablet)
         assert rows(tablet) == ['Harbor Watch', 'Long Night', 'The Orchard', 'Atlas'], rows(tablet)
         card = tablet.locator('.watchlist > ul > li')
         assert card.filter(has_text='Long Night').locator('.watch-reason').inner_text().startswith('Only in German.')
@@ -198,7 +210,8 @@ def check_request_notices(page):
         page.locator('.request-notices li').filter(has_text='Harbor Watch').wait_for(state='detached')
         page.wait_for_function("document.activeElement.getAttribute('aria-label') === 'Mark Long Night as read'")
         tablet.reload()
-        tablet.get_by_role('heading', name='New', exact=True).wait_for()
+        tablet.get_by_role('heading', name='Answers', exact=True).wait_for()
+        reveal(tablet)
         assert rows(tablet) == ['Long Night', 'The Orchard', 'Atlas'], rows(tablet)
         tablet.close()
 
@@ -206,18 +219,19 @@ def check_request_notices(page):
         state.broken = True
         page.get_by_role('button', name='Mark all read').click()
         page.get_by_text('Couldn’t mark that as read').wait_for()
-        page.get_by_role('button', name='Mark all read').wait_for()
+        page.locator('.request-notices li').nth(2).wait_for()
         assert len(rows()) == 3
         state.broken = False
         page.get_by_role('button', name='Mark all read').click()
-        page.locator('.request-notices section').wait_for(state='detached')
+        notices.get_by_text('No new answers', exact=True).wait_for()
+        assert not rows()
         assert not page.locator('.notice-badge').count()
         assert state.reads == [[uid(1)], [uid(2)], [uid(3), uid(4), uid(5)]], state.reads
 
         # Someone else sees only their own. Opening the title counts as reading.
         state.user = 'kim'
         page.goto(BASE + '-kim#/tools/overview')
-        page.get_by_role('heading', name='Your requests').wait_for()
+        reveal(page)
         assert rows() == ['Paper Moons'], rows()
         page.locator('.request-notices li > a').click()
         page.locator('dialog h3').get_by_text('Paper Moons', exact=True).wait_for()

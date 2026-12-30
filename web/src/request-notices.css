@@ -1,45 +1,68 @@
-.request-notices[data-empty='true']:not(:has([role='alert'])) {
-  position: absolute;
-}
-.request-notices > section {
-  padding: 12px 16px 4px;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+.request-notices {
+  min-width: 0;
+  padding: 0 16px;
+  border: 1px solid var(--line);
   border-radius: 12px;
+}
+.request-notices[data-new='true'] {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--line));
   background: color-mix(in srgb, var(--accent) 5%, var(--bg));
 }
+/* The same height whatever it says, because the text changes while someone uses the page. */
 .notice-head {
   display: flex;
   align-items: center;
-  gap: 4px 16px;
-  min-height: 32px;
+  gap: 12px;
+  height: 46px;
 }
 .notice-head h2 {
-  margin-right: auto;
+  flex: none;
   font-size: 14px;
   font-weight: 620;
 }
-.request-notices .notice-head :is(a, button),
-.request-notices .notice-more {
-  height: 32px;
+.request-notices .notice-head p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.3;
+}
+.request-notices .notice-head [data-problem='true'] {
+  color: var(--red);
+}
+.notice-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 20px;
+  padding-bottom: 4px;
+  border-top: 1px solid var(--line);
+}
+.request-notices :is(.notice-head, .notice-foot) > :is(a, button) {
+  flex: none;
+  height: 36px;
   padding: 0;
   border: 0;
   background: none;
   color: var(--accent);
   font-size: 13px;
   font-weight: 500;
-  line-height: 32px;
+  line-height: 36px;
   text-decoration: none;
 }
-.request-notices :is(.notice-head a, .notice-head button, .notice-more):hover {
+.request-notices :is(.notice-head, .notice-foot) > :is(a, button):hover {
   text-decoration: underline;
 }
-.request-notices > section ul {
+.request-notices [aria-disabled='true'] {
+  opacity: 0.55;
+}
+.request-notices > .notice-list {
   display: block;
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.request-notices > section li {
+.request-notices > .notice-list > li {
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -121,25 +144,54 @@
   font-weight: 500;
   text-decoration: none;
 }
-.request-notices [role='alert'] {
-  margin-top: 8px;
-  color: var(--red);
-  font-size: 13px;
-}
-.watchlist .request-notices > section {
+.watchlist .request-notices {
   margin-bottom: 20px;
-}
-.home-dashboard > .request-notices {
-  min-width: 0;
 }
 /* Beside the status panel, the rows take whatever height is left. */
 @media (min-width: 1111px), (min-width: 841px) and (max-width: 1000px) {
-  .home-dashboard:has(> .request-notices > section) {
+  .home-dashboard:has(> .request-notices) {
     grid-template-rows: repeat(3, auto) 1fr;
   }
-  .home-dashboard:has(> .request-notices > section) > .home-status {
+  .home-dashboard:has(> .request-notices) > .home-status {
     grid-row: 1 / span 4;
   }
+}
+/* Two lines from the start, whether or not the reason is there yet. */
+.watchlist li > .watch-caption > .watch-reason {
+  display: block;
+  height: 2.8em;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+  line-height: 1.4;
+  text-align: start;
+}
+.watchlist li > .watch-caption > .watch-reason[aria-expanded='true'] {
+  height: auto;
+  min-height: 2.8em;
+}
+.watch-reason q {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.watch-reason[aria-expanded='true'] q {
+  display: block;
+}
+.watchlist > ul > li > .play-request {
+  box-sizing: border-box;
+  height: auto;
+  min-height: 36px;
+  margin-top: auto;
+}
+.watchlist > ul > li > .play-request + button {
+  margin-top: 0;
+}
+.watchlist > ul > li > .play-request[data-blank='true'] {
+  visibility: hidden;
 }
 /* Personal, so it does not wear the red of things that need an administrator. */
 .notice-badge {
@@ -167,7 +219,7 @@
   .home-dashboard > .request-notices {
     order: -2;
   }
-  .request-notices > section {
+  .request-notices {
     padding-inline: 12px;
   }
   .request-notices li > .play-request {
@@ -176,7 +228,7 @@
 }
 /* No room for three columns: the button goes below its title. */
 @media (max-width: 374px) {
-  .request-notices > section li {
+  .request-notices > .notice-list > li {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -188,16 +240,13 @@
   }
 }
 @media (pointer: coarse) {
-  .request-notices > section {
-    padding-top: 4px;
-  }
   .request-notices li > :is(.play-request, .icon) {
     height: 44px;
     min-width: 44px;
   }
-  .request-notices .notice-head :is(a, button),
-  .request-notices .notice-more {
+  .request-notices :is(.notice-head, .notice-foot) > :is(a, button) {
     height: 44px;
+    min-width: 44px;
     line-height: 44px;
   }
 }

@@ -4,6 +4,7 @@ import { BookOpen, Download, Play, X } from 'lucide-react'
 import type { Api } from './api'
 import { CatalogCover } from './CatalogCover'
 import { noticeKey, noticeText, playText, type Notice, type Notices, type Playable } from './notices'
+import { timeLimit } from './timeLimit'
 import { readerRoute, usePlayFiles } from './Player'
 import type { Context } from './Tools'
 import type { Section, User } from './types'
@@ -16,13 +17,21 @@ export function useNotices(request: Api | undefined, user: User | null | undefin
   return useQuery({
     queryKey: queryKey(user),
     enabled: !!request && !!user,
-    queryFn: ({ signal }) => request!<Notices>('me/notices', undefined, signal),
+    queryFn: ({ signal }) =>
+      timeLimit((limited) => request!<Notices>('me/notices', undefined, limited), signal),
     refetchInterval: 60000,
     refetchOnWindowFocus: 'always',
-    // An older server has no notices. That is no reason to break a page.
+    // The page says so and offers to try again. The next poll does too.
     retry: false,
   })
 }
+
+const without = (old: Notices | undefined, keys: Set<string>) =>
+  old && { ...old, items: old.items.filter((i) => !keys.has(noticeKey(i))) }
+const markRead = (request: Api, items: Notice[]) =>
+  timeLimit((signal) =>
+    request('me/notices/read', { requests: items.flatMap((i) => i.requests) }, signal)
+  )
 
 /** Clears notices here at once, and on this person's other devices. */
 export function useRead(request: Api, user: User) {
@@ -31,12 +40,9 @@ export function useRead(request: Api, user: User) {
     const keys = new Set(items.map(noticeKey))
     // A list that is still on its way would bring them back.
     await cache.cancelQueries({ queryKey: queryKey(user) })
-    cache.setQueryData<Notices>(
-      queryKey(user),
-      (old) => old && { ...old, items: old.items.filter((i) => !keys.has(noticeKey(i))) }
-    )
+    cache.setQueryData<Notices>(queryKey(user), (old) => without(old, keys))
     try {
-      await request('me/notices/read', { requests: items.flatMap((i) => i.requests) })
+      await markRead(request, items)
       return true
     } catch {
       return false
@@ -59,9 +65,14 @@ export function useReadOnOpen(context: Context | undefined, section: Section, it
     // Once per notice: when the server refuses, the notice stays.
     if (!context?.writable || !notice || tried.current === key) return
     tried.current = key
-    void context
-      .request('me/notices/read', { requests: notice.requests })
-      .then(() => cache.invalidateQueries({ queryKey: queryKey(context.user) }))
+    void markRead(context.request, [notice])
+      .then(() => {
+        // Going back must not show it again until the next answer.
+        cache.setQueryData<Notices>(queryKey(context.user), (old) =>
+          without(old, new Set([noticeKey(notice)]))
+        )
+        return cache.invalidateQueries({ queryKey: queryKey(context.user) })
+      })
       .catch(() => {})
   })
 }
@@ -185,48 +196,104 @@ function Row({
   )
 }
 
-/** What happened to this person's requests since they last looked. */
+/**
+ * What happened to this person's requests since they last looked. One line of fixed height that
+ * is there from the start. The list below it only changes when this person asks for it, so an
+ * answer that arrives late never moves what they are about to tap.
+ */
 export function RequestNotices({ context, heading }: { context: Context; heading: string }) {
   const { request, user, writable } = context
-  const items = useNotices(request, user).data?.items ?? []
+  const { data, isError, refetch } = useNotices(request, user)
+  const items = data?.items ?? []
   const read = useRead(request, user)
-  const [failed, setFailed] = useState(false)
+  // Already known when the page opens: the list can be part of the first picture.
+  const [open, setOpen] = useState<Notice[]>(items)
+  const [problem, setProblem] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const [all, showAll] = useState(false)
   const id = useId()
   const status = useRef<HTMLParagraphElement>(null)
   // A row takes its focused button with it. Stay in the list for keyboard users.
   const neighbor = useRef<Element | 'end'>(null)
   useEffect(() => {
-    if (!neighbor.current || document.activeElement !== document.body) return
     const next = neighbor.current
     neighbor.current = null
+    if (!next || document.activeElement !== document.body) return
     if (next !== 'end' && next.isConnected)
       next.querySelector<HTMLElement>('.play-request, .icon')?.focus()
-    else status.current?.focus()
+    else status.current?.focus({ preventScroll: true })
   })
   async function clear(notices: Notice[], row?: Element | null) {
     neighbor.current = row?.nextElementSibling ?? row?.previousElementSibling ?? 'end'
-    setFailed(false)
-    setFailed(!(await read(notices)))
+    const before = open
+    setProblem(false)
+    setOpen(before.filter((notice) => !notices.includes(notice)))
+    if (await read(notices)) return
+    setProblem(true)
+    // Put back what was refused, but not what was read in the meantime.
+    setOpen((now) => before.filter((notice) => now.includes(notice) || notices.includes(notice)))
   }
-  const shown = all ? items : items.slice(0, 4)
+  async function tryAgain() {
+    if (retrying) return
+    setRetrying(true)
+    await refetch()
+    // Without anything new the button is gone, and focus with it.
+    neighbor.current = 'end'
+    setRetrying(false)
+  }
+  // A poll tries again on its own. Only an answer ends the message, so the button stays put.
+  const [failed, setFailed] = useState(isError && !data)
+  if (failed !== (!data && (isError || failed))) setFailed(!failed)
+  const known = new Set(open.map(noticeKey))
+  const newer = open.length ? items.filter((notice) => !known.has(noticeKey(notice))) : []
+  const count = (n: number) => n + (n === 1 ? ' new answer' : ' new answers')
+  const text = failed
+    ? retrying
+      ? 'Trying again…'
+      : 'Couldn’t load new answers'
+    : problem
+      ? 'Couldn’t mark that as read. Try again.'
+      : !data
+        ? 'Checking for new answers…'
+        : items.length
+          ? count(items.length)
+          : 'No new answers'
+  const shown = all ? open : open.slice(0, 4)
   return (
-    <div className="request-notices" data-empty={!items.length}>
-      <p ref={status} role="status" tabIndex={-1} className="sr">
-        {items.length
-          ? items.length + (items.length === 1 ? ' new answer' : ' new answers') + ' to your requests'
-          : ''}
-      </p>
-      {items.length > 0 && (
-        <section aria-labelledby={id}>
-          <div className="notice-head">
-            <h2 id={id}>{heading}</h2>
-            {heading !== 'New' && <a href="#/requests">All requests</a>}
-            {writable && items.length > 1 && (
-              <button onClick={() => void clear(items)}>Mark all read</button>
-            )}
-          </div>
-          <ul>
+    <section
+      className="request-notices"
+      aria-labelledby={id}
+      aria-busy={!data && !failed}
+      data-new={open.length > 0 || items.length > 0}
+    >
+      <div className="notice-head">
+        <h2 id={id}>{heading}</h2>
+        <p ref={status} role="status" tabIndex={-1} data-problem={failed || problem}>
+          {text}
+        </p>
+        {newer.length > 0 && (
+          <button onClick={() => setOpen(items)}>Show {newer.length} new</button>
+        )}
+        {failed ? (
+          <button key="action" aria-disabled={retrying} onClick={() => void tryAgain()}>
+            Retry
+          </button>
+        ) : open.length > 0 || items.length > 0 ? (
+          <button
+            key="action"
+            aria-expanded={open.length > 0}
+            onClick={() => {
+              setProblem(false)
+              setOpen(open.length ? [] : items)
+            }}
+          >
+            {open.length ? 'Hide' : 'Show'}
+          </button>
+        ) : null}
+      </div>
+      {open.length > 0 && (
+        <>
+          <ul className="notice-list">
             {shown.map((notice) => (
               <Row
                 key={notice.id}
@@ -236,14 +303,17 @@ export function RequestNotices({ context, heading }: { context: Context; heading
               />
             ))}
           </ul>
-          {shown.length < items.length && (
-            <button className="notice-more" onClick={() => showAll(true)}>
-              Show {items.length - shown.length} more
-            </button>
-          )}
-        </section>
+          <div className="notice-foot">
+            {shown.length < open.length && (
+              <button onClick={() => showAll(true)}>Show {open.length - shown.length} more</button>
+            )}
+            {heading === 'Your requests' && <a href="#/requests">All requests</a>}
+            {writable && open.length > 1 && (
+              <button onClick={() => void clear(open)}>Mark all read</button>
+            )}
+          </div>
+        </>
       )}
-      {failed && <p role="alert">Couldn’t mark that as read. Try again.</p>}
-    </div>
+    </section>
   )
 }

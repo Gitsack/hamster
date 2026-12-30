@@ -1,7 +1,7 @@
 """Two accounts share one browser. A tab that was left open for the first one never acts as the next."""
 from urllib.parse import urlsplit
 
-from browser_checks.request_notices import SUBSCRIBE, Server, row, uid
+from browser_checks.request_notices import SUBSCRIBE, Server, reveal, row, uid
 
 BASE = 'http://127.0.0.1:43337/?qa=switch-'
 REASON = 'Sam only: wrong language.'
@@ -103,7 +103,7 @@ class Reply:
 def check_account_switch(page):
     page.goto('about:blank')  # This tab would go on asking for the real account.
     page.context.add_init_script(BROWSER)
-    for run in (late_read, late_notices, open_title, open_title_expired, sign_out_overtaken, sign_out_answered_late,
+    for run in (late_read, late_notices, late_retry, open_title, open_title_expired, sign_out_overtaken, sign_out_answered_late,
                 idle_tab, push_question, push_question_kept, push_register_late, push_check, shown_messages, expired):
         state = Shared()
         page.context.route('**/api/v1/**', state.handle)
@@ -170,12 +170,15 @@ def kept(state, tab, before):
 def late_read(page, other, state):
     """Marking everything read is still on its way when the account changes."""
     visit(page, 'read', 'tools/overview')
+    reveal(page)
     page.get_by_text(REASON).wait_for()
     state.hold = ['POST me/notices/read']
     page.get_by_role('button', name='Mark all read').click()
     page.wait_for_timeout(100)
     switch(other, 'kim', 'read-other')
     look(page)
+    account(page, 'kim').wait_for()
+    reveal(page)
     page.get_by_text('Kim Secret').wait_for()
     assert state.release() == 1
     settle(page)
@@ -197,9 +200,31 @@ def late_notices(page, other, state):
     state.release()
     settle(page)
     look(page)
-    page.get_by_text('Kim Secret').first.wait_for()
+    account(page, 'kim').wait_for()
+    reveal(page)
     settle(page)
     only(page, 'kim')
+    assert rows(page) == ['Kim Secret', 'Kim Second'], rows(page)
+
+def late_retry(page, other, state):
+    """The same after a failure: the first person's second try is still running at the switch."""
+    state.hold = ['GET me/notices']
+    visit(page, 'retry', 'tools/overview')
+    page.get_by_text('Checking for new answers').wait_for()
+    assert state.release(500) == 1
+    state.hold = ['GET me/notices']
+    retry = page.locator('.request-notices').get_by_role('button', name='Retry')
+    retry.click()
+    page.get_by_text('Trying again').wait_for()
+    switch(other, 'kim', 'retry-other')
+    look(page)
+    account(page, 'kim').wait_for()
+    reveal(page)
+    assert state.release() == 1
+    settle(page)
+    only(page, 'kim')
+    assert rows(page) == ['Kim Secret', 'Kim Second'], rows(page)
+    assert not retry.count()
 
 def open_title(page, other, state):
     """A title the first person left open is not read by the second one in the background."""
@@ -333,6 +358,7 @@ def push_check(page, other, state):
     turn_on(page)
     state.hold = ['POST me/push/check']
     visit(page, 'check', 'tools/overview')
+    reveal(page)
     page.get_by_text(REASON).wait_for()
     switch(other, 'kim', 'check-other')
     turn_on(other)
@@ -360,6 +386,7 @@ def shown_messages(page, other, state):
 def expired(page, other, state):
     """Same tab, no sign-out: the session ends, and a late refusal belongs to the first account."""
     visit(page, 'expired', 'tools/overview')
+    reveal(page)
     page.get_by_text(REASON).wait_for()
     state.hold = ['POST me/notices/read']
     page.get_by_role('button', name='Mark Sam Secret as read').click()
@@ -369,6 +396,7 @@ def expired(page, other, state):
     page.locator('[name=email]').wait_for()
     assert 'sam' not in page.locator('body').inner_text().lower()
     sign_in(page, 'kim')
+    reveal(page)
     page.get_by_text('Kim Secret').wait_for()
     assert state.release(401) == 1
     settle(page)
