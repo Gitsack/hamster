@@ -403,7 +403,8 @@ try {
         HAMSTER_TMDB_URL: tmdbUrl,
       },
       stdio: 'inherit',
-      timeout: 300000,
+      // About 5 s per check on CI. Raise it when the number of checks outgrows it.
+      timeout: 600000,
     })
   }
   await check()
