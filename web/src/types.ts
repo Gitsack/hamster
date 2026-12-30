@@ -137,3 +137,11 @@ export type TitleSettings = {
     unavailable?: string
   }
 }
+
+/** The estimated bitrate of a release, or the fact that is missing to estimate it. */
+export type Bitrate = {
+  mbps?: number
+  missing?: 'runtime' | 'size'
+  low?: boolean
+  usual?: number
+}

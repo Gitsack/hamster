@@ -3,6 +3,10 @@
 use super::*;
 use serde::Serialize;
 #[cfg(test)]
+mod bitrate_tests;
+#[cfg(test)]
+mod decision_tests;
+#[cfg(test)]
 mod unstated_source_tests;
 mod wanted;
 

@@ -150,6 +150,10 @@ async fn run(
         None
     };
     let query = ctx.query.clone();
+    let profile_name = ctx.profile["name"]
+        .as_str()
+        .unwrap_or("the profile")
+        .to_owned();
     let queries = ctx.queries();
     let Json(mut data) = run_search(user.clone(), pool.clone(), queries, Some(ctx)).await?;
     let results = data["results"]
@@ -168,29 +172,35 @@ async fn run(
     let blocked = unavailable(&mut *pool.acquire().await.map_err(db)?, scope, &names).await?;
     let clients = data["clients"].as_array().ok_or_else(stale)?;
     let mut skipped = std::collections::BTreeMap::new();
-    for mut row in results {
-        if let Some(ref guard) = guard
-            && let Some(reason) = guard.rejection(&query, &row)
-        {
-            *skipped.entry(reason).or_insert(0) += 1;
-            continue;
-        }
-        if row["accepted"] != true
+    let client_for = |row: &Value| {
+        clients.iter().find(|c| {
+            c["protocol"] == row["protocol"]
+                && req.download_client_id.is_none_or(|id| c["id"] == json!(id))
+        })
+    };
+    let problem = |row: &Value| {
+        if let Some(reason) = guard.as_ref().and_then(|g| g.rejection(&query, row)) {
+            Some(reason)
+        } else if row["accepted"] != true
             || row["token"].is_null()
             || blocked.contains(row["title"].as_str().unwrap_or_default())
         {
-            *skipped
-                .entry("Blocked, unavailable or already downloaded")
-                .or_insert(0) += 1;
+            Some("Blocked, unavailable or already downloaded")
+        } else if client_for(row).is_none() {
+            Some("No compatible client")
+        } else {
+            None
+        }
+    };
+    let mut results = results.into_iter();
+    while let Some(mut row) = results.next() {
+        if let Some(reason) = problem(&row) {
+            *skipped.entry(reason).or_insert(0) += 1;
             continue;
         }
-        let Some(client) = clients.iter().find(|c| {
-            c["protocol"] == row["protocol"]
-                && req.download_client_id.is_none_or(|id| c["id"] == json!(id))
-        }) else {
-            *skipped.entry("No compatible client").or_insert(0) += 1;
-            continue;
-        };
+        let client = client_for(&row).ok_or_else(stale)?;
+        let next = results.find(|row| problem(row).is_none());
+        let decision = hamster_formats::decision(&row, next.as_ref(), &profile_name);
         let client_id = serde_json::from_value(client["id"].clone()).map_err(|_| stale())?;
         let token: Uuid = serde_json::from_value(row["token"].take()).map_err(|_| stale())?;
         let plan = Plan {
@@ -200,7 +210,7 @@ async fn run(
             client: client_id,
             profile_override: req.quality_profile_id,
             profile_id,
-            query,
+            query: query.clone(),
             score: row["score"].as_i64().ok_or_else(stale)?,
         };
         let mut tickets = CACHE.lock().map_err(|_| stale())?;
@@ -214,7 +224,7 @@ async fn run(
         return Ok((
             StatusCode::OK,
             Json(
-                json!({"skipped":skipped,"found":true,"grabbed":false,"confirmToken":token,"release":row,"client":client,"profile":data["profile"],"episodeId":episode,"skippedIndexers":data["skippedIndexers"]}),
+                json!({"skipped":skipped,"found":true,"grabbed":false,"confirmToken":token,"release":row,"decision":decision,"client":client,"profile":data["profile"],"episodeId":episode,"skippedIndexers":data["skippedIndexers"]}),
             ),
         ));
     }

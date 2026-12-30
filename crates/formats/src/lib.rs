@@ -24,6 +24,10 @@ pub fn router() -> Router<PgPool> {
         .route("/qualityprofiles/defaults", get(defaults))
 }
 
+pub mod bitrate;
+mod decision;
+pub use decision::decision;
+
 type Error = (StatusCode, Json<Value>);
 type Reply = Result<Json<Value>, Error>;
 fn missing() -> Error {

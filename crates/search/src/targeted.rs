@@ -3,6 +3,7 @@
 use super::*;
 pub(super) mod selection;
 use axum::extract::Path;
+use hamster_formats::bitrate::{self, Footage};
 use hamster_titles::{Identity, Series, normalize};
 use provider::Categories;
 use std::cmp::Reverse;
@@ -114,6 +115,7 @@ pub(super) struct Context {
     identity: Option<Identity>,
     pub(super) categories: Categories,
     episode: Option<regex::Regex>,
+    footage: Footage,
 }
 impl Context {
     async fn load(
@@ -260,6 +262,7 @@ impl Context {
             identity,
             categories,
             episode,
+            footage: footage(pool, scope).await?,
         })
     }
     fn queries(&self) -> Vec<String> {
@@ -276,6 +279,15 @@ impl Context {
             &self.profile,
             &self.formats,
         );
+        if matches!(self.scope.item.section, Section::Movies | Section::Tvshows)
+            && !several_episodes(&hit.title)
+        {
+            let bytes = hit.size.unwrap_or_default().max(0) as u64;
+            // A whole show offers packs. Their size says nothing about one episode.
+            if self.scope.item.section == Section::Movies || self.scope.episode.is_some() {
+                bitrate::judge(&mut row, bytes, self.footage)
+            }
+        }
         let name = normalize(&hit.title);
         let title_tokens = format!(" {name} ");
         let title = &self.title;
@@ -330,6 +342,56 @@ impl Context {
             }
         }
         row
+    }
+}
+/// The runtime of a film or episode and whether it is animated. An episode without its own
+/// runtime uses the usual one of its show.
+async fn footage(pool: &PgPool, scope: Scope) -> Result<Footage, Error> {
+    const ANIMATED: &str = "EXISTS(SELECT FROM json_array_elements_text(CASE json_typeof(t.genres) WHEN 'array' THEN t.genres ELSE '[]' END) genre WHERE lower(genre)='animation')";
+    let (sql, id) = match (scope.item.section, scope.episode) {
+        (Section::Movies, _) => (
+            format!("SELECT t.runtime,{ANIMATED} FROM movies t WHERE t.id=$1"),
+            scope.item.id,
+        ),
+        (Section::Tvshows, Some(episode)) => (
+            format!(
+                "SELECT coalesce(nullif(e.runtime,0),t.runtime),coalesce(t.series_type='anime',false) OR {ANIMATED} FROM episodes e JOIN tv_shows t ON t.id=e.tv_show_id WHERE e.id=$1"
+            ),
+            episode,
+        ),
+        _ => return Ok(Footage::default()),
+    };
+    let (minutes, animated) = sqlx::query_as(&sql)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?
+        .unwrap_or_default();
+    Ok(Footage { minutes, animated })
+}
+/// `S01E01E02`, `S01E01-E03` and `S01E01-03` hold more than one runtime.
+fn several_episodes(name: &str) -> bool {
+    static RANGE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\bs\d{1,3}[ ._-]?e\d{1,4}(?:[ ._-]*e\d{1,4}|-\d{1,3})\b").unwrap()
+    });
+    RANGE.is_match(name)
+}
+#[cfg(test)]
+#[test]
+fn recognizes_files_with_several_episodes() {
+    for name in [
+        "North.S01E01E02.1080p",
+        "North S01E01-E03 1080p",
+        "North.S01E01-03.1080p",
+    ] {
+        assert!(several_episodes(name), "{name}");
+    }
+    for name in [
+        "North.S01E01.1080p",
+        "North.2026.1080p.WEB-DL",
+        "North.S01E01-1080p",
+    ] {
+        assert!(!several_episodes(name), "{name}");
     }
 }
 fn movie_conflict(query: &str, title: &str, name: &str) -> bool {
