@@ -204,8 +204,8 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
             .ok_or_else(|| bad("Select a destination folder."))?;
         let show = cfg.media_type == "tv";
         // Shows come without episodes, so a list never makes one of those wanted.
-        let mut undone = if show {
-            Vec::new()
+        let looks = if show {
+            items.iter().map(|_| None).collect()
         } else {
             held::look(pool, &items).await?
         };
@@ -221,16 +221,11 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
         if current != list {
             return Err(bad("The list changed. Reload and retry."));
         }
-        for (n, mut item) in items.into_iter().enumerate() {
-            let look = undone.get_mut(n).map(std::mem::take);
-            let found = match &look {
-                Some(held::Look::Left(found)) => Some(found),
-                _ => None,
-            };
-            if let Some(found) = found {
-                // So that a check of the folder finds this entry, whatever IMDb calls it.
-                item.tmdb_id = item.tmdb_id.or_else(|| found.tmdb.clone());
-            }
+        for (mut item, look) in items.into_iter().zip(looks) {
+            let looked = look.is_some();
+            let (tmdb, found) = look.map_or((None, None), |look| (look.tmdb, look.left));
+            // So that a check of the folder tells films apart, whatever IMDb calls them.
+            item.tmdb_id = item.tmdb_id.or(tmdb);
             let title = item.title.clone();
             let Some(id) = hamster_discovery::import_video(
                 &mut tx,
@@ -245,7 +240,7 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
                 existing += 1;
                 continue;
             };
-            if matches!(look, Some(held::Look::InLibrary)) {
+            if !show && !looked {
                 // Gone since, for example by an undo. Nobody has looked for its file.
                 return Err((
                     StatusCode::CONFLICT,

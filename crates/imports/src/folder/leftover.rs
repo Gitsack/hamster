@@ -26,9 +26,6 @@ pub struct Leftover {
     /// Only title and year agree, and no provider could tell whether it is the same film.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unsure: bool,
-    /// The TMDB ID of the title, if that is what the files were found by.
-    #[serde(skip)]
-    pub tmdb: Option<String>,
 }
 
 type Row = (Uuid, String, String, Uuid, String, String);
@@ -176,16 +173,20 @@ pub async fn leftover(
     kind: &str,
     sought: Sought<'_>,
 ) -> Result<Option<Leftover>, Error> {
-    Ok(leftovers(pool, kind, &[sought]).await?.pop().flatten())
+    Ok(leftovers(pool, kind, &[sought])
+        .await?
+        .pop()
+        .and_then(|(_, found)| found))
 }
 
-/// The same for many titles, in their order. Each folder is looked at once.
+/// The same for many titles, in their order. Each folder is looked at once. With the TMDB ID
+/// of each, if it is known by now.
 pub async fn leftovers(
     pool: &PgPool,
     kind: &str,
     sought: &[Sought<'_>],
-) -> Result<Vec<Option<Leftover>>, Error> {
-    let none = || sought.iter().map(|_| None).collect();
+) -> Result<Vec<(Option<String>, Option<Leftover>)>, Error> {
+    let none = || sought.iter().map(|_| (None, None)).collect();
     let section = match kind {
         "movie" => "movies",
         "tv" => "tvshows",
@@ -283,16 +284,12 @@ pub async fn leftovers(
                     Some((state?, row))
                 })
                 .collect();
-            summary(found, !sure, target.tmdb)
+            (target.tmdb, summary(found, !sure))
         })
         .collect())
 }
 
-fn summary(
-    mut found: Vec<(Evidence, Row)>,
-    unsure: bool,
-    tmdb: Option<String>,
-) -> Option<Leftover> {
+fn summary(mut found: Vec<(Evidence, Row)>, unsure: bool) -> Option<Leftover> {
     let state = found.iter().map(|(state, _)| *state).max()?;
     found.retain(|(of, _)| *of == state);
     let mut folders: Vec<Value> = found
@@ -310,7 +307,6 @@ fn summary(
             .collect(),
         folders,
         unsure,
-        tmdb: tmdb.filter(|_| !unsure),
     })
 }
 

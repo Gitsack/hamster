@@ -4,17 +4,15 @@ use super::*;
 use hamster_discovery::{ListVideo, new_movies};
 use hamster_imports::{Leftover, Sought, leftovers};
 
-#[derive(Default)]
-pub(super) enum Look {
-    #[default]
-    InLibrary,
-    /// Nothing is left of it, so it is requested as usual.
-    Clear,
-    Left(Leftover),
+pub(super) struct Look {
+    /// Asked from TMDB if the list has only an IMDb ID.
+    pub tmdb: Option<String>,
+    /// None if nothing is left of it, so it is requested as usual.
+    pub left: Option<Leftover>,
 }
 
-/// One answer per movie. This reads the disk and may ask TMDB, so no transaction is open.
-pub(super) async fn look(pool: &PgPool, items: &[ListVideo]) -> Result<Vec<Look>, Error> {
+/// One answer per movie, or None if the library has it. This reads the disk and may ask TMDB, so no transaction is open.
+pub(super) async fn look(pool: &PgPool, items: &[ListVideo]) -> Result<Vec<Option<Look>>, Error> {
     let new = new_movies(pool, items).await?;
     let sought: Vec<_> = new
         .iter()
@@ -27,12 +25,12 @@ pub(super) async fn look(pool: &PgPool, items: &[ListVideo]) -> Result<Vec<Look>
             ..Default::default()
         })
         .collect();
-    let mut looks: Vec<Look> = items.iter().map(|_| Look::InLibrary).collect();
-    for (n, found) in new
+    let mut looks: Vec<_> = items.iter().map(|_| None).collect();
+    for (n, (tmdb, left)) in new
         .into_iter()
         .zip(leftovers(pool, "movie", &sought).await?)
     {
-        looks[n] = found.map_or(Look::Clear, Look::Left);
+        looks[n] = Some(Look { tmdb, left });
     }
     Ok(looks)
 }

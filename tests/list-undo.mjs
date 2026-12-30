@@ -222,6 +222,20 @@ export async function checkListUndo(api, db, env, viewer, admin) {
     const { rows } = await db.query("SELECT id FROM movies WHERE imdb_id='tt910015'")
     assert.equal(await question(rows[0].id), null)
     await clear()
+    // Both on one list. The file goes to the film it belongs to.
+    result = await sync('imdb', [comet, twin])
+    assert.deepEqual([result.itemsAdded, held(result)], [2, ['Paper Comet present sure']])
+    const both = await add()
+    const entries = await db.query(
+      'SELECT tmdb_id,requested,has_file FROM movies WHERE root_folder_id=$1 AND title=$2 ORDER BY 1',
+      [root, 'Paper Comet']
+    )
+    assert.deepEqual(entries.rows, [
+      { tmdb_id: comet[0], requested: false, has_file: true },
+      { tmdb_id: twin[0], requested: true, has_file: false },
+    ])
+    await undo(both)
+    await clear()
     // IMDb often has another title. The film is still the same, and so is its entry later on.
     const renamed = [comet[0], 'La comete de papier', 2018]
     result = await sync('imdb', [renamed])
