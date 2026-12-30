@@ -34,6 +34,9 @@ fn words(text: &str) -> impl Iterator<Item = (String, Range<usize>)> {
 
 /// The kind of poor source that a name states. Expects `.` in place of `_`.
 pub(super) fn poor_source(name: &str, title: &Title) -> Option<&'static str> {
+    if let Some(label) = saved(name) {
+        return Some(label);
+    }
     let name = without_group(without_extension(name));
     let known = title.find(name);
     // A film may be called "Telecine". Look at both sides of its title.
@@ -44,7 +47,48 @@ pub(super) fn poor_source(name: &str, title: &Title) -> Option<&'static str> {
     sides
         .into_iter()
         .find_map(compound)
-        .or_else(|| short(tail(name, known.map(|at| at.end))))
+        .or_else(|| short(tail(name, known.as_ref().map(|at| at.end))))
+        .or_else(|| squeezed(name, known.map(|at| at.end)))
+}
+
+/// The text that Hamster saves for the quality of a file, such as "CAM 1080p". It has no title.
+fn saved(text: &str) -> Option<&'static str> {
+    let label = re!(r" (2160p|1080p|720p|480p)$").replace(text, "");
+    [
+        "CAM",
+        "TELESYNC",
+        "TELECINE",
+        "SCREENER",
+        "WORKPRINT",
+        "R5",
+        "DUBBED CAM",
+    ]
+    .into_iter()
+    .find(|known| *known == label)
+}
+
+const SEPARATORS: [char; 8] = ['.', ' ', '-', '(', ')', '[', ']', '+'];
+
+/// A tag that stands alone where a longer title could also be: between the title of the library
+/// and the year, or between the number of an episode and the format.
+fn squeezed(name: &str, title_end: Option<usize>) -> Option<&'static str> {
+    let rest = &name[title_end.unwrap_or_default()..];
+    let format = format_start(rest).unwrap_or(rest.len());
+    if let Some(at) = episode(rest) {
+        let gap = rest.get(at.end..format)?.trim_matches(SEPARATORS);
+        // An episode can be called "Cam", so expect a tag in capitals and no source that
+        // contradicts it. At the very end TS is a file extension.
+        let tag = ["CAM", "TS", "TC", "SCR", "R5"].contains(&gap)
+            && !(gap == "TS" && rest.ends_with("TS"));
+        let source = clean_source(&rest[at.end..]) || re!(r"\b[hp]dtv\b").is_match(rest);
+        return if tag && !source { short(gap) } else { None };
+    }
+    title_end?;
+    let gap = &rest[..last_year(&rest[..format])?.start];
+    let gap = gap.trim_matches(SEPARATORS);
+    let tag = re!(r"^(cam|ts|tc|scr|r5)$").is_match(gap);
+    // The source follows the year, so read both together.
+    tag.then(|| short(&format!("{gap}.{}", &rest[format..])))?
 }
 
 /// `.ts` is a recording of a broadcast when the name already states a source or codec, or
@@ -80,28 +124,44 @@ fn without_group(name: &str) -> &str {
     }
 }
 
+/// The number of an episode. Its title follows.
+fn episode(text: &str) -> Option<Range<usize>> {
+    re!(r"\bs\d{1,3}(?:[ .-]?e\d{1,4})+\b|\b\d{1,2}x\d{2,3}\b")
+        .find(text)
+        .map(|m| m.range())
+}
+fn format_start(text: &str) -> Option<usize> {
+    re!(
+        r"\b(2160p|1080[pi]|720p|576p|480p|4k|uhd|web[ .-]?(dl|rip)|blu[ .-]?ray|b[dr]rip|hdtv|dvdrip|[xh][ .]?26[45]|hevc|xvid)\b"
+    )
+    .find(text)
+    .map(|m| m.start())
+}
+fn last_year(text: &str) -> Option<Range<usize>> {
+    re!(r"\b(19|20)\d{2}\b")
+        .find_iter(text)
+        .last()
+        .map(|m| m.range())
+}
+/// A source that a recording from a cinema does not have.
+fn clean_source(tail: &str) -> bool {
+    re!(r"\b(web([ .-]?(dl|rip))?|blu[ .-]?ray|b[dr][ .-]?rip|remux)\b").is_match(tail)
+}
+
 /// The part after the title, where tags are. Without a year or a resolution there is no way
 /// to tell them apart, so the whole name counts.
 fn tail(name: &str, title_end: Option<usize>) -> &str {
     let start = title_end.unwrap_or_default();
     let rest = &name[start..];
-    let format = re!(
-        r"\b(2160p|1080[pi]|720p|576p|480p|4k|uhd|web[ .-]?(dl|rip)|blu[ .-]?ray|b[dr]rip|hdtv|dvdrip|[xh][ .]?26[45]|hevc|xvid)\b"
-    )
-    .find(rest)
-    .map(|m| m.start());
-    if let Some(episode) = re!(r"\bs\d{1,3}[ .-]?e\d{1,4}\b|\b\d{1,2}x\d{2,3}\b").find(rest) {
-        // The title of the episode follows its number.
+    let format = format_start(rest);
+    if let Some(number) = episode(rest) {
         return match format {
-            Some(at) if at >= episode.end() => &rest[at..],
+            Some(at) if at >= number.end => &rest[at..],
             _ => "",
         };
     }
     // A title can hold a year too, so the last one before the format is the release year.
-    let year = re!(r"\b(19|20)\d{2}\b")
-        .find_iter(&rest[..format.unwrap_or(rest.len())])
-        .last()
-        .map(|m| m.end());
+    let year = last_year(&rest[..format.unwrap_or(rest.len())]).map(|at| at.end);
     match year.or(if title_end.is_some() { None } else { format }) {
         Some(at) => &rest[at..],
         None => rest,
@@ -124,14 +184,18 @@ fn short(tail: &str) -> Option<&'static str> {
     // SC and TC side by side are simplified and traditional Chinese subtitles.
     let chinese: &Regex = re!(r"\b(sc[ .&+_-]+tc|tc[ .&+_-]+sc)\b");
     let tail = chinese.replace_all(tail, "");
-    first!(&tail,
+    let found = first!(&tail,
     r"\bcam\b"=>"CAM",
     r"\bts\b"=>"TELESYNC",
-    r"\btc\b"=>"TELECINE",
     r"\bscr(eener)?\b"=>"SCREENER",
     r"\br5\b"=>"R5",
-    r"\bline([\s._-]?audio)?\b|\bclean(ed)?[\s._-]?audio\b|\bcleaned\b"=>"DUBBED CAM",
-    )
+    r"\b(line|clean(ed)?)[\s._-]?audio\b|\bcleaned\b"=>"DUBBED CAM",
+    );
+    // TC is also traditional Chinese, and Line a word. Alone they do not outweigh a stated source.
+    found.or_else(|| {
+        (!clean_source(&tail))
+            .then(|| first!(&tail, r"\btc\b"=>"TELECINE", r"\bline\b"=>"DUBBED CAM"))?
+    })
 }
 
 #[cfg(test)]
@@ -234,6 +298,112 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_tag_can_stand_between_the_title_and_the_year() {
+        for (name, label) in [
+            ("North.Harbor.CAM.2026.1080p.x264-GRP", Some("CAM")),
+            ("North.Harbor.TS.2026.1080p.x264-GRP", Some("TELESYNC")),
+            ("North Harbor cam (2026) 1080p", Some("CAM")),
+            ("North.Harbor.CAM.2026.1080p.WEB-DL.H.264-GRP", Some("CAM")),
+            // Longer titles, here of another film or with a subtitle.
+            (
+                "North.Harbor.The.Last.Cam.2026.1080p.WEB-DL.H.264-GRP",
+                None,
+            ),
+            ("North.Harbor.Line.2026.1080p.WEB-DL.H.264-GRP", None),
+        ] {
+            assert_eq!(read_for("North Harbor", name), label, "{name}");
+        }
+        for (title, name, label) in [
+            ("The Harbor Cam", "The.Harbor.Cam.2026.1080p.x264-GRP", None),
+            ("Cam", "Cam.2018.1080p.x264-GRP", None),
+            ("Cam", "Cam.CAM.2018.1080p.x264-GRP", Some("CAM")),
+        ] {
+            assert_eq!(read_for(title, name), label, "{name}");
+        }
+        // Without the title it could be its last word.
+        assert_eq!(read("The.Harbor.Cam.2026.1080p.x264-GRP"), None);
+    }
+
+    #[test]
+    fn a_lone_tc_or_line_does_not_outweigh_a_stated_source() {
+        for name in [
+            "North.Harbor.2026.1080p.WEB-DL.TC.H.264-GRP",
+            "North.Harbor.2026.TC.1080p.WEBRip.x264-GRP",
+            "North.Harbor.2026.1080p.BluRay.TC.x264-GRP",
+            "North.Harbor.2026.LiNE.1080p.BluRay.x264-GRP",
+            "North.Harbor.2026.1080p.WEB-DL.LINE.H.264-GRP",
+        ] {
+            assert_eq!(read(name), None, "{name}");
+            assert_eq!(read_for("North Harbor", name), None, "{name}");
+        }
+        for (name, label) in [
+            ("North.Harbor.2026.1080p.WEB-DL.CAM.TC-GRP", "CAM"),
+            (
+                "North.Harbor.2026.1080p.WEB-DL.TS.LiNE.x264-GRP",
+                "TELESYNC",
+            ),
+            ("North.Harbor.2026.1080p.WEB-DL.HDTC.x264-GRP", "TELECINE"),
+            (
+                "North.Harbor.2026.1080p.WEB-DL.Line.Audio-GRP",
+                "DUBBED CAM",
+            ),
+            ("North.Harbor.2026.1080p.HDTV.TC.x264-GRP", "TELECINE"),
+            // The title is no source.
+            ("Web.Harbor.2026.1080p.TC.x264-GRP", "TELECINE"),
+        ] {
+            assert_eq!(read(name), Some(label), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_tag_right_after_the_episode_number() {
+        for (name, label) in [
+            ("North.Harbor.S01E02.CAM.1080p.x264-GRP", Some("CAM")),
+            ("North.Harbor.S01E02.CAM.1080p", Some("CAM")),
+            ("North.Harbor.S01E02.TS.1080p.x264-GRP", Some("TELESYNC")),
+            ("North.Harbor.S01E02E03.CAM.1080p.x264-GRP", Some("CAM")),
+            // A file extension, a title, or next to a source that contradicts it.
+            ("North.Harbor.S01E02.TS", None),
+            ("North.Harbor.S01E02.Cam.1080p.x264-GRP", None),
+            ("North.Harbor.S01E02.CAM.1080p.WEB-DL.H.264-GRP", None),
+            ("North.Harbor.S01E02E03.The.Cam.1080p.x264-GRP", None),
+        ] {
+            assert_eq!(read(name), label, "{name}");
+            assert_eq!(read_for("North Harbor", name), label, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_group_can_look_like_a_season() {
+        for (name, label) in [
+            ("North.Harbor.2026.1080p.WEB-DL.H.264-S8", None),
+            ("North.Harbor.2026.CAM.1080p.x264-S8", Some("CAM")),
+        ] {
+            assert_eq!(read(name), label, "{name}");
+        }
+    }
+
+    /// Hamster saves the quality of a file as such a text and scores it again later.
+    #[test]
+    fn a_saved_quality_keeps_its_source() {
+        for label in [
+            "CAM",
+            "TELESYNC",
+            "TELECINE",
+            "SCREENER",
+            "WORKPRINT",
+            "R5",
+            "DUBBED CAM",
+        ] {
+            assert_eq!(read(label), Some(label));
+            assert_eq!(read(&format!("{label} 1080p")), Some(label));
+        }
+        for name in ["Web 1080p", "1080p", "Cam 1080p"] {
+            assert_eq!(read(name), None, "{name}");
+        }
     }
 
     /// What a name cannot settle.
