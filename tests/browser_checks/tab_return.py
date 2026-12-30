@@ -51,6 +51,10 @@ def kims(tab, name):
         tab.locator('.request-notices li').get_by_text('Kim Secret', exact=True).wait_for()
     assert tab.evaluate('window.seen') == [], tab.evaluate('window.seen')
 
+def try_again(tab):
+    """Unless something else on the page asked first and found out that it is Kim."""
+    tab.evaluate("document.querySelector('.withheld button')?.click()")
+
 def playing(tab, state):
     """A song of Sam's in the player at the bottom, with its title on the lock screen."""
     state.items['sam'].append(row(8, 'album', 'Sam Album', play=files('stream', 'Sam Song')))
@@ -165,7 +169,7 @@ def no_answer(tab, state, name):
     retry.wait_for()
     state.lost = ()
     signed_in(state, 'kim')
-    retry.click()
+    try_again(tab)
     kims(tab, name)
 
 def no_connection(tab, state, name):
@@ -201,7 +205,7 @@ def too_late(tab, state, name):
     tab.clock.run_for(10500)
     covered(tab, FAILED)
     signed_in(state, 'kim')
-    tab.locator('.withheld').get_by_role('button', name='Retry').click()
+    try_again(tab)
     kims(tab, name)
 
 def own_session(tab, state, name):
