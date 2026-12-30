@@ -384,6 +384,41 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn a_missing_source_ranks_last_within_its_quality() {
+        let items: Vec<_> = [4, 5, 7, 8]
+            .map(|id| json!({"id":id,"allowed":true}))
+            .into();
+        let p = json!({"items":items,"requirements":{"preferredAudioCodecs":["Atmos"]}});
+        let check = |rest: &str| {
+            let name = format!("North.Harbor.2026.{rest}-GRP");
+            evaluate_release(&name, "movies", 0, &p, &[])
+        };
+        let score = |rest: &str| check(rest)["score"].as_i64().unwrap();
+        let bare = "1080p.Atmos.TrueHD.7.1.DV.10bit.PROPER.MULTi.x265";
+        assert!(score(bare) < score("1080p.WEBRip.x264"));
+        assert!(score("1080p.x264") > score("1080p.HDTV.Atmos.7.1.x264"));
+        assert!(score("2160p.x265") > score("1080p.WEB-DL.Atmos.7.1.x264"));
+        let row = check("1080p.HDRip.x264");
+        assert_eq!(row["accepted"], true);
+        assert_eq!(
+            row["notes"],
+            json!(["Source not stated. Ranked below releases that name Web as their source."])
+        );
+        assert!(
+            check("720p.x264")["notes"][0]
+                .as_str()
+                .unwrap()
+                .contains("name HDTV")
+        );
+        for stated in ["1080p.WEB.x264", "1080p.AMZN.x264", "1080p.HDTV.x264"] {
+            assert_eq!(check(stated)["notes"], json!([]), "{stated}");
+        }
+        // Music and books have no such source.
+        let song = json!({"items":[{"id":1,"allowed":true}]});
+        let row = evaluate_release("Artist.Album.FLAC", "music", 0, &song, &[]);
+        assert_eq!((&row["score"], &row["notes"]), (&json!(1000), &json!([])));
+    }
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL with the Hamster schema"]
     async fn new_titles_get_the_saved_or_first_compatible_profile() {

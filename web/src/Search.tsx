@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import type { Api } from './api'
 import type { Target } from './types'
+import { ReleaseNotes } from './ReleaseNotes'
 import './search.css'
 
 type Props = {
@@ -40,6 +41,7 @@ type Release = {
   customFormats?: { name: string; score: number }[]
   accepted?: boolean
   rejections?: string[]
+  notes?: string[]
 }
 type Show = {
   seasons: {
@@ -530,6 +532,7 @@ export default function Search({
                                 {reason}
                               </p>
                             ))}
+                            <ReleaseNotes notes={r.notes} />
                           </div>
                         )}
                       </div>
@@ -814,6 +817,7 @@ function BestMatch({
             <span>{size(proposal.release.size)}</span>
             <span>{proposal.release.indexer}</span>
           </p>
+          <ReleaseNotes notes={proposal.release.notes} />
           {proposal.skippedIndexers.length > 0 && (
             <p>Unavailable · {proposal.skippedIndexers.join(', ')}</p>
           )}

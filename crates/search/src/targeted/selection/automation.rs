@@ -2,6 +2,8 @@
 //! survive server restarts. Only opaque, short-lived tickets can be dispatched.
 use super::*;
 use serde::Serialize;
+#[cfg(test)]
+mod unstated_source_tests;
 mod wanted;
 
 const CONFIG: &str = "searchAutomation";
@@ -972,3 +974,6 @@ async fn scheduler_respects_consent_history_and_upgrade_cutoff() -> Result<(), s
     task.abort();
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) mod picks;
