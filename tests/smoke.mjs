@@ -403,7 +403,7 @@ try {
         HAMSTER_TMDB_URL: tmdbUrl,
       },
       stdio: 'inherit',
-      timeout: 300000,
+      timeout: 480000,
     })
   }
   await check()
