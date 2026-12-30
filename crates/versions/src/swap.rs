@@ -1,6 +1,6 @@
 //! Swap a single secondary with its primary, in place. The version slot keeps
 //! its label and profile, preventing a second encode of the promoted copy.
-//! Its rollback envelope stores the primary-only quality field alongside the
+//! Its rollback envelope stores the primary-only quality fields alongside the
 //! original JSON and associates it with the specific promoted file.
 use super::*;
 use sqlx::Row;
@@ -170,6 +170,7 @@ async fn swap(pool: PgPool, show: Option<Uuid>, body: Confirm) -> Reply {
         UPDATE {table} f SET relative_path=v.relative_path,size_bytes=v.size_bytes,
             media_info=CASE WHEN NOT $3 THEN v.media_info WHEN (v.media_info->>'is_null')::boolean THEN NULL ELSE v.media_info->'info' END,
             quality=CASE WHEN $3 THEN v.media_info->>'quality' END,
+            quality_origin=CASE WHEN $3 THEN nullif((v.media_info->'origin')::jsonb,'null') END,
             version_label=CASE WHEN NOT $3 THEN v.label END,updated_at=now()
         FROM media_versions v WHERE f.id=$1 AND v.id=$2
             AND (NOT $3 OR (v.media_info->>'file'=f.id::text AND v.media_info->>'promoted'=f.relative_path))
@@ -177,7 +178,7 @@ async fn swap(pool: PgPool, show: Option<Uuid>, body: Confirm) -> Reply {
     ), secondary_change AS (
         UPDATE media_versions v SET relative_path=f.relative_path,size_bytes=f.size_bytes,
             media_info=CASE WHEN $3 THEN f.media_info ELSE json_build_object('file',f.id,'promoted',v.relative_path,
-                'quality',f.quality,'info',f.media_info,'is_null',f.media_info IS NULL,'encoder',v.encoder) END,
+                'quality',f.quality,'origin',f.quality_origin,'info',f.media_info,'is_null',f.media_info IS NULL,'encoder',v.encoder) END,
             encoder=CASE WHEN $3 THEN v.media_info->>'encoder' ELSE 'rust-original' END,updated_at=now()
         FROM {table} f JOIN primary_change p ON f.id=p.id WHERE v.id=$2 RETURNING v.id
     ) SELECT count(*) FROM secondary_change"))

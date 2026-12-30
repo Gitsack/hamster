@@ -15,6 +15,7 @@ type Props = {
   path?: string
   size?: number | string
   info?: string
+  quality?: ReactNode
   download?: string
   actions?: ReactNode
   remove?: () => void
@@ -27,6 +28,7 @@ export function FileRow({
   path,
   size,
   info,
+  quality,
   download,
   actions,
   remove,
@@ -44,6 +46,7 @@ export function FileRow({
         {size != null && <span>{fileSize(size)}</span>}
         {path && <code title={path}>{path}</code>}
         {info && <p title={info}>{info}</p>}
+        {quality}
       </div>
       {(download || actions || remove) && (
         <>

@@ -1,0 +1,17 @@
+.file-quality {
+  flex: 0 0 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  font-size: 12px;
+}
+.file-description .file-quality-value {
+  color: var(--ink);
+  font-weight: 550;
+}
+.file-description .file-quality code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

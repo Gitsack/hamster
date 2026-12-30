@@ -58,6 +58,12 @@ The worker skips a library folder whose storage is stalled, unreadable or appare
 
 The worker copies the original into a staging file, rechecks source identity and queue state, and uses the same no-overwrite publication and database transaction as manual copying. It never removes the download. Unmatched records stay pending. These checks rely on the client’s completion report and catalog IDs and do not inspect the actual media content.
 
+## Recorded quality
+
+Importing a movie or episode saves the quality stated by its release name, because the library file is renamed. The download linked to the file supplies that name, including season packs. If it does not state a source, the original file name is used when that one does. **Link in place** uses the file name only. **Files** shows the result with the name it was read from. Nothing is measured, and a name without a source keeps only its resolution, such as `1080p`.
+
+Files imported before this was added, and names that state neither, have no recorded quality. The saved quality also fills `{quality}` in naming patterns, the storage report, and the comparison used when a profile allows upgrades.
+
 ## Background scans and completed transfers
 
 **Check in background** scans the selected registered root and **Check all folders** queues up to 100 roots. They update `scan_status` and `last_scanned_at` on each root. Counts are temporary summaries held by the server process. Use **Scan folder** to see current suggestions. Scans never attach guessed files or create new catalog titles.

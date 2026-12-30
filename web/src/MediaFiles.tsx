@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileRow } from './FileRow'
+import { FileQuality, type QualityOrigin } from './FileQuality'
 import { FileRemoval } from './FileRemoval'
 import type { Api } from './api'
 import type { ItemDetail, Section } from './types'
@@ -14,7 +15,15 @@ type Props = {
   section: Section
   refresh: () => void
 }
-type Link = { id: string; episodeId?: string; label?: string; path: string; size?: number | string }
+type Link = {
+  id: string
+  episodeId?: string
+  label?: string
+  path: string
+  size?: number | string
+  quality?: string | null
+  origin?: QualityOrigin | null
+}
 
 export default function MediaFiles({ admin, item, request, writable, section, refresh }: Props) {
   const [review, setReview] = useState<Link>()
@@ -40,6 +49,12 @@ export default function MediaFiles({ admin, item, request, writable, section, re
           path={primary.path}
           size={primary.size}
           info={description ?? undefined}
+          quality={
+            <FileQuality
+              quality={item.movieFile?.quality}
+              origin={item.movieFile?.qualityOrigin}
+            />
+          }
           download={item.downloadUrl}
         />
       )}
@@ -61,6 +76,7 @@ export default function MediaFiles({ admin, item, request, writable, section, re
             size={file.size ?? (file.id === primary?.id ? primary.size : undefined)}
             path={file.path}
             info={file.id === primary?.id ? (description ?? undefined) : undefined}
+            quality={<FileQuality quality={file.quality} origin={file.origin} />}
             download={'/api/v1/files/' + kind + '/' + encodeURIComponent(file.id) + '/download'}
             remove={
               writable

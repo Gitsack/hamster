@@ -139,14 +139,16 @@ try {
           UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename=$1
           ORDER BY 1, 2`, [table])
       ).rows
-    const added = ['user_watched', 'problem_reports', 'webhooks', 'notification_providers']
+    const added = ['user_watched', 'problem_reports', 'webhooks', 'notification_providers', 'movie_files', 'episode_files']
     const addedSchema = async () => Promise.all(added.map(tableDefinition))
     const expectedSchema = await addedSchema()
     assert.ok(expectedSchema.every((rows) => rows.length > 10))
     const dropAdded = () =>
       fresh.query(`DROP TABLE user_watched, problem_reports;
         ALTER TABLE webhooks DROP COLUMN on_problem_reported;
-        ALTER TABLE notification_providers DROP COLUMN on_problem_reported`)
+        ALTER TABLE notification_providers DROP COLUMN on_problem_reported;
+        ALTER TABLE movie_files DROP COLUMN quality_origin;
+        ALTER TABLE episode_files DROP COLUMN quality_origin`)
     await dropAdded()
     run('--check', 0)
     await fresh.query('DROP TABLE hamster_sessions')

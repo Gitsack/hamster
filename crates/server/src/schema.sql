@@ -217,7 +217,8 @@ CREATE TABLE public.episode_files (
     date_added timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone,
-    version_label character varying(64)
+    version_label character varying(64),
+    quality_origin jsonb
 );
 CREATE TABLE public.episodes (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
@@ -366,7 +367,8 @@ CREATE TABLE public.movie_files (
     date_added timestamp with time zone,
     created_at timestamp with time zone NOT NULL,
     updated_at timestamp with time zone,
-    version_label character varying(64)
+    version_label character varying(64),
+    quality_origin jsonb
 );
 CREATE TABLE public.movies (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
