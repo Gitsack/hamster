@@ -47,7 +47,11 @@ def check_pause_episodes(page):
                 text = row(name).get_by_text(rest)
                 assert text.count() == 1 and text.is_visible(), (stage, width, code)
                 if f'e{n}' in paused:
-                    row(name).get_by_text(f'Automatic retries paused for {code} by Sam').wait_for()
+                    # The pause outlasts a release sent by hand, and does not prevent one.
+                    notice = row(name).locator('.activity-retries p').inner_text()
+                    assert notice.startswith('Automatic retries stay paused until you resume. You can still choose a release. '
+                                             f'Paused for {code} by Sam, '), (stage, width, notice)
+                    assert row(name).get_by_text('Choose a release', exact=True).is_enabled()
                     assert button('Resume retries · ' + name).count() == 1
                     assert not button('Pause retries · ' + name).count()
                     continue

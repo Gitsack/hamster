@@ -179,8 +179,12 @@ def check_pause_retries(page):
     said = 'Automatic retries paused for Harbor Lights. Other titles continue.'
     page.get_by_role('status').get_by_text(said, exact=True).wait_for()
     page.wait_for_function("document.activeElement.textContent.startsWith('Automatic retries paused')")
-    row('Harbor Lights').get_by_text('Automatic retries paused').wait_for()
+    notice = row('Harbor Lights').locator('.activity-retries p')
+    notice.wait_for()
+    assert notice.inner_text().startswith(
+        'Automatic retries stay paused until you resume. You can still choose a release. Paused by Sam, '), notice.inner_text()
     # Choosing by hand is still offered, and the other title is untouched.
+    assert row('Harbor Lights').get_by_text('Choose a release', exact=True).is_enabled()
     assert row('Harbor Lights').locator('.activity-swap').is_enabled()
     assert button('Pause retries · Harbor Lights').count() == 0
     # One episode, and its running job is named.
@@ -193,6 +197,11 @@ def check_pause_retries(page):
     stalled = page.locator('.activity-transfer').filter(has_text='Silver Coast')
     stalled.get_by_text('No progress for 2 hours. No peer is sending data.').wait_for()
     assert 'running' not in stalled.inner_text() and 'continue' not in stalled.inner_text()
+    # It keeps its place in the queue, so its row offers a replacement and no choice of release.
+    said = stalled.locator('.activity-retries p').inner_text()
+    assert said.startswith('Automatic retries stay paused until you resume. You can still block this one and try another. '
+                           'Paused for S01E02 by Sam, '), said
+    assert 'hoose a release' not in stalled.inner_text() and stalled.locator('.activity-swap').is_enabled()
     for width, most in ((1280, 40), (1024, 60)):
         page.set_viewport_size(dict(width=width, height=844))
         for title in ('Silver Coast', 'Harbor Lights'):

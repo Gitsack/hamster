@@ -475,11 +475,13 @@ export function EntryRow({
         <div className="activity-retries">
           <TimerOff />
           <p>
-            <strong>Automatic retries paused</strong>
-            {row.episodeId && episodeCode(row.media) && ' for ' + episodeCode(row.media)} by{' '}
-            {row.retries.by},{' '}
-            {formatDate(row.retries.at, 'relative')}. Hamster sends no other release of this{' '}
-            {row.episodeId ? 'episode' : 'title'} until you resume or choose one.
+            <strong>Automatic retries stay paused until you resume.</strong>{' '}
+            {/* Sending one by hand does not end the pause. Name what this row offers for it. */}
+            {failed
+              ? 'You can still choose a release.'
+              : 'You can still block this one and try another.'}{' '}
+            Paused{row.episodeId && episodeCode(row.media) && ' for ' + episodeCode(row.media)} by{' '}
+            {row.retries.by}, {formatDate(row.retries.at, 'relative')}.
             {row.episodeId && ' ' + otherEpisodes}
             {row.retries.running && ' ' + untouched(row.retries.running)}
           </p>
