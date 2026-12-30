@@ -24,7 +24,8 @@ type Props = {
   view: TextView
   request: Api
   start?: string
-  save: (percent: number, place: string, ended: boolean) => void
+  /** `turned` is when the reader got to this place, which may be long before it is saved. */
+  save: (percent: number, place: string, ended: boolean, turned: number) => void
   controls: boolean
   toggle: () => void
   contents: boolean
@@ -230,10 +231,13 @@ export default function EpubBook(props: Props) {
   const percent = ended ? 100 : Math.min(99, Math.floor(exact))
 
   const saved = useRef(placeText(place))
+  const reached = useRef({ text: saved.current, turned: Date.now() })
   const wanted = useRef<() => void>(undefined)
   useEffect(() => {
     // Late pictures or a smaller window can take back that the last page was reached.
     const text = placeText(place)
+    if (reached.current.text !== text) reached.current = { text, turned: Date.now() }
+    const { turned } = reached.current
     const state = text + (ended ? ' ended' : '')
     if (shown === undefined || saved.current === state) return
     const write = () => {
@@ -241,7 +245,7 @@ export default function EpubBook(props: Props) {
       saved.current = state
       const begun = place.chapter > 0 || place.offset > 0
       // The first and the last page leave nothing to continue.
-      save(Math.max(1, percent), text, ended || !begun)
+      save(Math.max(1, percent), text, ended || !begun, turned)
     }
     wanted.current = write
     const timer = setTimeout(write, 300)

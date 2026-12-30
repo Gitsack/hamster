@@ -5,6 +5,7 @@ import { CatalogCover } from './CatalogCover'
 import { DetailStrip } from './DetailStrip'
 import Subtitles from './Subtitles'
 import { browserProbe, decodable } from './playable'
+import { ApiError } from './apiError'
 import { isRemoteArtwork } from './artwork'
 import { chapterAt, chapterEnded, nextChapter, previousChapter } from './chapters'
 import { clock } from './clock'
@@ -91,7 +92,8 @@ function historyFor(
     start: number,
     transcode: boolean,
     duration?: number,
-    place?: string
+    place?: string,
+    turned?: number
   ) => void
 ) {
   const key = 'hamster.playback.v1.' + userId
@@ -200,10 +202,23 @@ function historyFor(
       })
       if (JSON.stringify(recent) !== before) save()
     },
+    /** The server refused this place, because it was cleared after the reader got there. */
+    drop(src: string, place?: string) {
+      recent = recent.filter((b) => b.src !== src || b.place !== place)
+      save()
+    },
     played(src: string) {
       held.delete(src)
     },
-    mark(src: string, start: number, transcode: boolean, total = 0, ended = false, place?: string) {
+    mark(
+      src: string,
+      start: number,
+      transcode: boolean,
+      total = 0,
+      ended = false,
+      place?: string,
+      turned?: number
+    ) {
       if (!validPath(src) || !Number.isFinite(start) || (!ended && start < 1)) return
       if (held.has(src)) return
       // The server applies the same rule to mark a movie or episode as watched.
@@ -213,7 +228,7 @@ function historyFor(
       if (!finished) recent.unshift({ src, start, transcode, updated: Date.now(), place })
       recent = recent.slice(0, 50)
       // A file that breaks off early is over, but it was not watched.
-      publish(src, finished && !watched ? 0 : start, transcode, total || undefined, place)
+      publish(src, finished && !watched ? 0 : start, transcode, total || undefined, place, turned)
       // Finishing a book must not drop a queue of music.
       if (finished && saved?.tracks.at(-1)?.src === src && saved.index === saved.tracks.length - 1)
         saved = undefined
@@ -259,39 +274,56 @@ export function Playback({
   const cache = useQueryClient()
   const send = useRef(sync)
   send.current = sync
+  const [, redraw] = useState(0)
   const [journal] = useState(() => {
     // Coalesce slow writes, retaining the final position after pause or completion.
     const pending = new Map<
       string,
-      { start: number; transcode: boolean; duration?: number; place?: string }
+      { start: number; transcode: boolean; duration?: number; place?: string; turned?: number }
     >()
+    // Clearings of a place in an EPUB on any device, as this one heard of them. A page turned
+    // before that must not bring the place back, however late its save arrives.
+    const clearings = new Map<string, { id: string; at: number }>()
     let writing = false
     async function flush() {
       writing = true
       while (pending.size) {
-        const [src, mark] = pending.entries().next().value!
+        const [src, { turned, ...mark }] = pending.entries().next().value!
         pending.delete(src)
+        const clearing = clearings.get(src)
+        if (turned && clearing && turned <= clearing.at) {
+          journal.drop(src, mark.place)
+          redraw((n) => n + 1)
+          continue
+        }
+        const known = turned ? { known: clearing?.id ?? '' } : {}
         const [, , , , kind, id] = src.split('/')
         try {
           if (send.current) {
-            await send.current('user/resume', { userId, kind, id, ...mark }, undefined, 'PUT')
+            await send.current('user/resume', { userId, kind, id, ...mark, ...known }, undefined, 'PUT')
             const watched = !!mark.duration && mark.start >= mark.duration * 0.9
             // Only a finished episode changes what comes next.
             void cache.invalidateQueries({ queryKey: ['resume', userId], exact: !watched })
             if (watched)
               void cache.invalidateQueries({ queryKey: ['watched', userId] })
           }
-        } catch {
+        } catch (error) {
           /* Local history works when the server is unreachable. */
+          if (!turned || !(error instanceof ApiError) || error.status !== 409) continue
+          const { cleared, age } = error.body as { cleared: string; age: number }
+          clearings.set(src, { id: cleared, at: Date.now() - age })
+          // Judge it again, unless the reader has moved on.
+          if (!pending.has(src)) pending.set(src, { turned, ...mark })
         }
       }
       writing = false
     }
-    return historyFor(userId, (src, start, transcode, duration, place) => {
+    const journal = historyFor(userId, (src, start, transcode, duration, place, turned) => {
       if (!send.current || !/\/[0-9a-f-]{36}$/i.test(src)) return
-      pending.set(src, { start, transcode, duration, place })
+      pending.set(src, { start, transcode, duration, place, turned })
       if (!writing) void flush()
     })
+    return journal
   })
   const [restore, setRestore] = useState(journal.saved)
   const { data: positions, isError: unknownPositions } = useQuery({
@@ -308,7 +340,6 @@ export function Playback({
   useEffect(() => {
     if (positions) journal.reconcile(positions)
   }, [positions, journal])
-  const [, redraw] = useState(0)
   function forget(src: string) {
     journal.remove(src)
     redraw((n) => n + 1)
@@ -684,9 +715,9 @@ export function useBookmark(file: string) {
     page: mark?.place ? undefined : mark?.start,
     place: mark?.place,
     /** The same for an EPUB, whose pages depend on the screen and the text size. */
-    savePlace: (percent: number, place: string, ended: boolean) => {
+    savePlace: (percent: number, place: string, ended: boolean, turned: number) => {
       journal.played(src)
-      journal.mark(src, percent, false, 100, ended, place)
+      journal.mark(src, percent, false, 100, ended, place, turned)
     },
     // The first and the last page leave nothing to continue.
     save: (page: number, total: number) => {
