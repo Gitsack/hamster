@@ -6,6 +6,7 @@ import {
   ageInDays,
   filterReleases,
   formatAge,
+  releaseTail,
   resolution,
   resolutions,
   sizeLimits,
@@ -129,4 +130,17 @@ test('best match reasons use only reported facts', () => {
     'The indexer did not report grabs',
     'Slow did not answer, so a better release may exist',
   ])
+})
+
+test('the end of a release name is short, starts at a word and is marked as cut', () => {
+  for (const [title, tail] of [
+    ['The.Long.Show.S01E02.1080p.WEB-DL.H264-SINGLE', '…H264-SINGLE'],
+    ['River.2024.1080p.WEB', '…1080p.WEB'],
+    ['Nora Quill - Zinc Tower EPUB-QUIET', '…EPUB-QUIET'],
+    ['River', 'River'],
+    ['River 24', 'River 24'],
+    ['', ''],
+  ])
+    assert.equal(releaseTail(title), tail)
+  assert.equal(releaseTail('x'.repeat(80)), '…' + 'x'.repeat(23))
 })

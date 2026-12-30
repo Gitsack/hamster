@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   ArrowDownToLine,
@@ -13,7 +13,14 @@ import {
 import type { Api } from './api'
 import type { Target } from './types'
 import { ApiError } from './apiError'
-import { formatSize, knownSize, tradeOffs, whyItWins, type Proposal } from './releases'
+import {
+  formatSize,
+  knownSize,
+  releaseTail,
+  tradeOffs,
+  whyItWins,
+  type Proposal,
+} from './releases'
 import { ReleaseMetrics, ReleaseQuality, ReleaseTitle } from './ReleaseFacts'
 
 export type Season = {
@@ -37,6 +44,7 @@ export function BestMatch({
   preference,
   setPreference,
   episodeName,
+  episodeCode,
   onQueued,
   onCompare,
 }: {
@@ -55,10 +63,14 @@ export function BestMatch({
   preference: Preference
   setPreference: (preference: Preference) => void
   episodeName: (id: string) => string | undefined
+  /** Of the given episode, or else of the chosen one. */
+  episodeCode: (id?: string | null) => string | undefined
   onQueued: (title: string) => void
   onCompare: () => void
 }) {
   const [options, setOptions] = useState(false)
+  const nameId = useId()
+  const sendsId = useId()
   // Set when the server knows of a file that the caller did not mention.
   const [owned, setOwned] = useState(false)
   const hasFile = owned || listed
@@ -323,7 +335,7 @@ export function BestMatch({
               .filter(Boolean)
               .join(' · ')}
           </p>
-          <ReleaseTitle title={answer.release.title} />
+          <ReleaseTitle id={nameId} title={answer.release.title} />
           <p className="release-quality">
             <b>{answer.release.score} pts</b>
             <ReleaseQuality release={answer.release} />
@@ -359,13 +371,27 @@ export function BestMatch({
             <p>The new copy waits for manual import. Your existing file stays in place.</p>
           )}
           <div className="best-actions">
-            <button className="primary" disabled={sending} onClick={confirm}>
+            <button
+              className="primary"
+              aria-describedby={nameId + ' ' + sendsId}
+              disabled={sending}
+              onClick={confirm}
+            >
               <ArrowDownToLine />
               {sending ? 'Sending…' : 'Confirm download'}
             </button>
             {compare}
-            <span>
-              Sends to <strong>{answer.client.name}</strong>
+            {/* On a phone the name and the episode have scrolled away by now. The button is
+                described by the full name, so its end is only for the eye. */}
+            <span id={sendsId}>
+              Sends{' '}
+              <strong>
+                {[episodeCode(answer.episodeId), answer.release.quality?.name]
+                  .filter(Boolean)
+                  .map((part) => part + ' · ')}
+                <span aria-hidden="true">{releaseTail(answer.release.title)}</span>
+              </strong>{' '}
+              to <strong>{answer.client.name}</strong>
             </span>
           </div>
         </div>

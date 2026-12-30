@@ -238,3 +238,12 @@ export function tradeOffs({ release, runnerUp, skippedIndexers }: Proposal) {
     notes.push(skippedIndexers.join(', ') + ' did not answer, so a better release may exist')
   return notes
 }
+
+/** The end of a release name, where releases of one title differ. Starts at a whole word. */
+export function releaseTail(title: string) {
+  const words = title.trim().split(/(?<=[._\s])/)
+  let tail = words.pop() ?? ''
+  while (words.length && tail.length < 8) tail = words.pop() + tail
+  if (tail.length > 24) return '…' + tail.slice(-23)
+  return (words.length ? '…' : '') + tail
+}

@@ -331,6 +331,9 @@ export default function Search({
             const e = episodes.find((e) => e.id === id)
             return e && [e.code, e.title].filter(Boolean).join(' ')
           }}
+          episodeCode={(id) =>
+            !id || id === episode ? selectedCode : episodes.find((e) => e.id === id)?.code
+          }
           onQueued={(title) => {
             setQueued((items) => [...items, title])
             refreshQueue()

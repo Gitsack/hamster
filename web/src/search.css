@@ -499,7 +499,15 @@
 }
 .best-actions > span {
   font-size: 13px;
+  line-height: 1.5;
   color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.best-actions > span strong {
+  color: var(--ink);
+}
+.best-actions [aria-hidden] {
+  white-space: nowrap;
 }
 .best-queued {
   color: var(--green);
@@ -656,6 +664,8 @@
   .best-actions button {
     flex: 1 1 100%;
     height: 44px;
+    /* Focus from below also shows what is sent, which stands above the button. */
+    scroll-margin-top: 96px;
   }
 }
 @media (max-width: 364px) {

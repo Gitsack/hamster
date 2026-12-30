@@ -112,7 +112,7 @@ def check_release_compare(page):
             press('Best match')
             best=dialog.get_by_label('Best match',exact=True).last
             for text in ('Meets every rule of HD-1080p','97 grabs. The next best has 1,204',
-                         'SlowDock did not answer, so a better release may exist','Sends to SABnzbd'):
+                         'SlowDock did not answer, so a better release may exist','to SABnzbd'):
                 best.get_by_text(text).wait_for()
             check_width(page)
             press('Compare all releases')

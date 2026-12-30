@@ -257,6 +257,14 @@ dialog.workspace.release-dialog {
     border-radius: 18px 18px 0 0;
     padding-bottom: env(safe-area-inset-bottom);
   }
+  /* The only place that keeps the title in view, and long ones often differ at the end. */
+  .release-dialog .ws-head p {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 dialog.workspace .ws-head {
   border-bottom: 1px solid var(--line);

@@ -3,9 +3,9 @@ import { ageInDays, formatAge, formatSize, knownSize, type Release } from './rel
 import { formatDate } from './formatDate'
 
 /** The whole name, because it is the evidence. It may break after dots instead of mid-word. */
-export function ReleaseTitle({ title }: { title: string }) {
+export function ReleaseTitle({ title, id }: { title: string; id?: string }) {
   return (
-    <strong>
+    <strong id={id}>
       {title.split(/(?<=[._])/).map((part, i) => (
         <Fragment key={i}>
           {part}

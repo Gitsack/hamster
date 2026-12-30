@@ -80,7 +80,7 @@ def check_release_episode(page):
         page.keyboard.press('Enter')
         dialog.get_by_role('button', name='Confirm download').wait_for()
         assert dialog.get_by_label('Episode', exact=True).input_value() == 'return', calls
-        dialog.locator('.best-proposal strong').filter(has_text='S01E02').wait_for()
+        dialog.locator('.best-proposal > strong').filter(has_text='S01E02').wait_for()
         dialog.get_by_role('button', name='All releases', exact=True).click()
         dialog.get_by_role('button', name='Download ' + release('S01E02')['title']).wait_for()
         # Neither tab sends a text, so the server searches for the same stored one.
