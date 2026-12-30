@@ -167,6 +167,8 @@ pub async fn ready(conn: &mut PgConnection, root: &str) -> sqlx::Result<Result<(
 /// Titles whose files are moving to another library folder. Moves, renames
 /// and removals of one title must not overlap: a rename during a move would
 /// leave the copy behind, and two moves would undo each other's files.
+pub mod turns;
+
 pub mod moving {
     use std::{
         collections::{HashMap, HashSet},

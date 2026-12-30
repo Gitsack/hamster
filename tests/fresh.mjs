@@ -547,7 +547,7 @@ try {
     await checkRequests(api, base, fixtures, viewer, password)
     await checkFolderScan(api, fixtures, env, viewer)
     await checkBulkImport(api, fixtures, env, viewer)
-    await checkBulkUndo(api, fixtures, env, { ...viewer, email: memberEmail })
+    await checkBulkUndo(api, fixtures, env, { ...viewer, email: memberEmail }, token)
   } finally {
     await fixtures.end()
   }

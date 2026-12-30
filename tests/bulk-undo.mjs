@@ -27,7 +27,7 @@ const files = {
   followed: episode('Copper Vale', 2017, 'S01E01'),
 }
 
-export async function checkBulkUndo(api, db, env, viewer) {
+export async function checkBulkUndo(api, db, env, viewer, admin) {
   const member = (path, body, method, expected) => api(path, body, method, expected, viewer.token)
   const { user: person } = viewer
   const heard = []
@@ -201,14 +201,15 @@ export async function checkBulkUndo(api, db, env, viewer) {
   // the undo was first, the answer says so and nothing of the save is left.
   async function checkTurns() {
     const clean = await mine()
-    const send = async (path, body) => {
+    const ask = async (path, body, method = 'PUT', token = viewer.token) => {
       const response = await fetch(`http://${env.BIND_ADDR}/api/v1/${path}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + viewer.token },
-        body: JSON.stringify({ userId: person.id, ...body }),
+        method,
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: body && JSON.stringify(body),
       })
       return { status: response.status, text: await response.text() }
     }
+    const send = (path, body) => ask(path, { userId: person.id, ...body })
     const writes = {
       position: (kind, file) =>
         send('user/resume', { kind, id: file.id, start: 640, duration: 6000, transcode: false }),
@@ -242,9 +243,15 @@ export async function checkBulkUndo(api, db, env, viewer) {
     }
     await db.query(`CREATE FUNCTION stop_halfway() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
       PERFORM pg_advisory_xact_lock(4244); IF TG_OP='DELETE' THEN RETURN OLD; END IF; RETURN NEW; END $$`)
-    const hold = async (table, event, when, act) => {
-      await db.query(`CREATE TRIGGER stop_halfway BEFORE ${event} ON ${table} FOR EACH ROW
-        ${when} EXECUTE FUNCTION stop_halfway()`)
+    // Before a change, or with `last` only at the commit, when everything has been looked at.
+    const hold = async (table, event, when, act, last) => {
+      await db.query(
+        last
+          ? `CREATE CONSTRAINT TRIGGER stop_halfway AFTER ${event} ON ${table} DEFERRABLE
+             INITIALLY DEFERRED FOR EACH ROW ${when} EXECUTE FUNCTION stop_halfway()`
+          : `CREATE TRIGGER stop_halfway BEFORE ${event} ON ${table} FOR EACH ROW
+             ${when} EXECUTE FUNCTION stop_halfway()`
+      )
       await db.query('SELECT pg_advisory_lock(4244)')
       try {
         return await act()
@@ -257,8 +264,9 @@ export async function checkBulkUndo(api, db, env, viewer) {
       ['episode', files.calmShow, 'Quiet Ferry'],
     ]
     let batch
-    const start = async () => {
+    const start = async (before) => {
       if (batch) await undo(batch)
+      await before?.()
       batch = await settle((await begin()).id, 'added')
     }
     for (const [kind, path, title] of targets)
@@ -315,6 +323,246 @@ export async function checkBulkUndo(api, db, env, viewer) {
         assert.equal(Number(await traces(file)), 0, label + ' was refused and must leave nothing')
         await forget(file)
       }
+
+    // Saved titles and requests belong to people, not to the library. They stay either way.
+    // When the undo was first, they are for a title outside the library.
+    const wishes = async (kind, path, title, id) => {
+      const target = `${kind}/${id}`
+      const table = kind === 'movie' ? 'movies' : 'tv_shows'
+      const season = kind === 'tv' ? { season: 1 } : {}
+      const put = () => save(target, title)
+      const card = { mediaType: kind, externalId: id, title, year: 2016, genres: [] }
+      const pick = (token) => () =>
+        ask('for-you/request', { mediaType: kind, externalId: id, mode: 'for-you' }, 'POST', token)
+      const cases = {
+        save: { event: 'INSERT', write: () => ask('watchlist/' + target, details(title)) },
+        request: {
+          before: put,
+          event: 'UPDATE',
+          write: () => ask('me/requests/' + target, season),
+        },
+        cancel: {
+          before: async () => {
+            await put()
+            await member('me/requests/' + target, season, 'PUT', 204)
+          },
+          event: 'UPDATE',
+          write: () => ask('me/requests/' + target, undefined, 'DELETE'),
+        },
+        suggestion: { event: 'INSERT', write: pick(viewer.token), status: 200 },
+      }
+      await db.query(
+        `INSERT INTO for_you_pools(user_id,mode,media_type,cards,built_at)
+         SELECT id,'for-you',$1,$2,now() FROM users ON CONFLICT DO NOTHING`,
+        [kind, JSON.stringify([card])]
+      )
+      const lists = async () => {
+        const of = async (list, by = member) =>
+          (await by(list)).items.filter((row) => row.externalId === id)
+        return {
+          saved: await of('me/watchlist'),
+          requests: await of('me/requests'),
+          review: await of('requests/pending', api),
+        }
+      }
+      const drop = () => db.query('DELETE FROM recommendation_feedback WHERE external_id=$1', [id])
+      const present = async () => !!(await one(`SELECT id FROM ${table} WHERE tmdb_id=$1`, [id]))
+      for (const [name, { before, event, write, status = 204 }] of Object.entries(cases)) {
+        const label = `${kind} ${name}`
+        const asked = name === 'request' || name === 'suggestion'
+        const kept = async (inLibrary) => {
+          const { saved, requests, review } = await lists()
+          const [mine, none] = asked ? [requests, saved] : [saved, requests]
+          assert.equal(mine.length, 1, label + ' was confirmed and must be kept')
+          assert.equal(none.length, 0, label)
+          assert.equal(!!mine[0].id, inLibrary, label + ' must show where the title is')
+          if (asked && kind === 'tv') assert.equal(mine[0].season, 1)
+          if (!inLibrary) assert.equal(mine[0].status, asked ? 'pending' : 'saved', label)
+          // Only a request reaches the administrator, without a name.
+          if (!asked) assert.equal(review.length, 0, label + ' is private')
+          if (asked && !inLibrary) assert.equal(review.length, 1, label + ' needs an approval')
+          for (const secret of [person.id, viewer.email, person.fullName].filter(Boolean))
+            assert.ok(!JSON.stringify(review).includes(secret), 'A request is anonymous')
+        }
+        // The member was first and the undo comes in between.
+        await start(before)
+        const file = await fileOf(path)
+        let answer = await hold('recommendation_feedback', event, '', async () => {
+          const pending = write()
+          await reached('the member')
+          await api(`${at}/${batch.id}/undo`, {})
+          await sleep(500)
+          return { pending }
+        })
+        answer = await answer.pending
+        await db.query('DROP TRIGGER stop_halfway ON recommendation_feedback')
+        await sleep(100)
+        batch = await settle(batch.id, 'added')
+        assert.equal(answer.status, status, label + ' before the undo: ' + answer.text)
+        assert.equal((await fileOf(path))?.id, file.id, label + ' was first, so the title stays')
+        await kept(true)
+        assert.equal((await stays(batch))[title], asked ? 'requested' : 'used', label)
+        await drop()
+
+        // The undo was first. The member comes when nothing but its commit is left.
+        await start(before)
+        let early = false
+        answer = await hold(
+          kind === 'movie' ? 'movie_files' : 'episode_files',
+          'DELETE',
+          `WHEN (OLD.relative_path='${path}')`,
+          async () => {
+            await api(`${at}/${batch.id}/undo`, {})
+            await reached('the undo')
+            const pending = write().then((answer) => ((early = true), answer))
+            await sleep(300)
+            const answered = early
+            return { pending, answered }
+          },
+          true
+        )
+        assert.equal(answer.answered, false, label + ' was confirmed while the title was going')
+        answer = await answer.pending
+        await db.query(
+          `DROP TRIGGER stop_halfway ON ${kind === 'movie' ? 'movie_files' : 'episode_files'}`
+        )
+        await sleep(100)
+        batch = await settle(batch.id, 'added')
+        assert.equal(answer.status, status, label + ' after the undo: ' + answer.text)
+        assert.equal(await present(), false, label + ' came too late to keep the title')
+        await kept(false)
+        assert.ok(!(await wantedNow()).some((row) => row.startsWith(title)), label)
+        if (name !== 'request') {
+          await drop()
+          continue
+        }
+        // Nothing is wanted until an administrator approves. Twice at once adds it once.
+        const approval = { ...season, mediaType: kind, externalId: id, id: null, title, year: null }
+        assert.equal((await ask('requests/approve', approval, 'POST')).status, 403)
+        const approve = () => ask('requests/approve', approval, 'POST', admin)
+        const both = await Promise.all([approve(), approve()])
+        assert.deepEqual(both.map((a) => a.status).sort(), [200, 409], JSON.stringify(both))
+        const added = await db.query(`SELECT requested FROM ${table} WHERE tmdb_id=$1`, [id])
+        assert.deepEqual(added.rows, [{ requested: true }], label + ' must be added once')
+        const wanted = await db.query(
+          `SELECT DISTINCT season_number AS n FROM episodes e JOIN tv_shows s ON s.id=e.tv_show_id
+           WHERE s.tmdb_id=$1 AND e.requested`,
+          [id]
+        )
+        if (kind === 'tv') assert.deepEqual(wanted.rows, [{ n: 1 }], 'Only the season asked for')
+        await db.query(`DELETE FROM ${table} WHERE tmdb_id=$1`, [id])
+        await drop()
+      }
+
+      // An administrator asks for a suggestion. This writes to the title itself.
+      for (const undoFirst of [false, true]) {
+        const label = `${kind} suggestion of an administrator`
+        await start()
+        const files_ = kind === 'movie' ? 'movie_files' : 'episode_files'
+        const [table_, event, when] = undoFirst
+          ? [files_, 'DELETE', `WHEN (OLD.relative_path='${path}')`]
+          : ['recommendation_feedback', 'INSERT', '']
+        let answer = await hold(
+          table_,
+          event,
+          when,
+          async () => {
+            let pending
+            if (!undoFirst) pending = pick(admin)()
+            else await api(`${at}/${batch.id}/undo`, {})
+            await reached(undoFirst ? 'the undo' : 'the administrator')
+            if (undoFirst) pending = pick(admin)()
+            else await api(`${at}/${batch.id}/undo`, {})
+            await sleep(500)
+            return { pending }
+          },
+          undoFirst
+        )
+        answer = await answer.pending
+        await db.query(`DROP TRIGGER stop_halfway ON ${table_}`)
+        await sleep(100)
+        batch = await settle(batch.id, 'added')
+        assert.equal(await present(), !undoFirst, label)
+        assert.equal(answer.status, undoFirst ? 409 : 200, label + ': ' + answer.text)
+        if (undoFirst) {
+          assert.match(answer.text, /The library changed/, label)
+          const { n } = await one(
+            'SELECT count(*)::int AS n FROM recommendation_feedback WHERE external_id=$1',
+            [id]
+          )
+          assert.equal(n, 0, label + ' was refused and must leave nothing')
+        } else {
+          assert.equal((await stays(batch))[title], 'requested', label)
+          await db.query(`UPDATE ${table} SET requested=false WHERE tmdb_id=$1`, [id])
+        }
+        await drop()
+      }
+      await db.query('DELETE FROM for_you_pools WHERE cards->0->>$1=$2', ['externalId', id])
+    }
+    await wishes('movie', files.calm, 'Marble Static', '910010')
+    await wishes('tv', files.calmShow, 'Quiet Ferry', '920005')
+
+    // An administrator approves a request from before the addition, while its show goes.
+    const approveShow = async (undoFirst) => {
+      const id = '920005'
+      await start(async () => {
+        await save('tv/' + id, 'Quiet Ferry')
+        await member('me/requests/tv/' + id, { season: 2 }, 'PUT', 204)
+      })
+      const review = async () =>
+        (await api('requests/pending')).items.filter((row) => row.externalId === id)
+      const [row] = await review()
+      const { title, season } = row
+      const approve = () =>
+        ask(
+          'requests/approve',
+          { mediaType: 'tv', externalId: id, id: row.id, season, title, year: null },
+          'POST',
+          admin
+        )
+      const table = undoFirst ? 'episode_files' : 'tv_shows'
+      let answer = await hold(
+        table,
+        undoFirst ? 'DELETE' : 'UPDATE',
+        undoFirst ? `WHEN (OLD.relative_path='${files.calmShow}')` : '',
+        async () => {
+          let pending
+          if (!undoFirst) pending = approve()
+          else await api(`${at}/${batch.id}/undo`, {})
+          await reached('the first of the two')
+          if (undoFirst) pending = approve()
+          else await api(`${at}/${batch.id}/undo`, {})
+          await sleep(500)
+          return { pending }
+        },
+        undoFirst
+      )
+      answer = await answer.pending
+      await db.query(`DROP TRIGGER stop_halfway ON ${table}`)
+      await sleep(100)
+      batch = await settle(batch.id, 'added')
+      assert.equal(answer.status, undoFirst ? 409 : 200, answer.text)
+      assert.equal(!!(await fileOf(files.calmShow)), !undoFirst)
+      if (undoFirst) {
+        // Still open, for the next look.
+        const [open] = await review()
+        assert.deepEqual([open.id, open.season, open.status], [null, 2, 'pending'])
+      } else {
+        assert.equal((await stays(batch))['Quiet Ferry'], 'requested')
+        await db.query(
+          `UPDATE episodes SET requested=false WHERE tv_show_id=(SELECT id FROM tv_shows WHERE tmdb_id='920005')`
+        )
+        await db.query(
+          `UPDATE seasons SET requested=false WHERE tv_show_id=(SELECT id FROM tv_shows WHERE tmdb_id='920005')`
+        )
+        await db.query("UPDATE tv_shows SET requested=false WHERE tmdb_id='920005'")
+      }
+      await db.query('DELETE FROM recommendation_feedback WHERE external_id=$1', [id])
+    }
+    await approveShow(false)
+    await approveShow(true)
+    assert.deepEqual(heard, [], 'Neither order may search or download')
+
     // A title from before the addition only loses its file. It can still be marked.
     await start()
     const file = await fileOf(files.wanted)
@@ -442,10 +690,12 @@ export async function checkBulkUndo(api, db, env, viewer) {
       )
       assert.deepEqual(await stays(partial), { 'Marble Static': reason })
     }
-    await held(() => member('me/requests/movie/910010', {}, 'PUT', 204))
-    await kept('requested')
-    await member('me/requests/movie/910010', undefined, 'DELETE', 204)
-    await kept('used')
+    // A report does not take turns with the undo. It is seen by a last look before the commit.
+    const report = { section: 'movies', id: calm.item, reason: 'audio' }
+    await held(() => member('reports', report, 'POST', 200))
+    await kept('reported')
+    await db.query('DELETE FROM problem_reports WHERE item_id=$1', [calm.item])
+    // checkTurns saves this one again and again.
     await db.query('DELETE FROM recommendation_feedback WHERE user_id=$1 AND external_id=$2', [
       person.id,
       '910010',

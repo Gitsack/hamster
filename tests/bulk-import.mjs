@@ -36,7 +36,7 @@ let broken = ''
 /** What the mock TMDB of requests.mjs says about the titles in this file. */
 export function folderAnswer(path, params) {
   const query = params.get('query')
-  const [, id, season] = path.match(/^\/tmdb\/(?:tv|movie)\/(9[12]000\d+)(?:\/season\/(\d+))?$/) ?? []
+  const [, id, season] = path.match(/^\/tmdb\/(?:tv|movie)\/(9[12]00\d+)(?:\/season\/(\d+))?$/) ?? []
   const list = path === '/tmdb/search/movie' ? films : path === '/tmdb/search/tv' ? shows : []
   const named = list.filter((hit) => query && (hit.title ?? hit.name) === query)
   if (!id && !named.length && query !== 'Private Holiday Clip') return

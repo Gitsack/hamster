@@ -11,6 +11,12 @@ struct Added {
     files: Vec<Linked>,
 }
 
+impl Added {
+    fn tmdb(&self) -> Option<&str> {
+        self.snapshot.as_ref()?["tmdb"].as_str()
+    }
+}
+
 #[derive(Deserialize, Clone)]
 struct Linked {
     id: Uuid,
@@ -64,7 +70,6 @@ async fn added_at(conn: &mut PgConnection, check: Uuid) -> Result<Moment, Error>
 
 /// Traces of use that a lock on the title does not hold back.
 async fn used(conn: &mut PgConnection, title: &Added, since: Moment) -> Result<Vec<String>, Error> {
-    let tmdb = title.snapshot.as_ref().and_then(|s| s["tmdb"].as_str());
     sqlx::query_scalar(include_str!("used.sql"))
         .bind(title.library_id)
         .bind(&title.section)
@@ -72,7 +77,7 @@ async fn used(conn: &mut PgConnection, title: &Added, since: Moment) -> Result<V
         .bind(since)
         .bind(title.files.iter().map(|f| f.file).collect::<Vec<_>>())
         .bind(title.created)
-        .bind(tmdb)
+        .bind(title.tmdb())
         .fetch_one(conn)
         .await
         .map_err(db)
@@ -89,8 +94,8 @@ fn tables(section: &str) -> (&'static str, &'static str, &'static str) {
 /// Someone else is changing the title right now.
 const HELD: StatusCode = StatusCode::LOCKED;
 
-/// Holds a title and its episodes until the transaction ends. Members' saves come first or
-/// wait. Others may hold episodes in another order, so this gives up before PostgreSQL has
+/// Holds a title and its episodes until the transaction ends. Members' saves and requests
+/// come first or wait. Others may hold episodes in another order, so this gives up before PostgreSQL has
 /// to end one of the two. `run` then tries again.
 async fn lock(conn: &mut PgConnection, title: &Added) -> Result<(), Error> {
     let held = |error: sqlx::Error| match error.as_database_error().and_then(|e| e.code()) {
@@ -105,7 +110,8 @@ async fn lock(conn: &mut PgConnection, title: &Added) -> Result<(), Error> {
         .execute(&mut *conn)
         .await
         .map_err(db)?;
-    hamster_playback::turns::remove(conn, title.library_id)
+    let kind = if items == "movies" { "movie" } else { "tv" };
+    hamster_storage::turns::remove(conn, title.library_id, kind, title.tmdb())
         .await
         .map_err(held)?;
     sqlx::query(&format!("SELECT FROM {table} WHERE id=$1 FOR UPDATE"))
@@ -271,7 +277,7 @@ async fn take_back(pool: &PgPool, check: &Check, title: &Added) -> Result<(), Er
         return Ok(());
     }
     revert(&mut tx, title).await?;
-    // Someone may have saved, requested or reported it in the meantime. Then it stays after all.
+    // Someone may have tagged or reported it in the meantime. Then it stays after all.
     let since = added_at(&mut tx, check.id).await?;
     if used(&mut tx, title, since).await?.is_empty() {
         tx.commit().await.map_err(db)?;

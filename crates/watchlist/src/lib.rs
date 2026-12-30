@@ -39,7 +39,7 @@ async fn state(
     Extension(user): Extension<User>,
     State(pool): State<PgPool>,
     Path((section, id)): Path<(String, Uuid)>,
-) -> Reply {
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     sqlx::query_scalar(concat!(
         include_str!("catalog.sql"),
         include_str!("state.sql")
@@ -49,9 +49,19 @@ async fn state(
     .bind(id)
     .fetch_optional(&pool)
     .await
-    .map_err(db)?
+    .map_err(|e| {
+        (
+            db(e),
+            Json(json!({"error":"Could not load your watchlist."})),
+        )
+    })?
     .map(Json)
-    .ok_or(StatusCode::NOT_FOUND)
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"This title is no longer in the library."})),
+        )
+    })
 }
 
 async fn list(pool: PgPool, user: Uuid, action: &str, review: bool) -> Reply {
@@ -108,6 +118,10 @@ async fn move_item(
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
     let mut tx = pool.begin().await.map_err(db)?;
+    // An undo that is taking this title out of the library goes first or waits.
+    hamster_storage::turns::wish(&mut tx, &kind, &id)
+        .await
+        .map_err(db)?;
     let (key,stamp):(String,String)=sqlx::query_as("UPDATE recommendation_feedback SET action=$5,created_at=now()
         WHERE user_id=$1 AND media_type=$2 AND external_id=$3 AND action=$4 RETURNING id::text,extract(epoch from created_at)::text")
         .bind(user).bind(&kind).bind(id).bind(from).bind(to).fetch_optional(&mut *tx).await.map_err(db)?

@@ -10,7 +10,6 @@ pub mod pages;
 pub use music::COVERS;
 mod settings;
 mod subtitles;
-pub mod turns;
 
 use axum::{
     Extension, Json, Router,

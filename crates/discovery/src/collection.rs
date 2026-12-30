@@ -355,7 +355,13 @@ impl DeckRequest {
         .fetch_optional(conn)
         .await
         .map_err(db)?
-        .ok_or_else(duplicate)
+        // It went between the lookup and now, for example by undoing its addition.
+        .ok_or_else(|| {
+            problem(
+                StatusCode::CONFLICT,
+                "The library changed. Refresh and try again.",
+            )
+        })
     }
 }
 

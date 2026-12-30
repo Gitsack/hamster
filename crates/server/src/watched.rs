@@ -114,7 +114,7 @@ async fn change(
                 .await?
         }
     };
-    hamster_playback::turns::save(&mut tx, &titles).await?;
+    hamster_storage::turns::save(&mut tx, &titles).await?;
     let known: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE id=ANY($1)"))
         .bind(&change.ids)
         .fetch_one(&mut *tx)

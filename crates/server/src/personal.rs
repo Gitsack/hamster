@@ -179,7 +179,7 @@ pub(crate) async fn bookmark(
                 .bind(mark.id)
                 .fetch_all(&mut *tx)
                 .await?;
-            hamster_playback::turns::save(&mut tx, &title).await?;
+            hamster_storage::turns::save(&mut tx, &title).await?;
         }
         if !sqlx::query_scalar::<_, bool>(exists)
             .bind(mark.id)

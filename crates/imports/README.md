@@ -81,13 +81,16 @@ Open the check under **Earlier checks** and select **Undo…**. The preview says
 
 The preview gives the reason for each title that stays, and so does the page afterwards. Playback and watchlists are private, so it only says that someone played, watched or saved a title, never who or which of the three. Undo looks again right before each title goes. If someone starts or saves it meanwhile, it stays. If someone is changing it at that moment, undo waits and tries again for a few seconds, then pauses until you select **Continue**.
 
-Undo and members' saves take turns on a title. A playback position or watched mark that Hamster confirmed is always seen by the undo, so the title stays. If the undo was first, nothing is saved and the member is told: the player names the title and the place that was not saved, and a mark by hand asks to reload the page. When a mark covers several titles and one is gone, none is marked.
+Undo takes turns on a title with what members do. A playback position, watched mark, saved title or request that came first is always seen by the undo, so the title stays. If the undo was first, a position or mark is not saved and the member is told: the player names the title and the place that was not saved, and a mark by hand asks to reload the page. When a mark covers several titles and one is gone, none is marked.
+
+Saved titles and requests do not need the library, so they are kept even if the undo was first. The title is then listed as saved, or the request waits for an approval like any other for a title outside the library. Nothing is searched or downloaded before that. An approval that was opened before the undo is refused, and the request stays open.
 
 These limits remain:
 
-- A title saved to a watchlist or requested in the very instant it goes may go anyway. The saved entry or request itself stays.
+- Problem reports and tags do not take turns. Undo looks for them right before each title goes, but one added in the very instant after that may not keep the title.
+- Approving a request after the undo adds the title as wanted, so automation may download it although the old file is still in the folder. Add the folder again to use that file instead.
 - Playback that is already running can stop once the title is gone.
-- Only undo takes turns with saves. A position saved in the very instant a file is removed in another way can be lost.
+- Only undo takes turns. A position saved in the very instant a file is removed in another way can be lost.
 
 Undo itself never searches or downloads. Only a request from before the addition can lead to a download, later and if automation is on.
 

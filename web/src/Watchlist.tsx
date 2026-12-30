@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bookmark, BookmarkCheck, ArrowUpRight, Send, X, Undo2 } from 'lucide-react'
 import type { Api } from './api'
+import { ApiError } from './apiError'
 import type { ItemDetail, Section, User } from './types'
 import { CatalogCover } from './CatalogCover'
 import { StreamingBadges } from './StreamingBadges'
@@ -113,19 +114,39 @@ export function SaveItem({
     queryFn: ({ signal }) => request<Saved>(path, undefined, signal),
   })
   const change = useChange(request, user)
+  const [done, setDone] = useState('')
   if (!supported) return null
+  // A saved title or request does not need the library, so say what became of it.
+  if (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.message.includes('no longer in the library')
+  )
+    return (
+      <p role="status">
+        {done} {error.message}
+      </p>
+    )
   if (error) return <p role="alert">Watchlist unavailable</p>
   if (!data) return <p role="status">Loading watchlist…</p>
-  const toggle = () => {
-    if (data.requested) return change.change('me/requests/' + target(data), 'DELETE')
+  const toggle = async () => {
+    if (data.requested) {
+      if (await change.change('me/requests/' + target(data), 'DELETE'))
+        setDone('Your request is cancelled and the title is saved.')
+      return
+    }
     const path = 'watchlist/' + target(data)
-    if (data.saved) return change.change(path, 'DELETE')
-    return change.change(path, 'PUT', {
+    if (data.saved) {
+      if (await change.change(path, 'DELETE')) setDone('Removed from your watchlist.')
+      return
+    }
+    const saved = await change.change(path, 'PUT', {
       title: Array.from(item.title).slice(0, 255).join(''),
       year: item.year,
       posterUrl: item.posterUrl?.length && item.posterUrl.length <= 512 ? item.posterUrl : null,
       genres: item.genres.slice(0, 20).map((g) => Array.from(g).slice(0, 64).join('')),
     })
+    if (saved) setDone('Saved to your watchlist.')
   }
   if (!writable)
     return data.saved || data.requested ? (

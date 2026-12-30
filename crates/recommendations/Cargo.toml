@@ -9,6 +9,7 @@ axum.workspace = true
 reqwest.workspace = true
 hamster-auth.workspace = true
 hamster-discovery = { path = "../discovery" }
+hamster-storage = { path = "../storage" }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
