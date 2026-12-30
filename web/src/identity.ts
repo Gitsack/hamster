@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Context } from './Tools'
 import { timeLimit } from './timeLimit'
 
@@ -10,6 +10,7 @@ import { timeLimit } from './timeLimit'
 export function useIdentity({ user, visit, identify }: Context) {
   // The document asked who is signed in when it opened, with nothing saved from before.
   const first = visit === 0
+  const cache = useQueryClient()
   const { data, errorUpdateCount, isFetching, refetch } = useQuery({
     queryKey: ['identity', user.id, visit],
     enabled: !first,
@@ -28,6 +29,12 @@ export function useIdentity({ user, visit, identify }: Context) {
     /** Stays set while it is tried again, so that the message and its button do too. */
     failed: !known && errorUpdateCount > 0,
     checking: isFetching,
-    check: async () => known || (await refetch()).data === user.id,
+    check: async () => {
+      if (known) return true
+      if ((await refetch()).data !== user.id) return false
+      // Whatever else on the page failed along with it gets another try too.
+      void cache.invalidateQueries({ queryKey: ['recommendations', user.id] })
+      return true
+    },
   }
 }

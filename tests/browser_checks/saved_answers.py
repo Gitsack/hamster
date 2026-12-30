@@ -29,8 +29,12 @@ new MutationObserver(look).observe(document, {subtree: true, childList: true, ch
 
 class Server(Shared):
     """With the rest of both pages, so that nothing here depends on the real server."""
+    lost = ()
+
     def answer(self, route, user):
         path = urlsplit(route.request.url).path.removeprefix('/api/v1/')
+        if path in self.lost:
+            return route.fulfill(status=503, body='')
         if user and path in ('tonight', 'calendar', 'apikeys'):
             return route.fulfill(json=[])
         if user and path == 'dashboard':
@@ -43,7 +47,7 @@ def check_saved_answers(page):
     browser, cookies = page.context.browser, page.context.storage_state()
     for size, viewport in SIZES.items():
         # What does not depend on the screen runs once.
-        for run in dict(desktop=(refused_late, hangs, offline, fast, renewed, endless), phone=(refused_late, hangs))[size]:
+        for run in dict(desktop=(refused_late, hangs, offline, lost, fast, renewed, endless), phone=(refused_late, hangs))[size]:
             for name, route in PAGES.items():
                 state = Server()
                 context = browser.new_context(storage_state=cookies, viewport=viewport)
@@ -179,6 +183,25 @@ def offline(tab, other, state, name, route):
     tab.evaluate("dispatchEvent(new Event('online'))")
     saved(tab, name)
     assert not tab.get_by_role('button', name='Retry').count()
+
+def lost(tab, other, state, name, route):
+    """Nothing of the page is answered. One Retry, whichever it is, brings all of it back."""
+    at_links(tab, name)
+    alerts = tab.locator('.watchlist [role=alert]')
+    for button in range(2 if name == 'My requests' else 1):
+        go(tab, 'tools/account')
+        tab.locator('.push-settings').wait_for()
+        state.lost = ('me', 'me/notices', 'me/requests')
+        forget(tab)
+        go(tab, route)
+        tab.get_by_text(LINE).wait_for()
+        settle(tab)
+        nothing(tab)
+        state.lost = ()
+        tab.locator('.request-notices, .watchlist > [role=alert]').get_by_role('button', name='Retry').nth(button).click()
+        saved(tab, name)
+        settle(tab)
+        assert not alerts.count(), alerts.all_inner_texts()
 
 def fast(tab, other, state, name, route):
     """The usual case. The list comes back open and nothing around it moves."""
