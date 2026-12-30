@@ -75,7 +75,15 @@ export type Check = Summary &
     lookup?: boolean
     /** No file of this folder is registered, so Hamster cannot tell if it is mounted. */
     unproven?: boolean
-    progress?: { files: number; titles: number; lookedUp: number; queued: number; done: number }
+    progress?: {
+      files: number
+      titles: number
+      lookedUp: number
+      queued: number
+      done: number
+      added: number
+      failed: number
+    }
   }
 /** `asked` keeps answered questions in their place until the page is opened again. */
 export type Review = Check & Change & { asked: Set<string> }

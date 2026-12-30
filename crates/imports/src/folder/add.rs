@@ -49,7 +49,7 @@ pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
         .map_err(db)?,
     )?;
     let mut checked: Option<Instant> = None;
-    for file in queue {
+    for (at, file) in queue.iter().enumerate() {
         // Lost storage or a database problem concerns every file. Each `?` here stops and
         // keeps the rest queued for Continue. The library check reads many rows, so its
         // answer counts for a few seconds. The previewed files are looked at every time.
@@ -59,15 +59,41 @@ pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
         }
         storage::previewed(pool, check).await?;
         let id = file.id;
-        let mut result = link(pool, check, &file, &media).await;
+        let mut result = link(pool, check, file, &media).await;
         if matches!(&result, Err((status, _)) if !status.is_server_error()) {
             // The share may have been away for just this moment.
             storage::ready(pool, check).await?;
-            result = link(pool, check, &file, &media).await;
+            result = link(pool, check, file, &media).await;
         }
         if let Err((status, Json(body))) = result {
             if status.is_server_error() {
                 return Err((status, Json(body)));
+            }
+            if status == CHANGED {
+                // The preview no longer describes the folder. Say so once, not per file.
+                let changed = changed(check, &queue[at..], &media).await?;
+                // Missing files mean nothing if the share just went away.
+                storage::ready(pool, check).await?;
+                sqlx::query("UPDATE folder_check_files SET state='failed',error=$2 WHERE id=ANY($1) AND state='queued'")
+                    .bind(&changed)
+                    .bind(body["error"].as_str())
+                    .execute(pool)
+                    .await
+                    .map_err(db)?;
+                if changed.len() < queue.len() - at {
+                    return Err(gone(&if changed.len() > 1 {
+                        format!(
+                            "{} files changed or disappeared after the preview.",
+                            changed.len()
+                        )
+                    } else {
+                        format!(
+                            "“{}” changed or disappeared after the preview.",
+                            file.relative_path
+                        )
+                    }));
+                }
+                break;
             }
             sqlx::query("UPDATE folder_check_files SET state='failed',error=$2 WHERE id=$1 AND state='queued'")
                 .bind(id)
@@ -105,22 +131,47 @@ fn gone(message: &str) -> Error {
     fail(StatusCode::CONFLICT, message)
 }
 
-async fn link(pool: &PgPool, check: &Check, file: &Queued, media: &Path) -> Result<(), Error> {
-    let source = PathBuf::from(&file.relative_path);
+/// A file is no longer the one that was previewed.
+const CHANGED: StatusCode = StatusCode::PRECONDITION_FAILED;
+
+/// The previewed file itself. Another one of the same name, size and date is refused.
+async fn same(check: &Check, file: &Queued, media: &Path) -> Result<files::Stamp, Error> {
     let (base, dest, path) = (
         media.to_owned(),
         PathBuf::from(&check.root_path),
-        source.clone(),
+        PathBuf::from(&file.relative_path),
     );
-    let stamp = hamster_storage::run(&check.root_path, move || {
+    hamster_storage::run(&check.root_path, move || {
         files::existing(&base, &dest, &path)
     })
     .await
     .map_err(|problem| fail(StatusCode::SERVICE_UNAVAILABLE, &problem.to_string()))?
-    .map_err(|_| gone("The file is no longer there or cannot be read."))?;
-    if stamp.fingerprint() != file.stamp {
-        return Err(gone("The file changed after the check."));
+    .ok()
+    .filter(|now| now.fingerprint() == file.stamp)
+    .ok_or_else(|| {
+        fail(
+            CHANGED,
+            "The file changed or disappeared after the preview. Check the folder again to add it.",
+        )
+    })
+}
+
+/// Which of the waiting files need a new preview.
+async fn changed(check: &Check, queue: &[Queued], media: &Path) -> Result<Vec<Uuid>, Error> {
+    let mut found = Vec::new();
+    for file in queue {
+        match same(check, file, media).await {
+            Err((CHANGED, _)) => found.push(file.id),
+            Err(error) => return Err(error),
+            Ok(_) => (),
+        }
     }
+    Ok(found)
+}
+
+async fn link(pool: &PgPool, check: &Check, file: &Queued, media: &Path) -> Result<(), Error> {
+    let source = PathBuf::from(&file.relative_path);
+    let stamp = same(check, file, media).await?;
     let root_id = check
         .root_folder_id
         .ok_or_else(|| gone("The library folder was removed."))?;
@@ -237,6 +288,8 @@ async fn link(pool: &PgPool, check: &Check, file: &Queued, media: &Path) -> Resu
     .execute(&mut *tx)
     .await
     .map_err(db)?;
+    // The share may have gone away while this was saved. Then nothing of it stays.
+    same(check, file, media).await?;
     tx.commit().await.map_err(db)
 }
 

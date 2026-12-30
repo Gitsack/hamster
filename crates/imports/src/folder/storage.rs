@@ -47,7 +47,7 @@ pub(super) async fn previewed(pool: &PgPool, check: &Check) -> Result<(), Error>
         return Ok(());
     }
     Err(away(
-        "None of the files from this check are in the library folder any more. Its storage is probably not mounted.",
+        "None of the files from this check are in the library folder any more. Its storage is probably not mounted. Reconnect it, or check the folder again if you replaced the files.",
     ))
 }
 

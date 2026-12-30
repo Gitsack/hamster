@@ -237,6 +237,14 @@ export async function checkBulkImport(api, db, env, viewer) {
     on
       ? db.query(`INSERT INTO app_settings(key,value,created_at) VALUES('tmdbApiKey','"fixture"',now())`)
       : db.query("DELETE FROM app_settings WHERE key='tmdbApiKey'")
+  const paused = async (id) => {
+    for (let i = 0; ; i++) {
+      const now = await api(`${at}/${id}`)
+      if (now.interrupted) return now
+      assert.ok(i < 400 && ['scanning', 'adding'].includes(now.phase), 'Did not pause: ' + now.phase)
+      await sleep(50)
+    }
+  }
   try {
     await key(false)
     await key(true)
@@ -340,9 +348,13 @@ export async function checkBulkImport(api, db, env, viewer) {
     await writeFile(join(folder, files.retry), 'another file')
     const again = { revision: check.revision }
     await Promise.all([1, 2].map(() => api(`${at}/${check.id}/add`, again)))
+    const held = await paused(check.id)
+    assert.deepEqual([held.offline, held.progress.failed], [false, 1])
+    assert.match(held.error, /changed or disappeared after the preview/)
+    await api(`${at}/${check.id}/continue`, {})
     check = await settle(check.id, 'added')
     assert.equal(facts(check, files.retry), 'failed  false')
-    assert.match(line(check, files.retry).detail, /changed after the check/)
+    assert.match(line(check, files.retry).detail, /Check the folder again/)
     assert.equal(check.files.filter((file) => file.state === 'added').length, 12)
     await utimes(join(folder, files.retry), aged, aged)
     const state = async (table, id) =>
@@ -500,14 +512,6 @@ export async function checkBulkImport(api, db, env, viewer) {
         await sleep(50)
       }
     }
-    const paused = async (id) => {
-      for (let i = 0; ; i++) {
-        const now = await api(`${at}/${id}`)
-        if (now.interrupted) return now
-        assert.ok(i < 400 && ['scanning', 'adding'].includes(now.phase), 'Did not pause: ' + now.phase)
-        await sleep(50)
-      }
-    }
     const linkedNow = async () =>
       (
         await db.query(
@@ -536,13 +540,13 @@ export async function checkBulkImport(api, db, env, viewer) {
     let stopped = await paused(batch.id)
     assert.equal(stopped.offline, true)
     assert.match(stopped.error, /probably not mounted/)
-    // The fourth was read before the outage. Nothing after it was linked or given up.
-    assert.deepEqual([stopped.progress.done, stopped.progress.queued], [4, chosen.length - 4])
+    // The fourth was read before the outage and saved after it: taken back before the commit.
+    assert.deepEqual([stopped.progress.done, stopped.progress.queued], [3, chosen.length - 3])
     const half = await linkedNow()
-    assert.equal(half.length, 5)
+    assert.equal(half.length, 4)
     await api(`${at}/${batch.id}/continue`, {})
     stopped = await paused(batch.id)
-    assert.deepEqual([stopped.offline, stopped.progress.done], [true, 4])
+    assert.deepEqual([stopped.offline, stopped.progress.done], [true, 3])
     assert.deepEqual(await linkedNow(), half)
     assert.equal((await db.query("SELECT 1 FROM movies WHERE root_folder_id=$1 AND NOT has_file AND id<>$2", [root, wanted])).rowCount, 0)
     await back()
@@ -550,39 +554,92 @@ export async function checkBulkImport(api, db, env, viewer) {
     batch = await settle(batch.id, 'added')
     assert.deepEqual(batch.files.filter((f) => f.state === 'added').map((f) => f.path).sort(), chosen.toSorted())
     assert.deepEqual(await linkedNow(), [...chosen, 'Elsewhere/Old Lantern.mkv'].sort())
-    await db.query('DROP FUNCTION wait_for_test() CASCADE')
     await api(`${at}/${batch.id}/undo`, {})
     await sleep(100)
     await settle(batch.id, 'added')
     assert.deepEqual(strip(await library()), strip(before))
 
-    // A folder without registered files proves nothing about its mount: ask first.
+    // The first import into a new folder. No file of it is registered, so only the preview
+    // can tell the share from a local folder with a file of the same name, size and date.
     const shelf = join(env.HAMSTER_MEDIA_ROOT, 'New shelf')
-    await mkdir(shelf)
-    await writeFile(join(shelf, 'Marble Static (2016).mkv'), 'new')
-    await utimes(join(shelf, 'Marble Static (2016).mkv'), aged, aged)
+    const name = 'Marble Static (2016).mkv'
+    const place = async (dir) => {
+      await mkdir(dir)
+      await writeFile(join(dir, name), 'new')
+      await utimes(join(dir, name), aged, aged)
+    }
+    const disconnect = async () => {
+      await rename(shelf, shelf + ' away')
+      await place(shelf)
+    }
+    const reconnect = async () => {
+      await rm(shelf, { recursive: true })
+      await rename(shelf + ' away', shelf)
+    }
+    await place(shelf)
     const bare = await one(
       `INSERT INTO root_folders(name,path,media_type,created_at) VALUES('New shelf',$1,'movies',now()) RETURNING id`,
       [shelf]
     )
-    const first = await settle((await api(at, { rootId: bare.id })).id, 'review')
-    assert.equal(first.unproven, true)
-    assert.equal(batch.unproven, false)
-    const add = (body, status = 200) => api(`${at}/${first.id}/add`, { revision: first.revision, ...body }, 'POST', status)
+    const nothing = async () => {
+      const { rows } = await db.query('SELECT 1 FROM movies WHERE root_folder_id=$1', [bare.id])
+      assert.equal(rows.length, 0, 'A replacement must not be linked, nor its title added')
+    }
+    let first = await settle((await api(at, { rootId: bare.id })).id, 'review')
+    assert.deepEqual([first.unproven, batch.unproven], [true, false])
+    const add = (body, status = 200) =>
+      api(`${at}/${first.id}/add`, { revision: first.revision, ...body }, 'POST', status)
     await add({}, 422)
-    // Gone again before it is added, with a stray in its place.
-    await rename(shelf, shelf + ' away')
-    await mkdir(shelf)
-    await writeFile(join(shelf, 'Marble Static (2016).mkv'), 'new')
-    await utimes(join(shelf, 'Marble Static (2016).mkv'), aged, aged)
+    // Disconnected before the confirmation.
+    await disconnect()
     await add({ mounted: true }, 503)
-    await rm(shelf, { recursive: true })
-    await rename(shelf + ' away', shelf)
+    await nothing()
+    await reconnect()
+    // Disconnected during the very first link, after its file was read.
+    await db.query(`CREATE OR REPLACE FUNCTION wait_for_test() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      PERFORM pg_advisory_xact_lock(4242); RETURN NEW; END $$`)
+    await db.query('SELECT pg_advisory_lock(4242)')
     await add({ mounted: true })
-    await settle(first.id, 'added')
-    await api(`${at}/${first.id}/undo`, {})
-    await sleep(100)
-    await settle(first.id, 'added')
+    await waiting()
+    await disconnect()
+    await db.query('SELECT pg_advisory_unlock(4242)')
+    for (let i = 0; i < 2; i++) {
+      const now = await paused(first.id)
+      assert.deepEqual([now.offline, now.progress.added, now.progress.queued], [true, 0, 1])
+      await nothing()
+      await api(`${at}/${first.id}/continue`, {})
+    }
+    await paused(first.id)
+    // The same storage again: one title and one link, without a marker in the folder.
+    await reconnect()
+    await Promise.all([1, 2].map(() => api(`${at}/${first.id}/continue`, {})))
+    first = await settle(first.id, 'added')
+    const links = 'SELECT f.relative_path FROM movies m JOIN movie_files f ON f.movie_id=m.id WHERE m.root_folder_id=$1'
+    assert.deepEqual((await db.query(links, [bare.id])).rows, [{ relative_path: name }])
+    assert.deepEqual(await readdir(shelf), [name])
+    const undoFirst = async () => {
+      await api(`${at}/${first.id}/undo`, {})
+      await sleep(100)
+      first = await settle(first.id, 'added')
+      await nothing()
+    }
+    await undoFirst()
+    // The file is replaced for good: only a new preview can add the new one.
+    first = await settle((await api(at, { rootId: bare.id })).id, 'review')
+    await db.query('SELECT pg_advisory_lock(4242)')
+    await add({ mounted: true })
+    await waiting()
+    await disconnect()
+    await rm(shelf + ' away', { recursive: true })
+    await db.query('SELECT pg_advisory_unlock(4242)')
+    await paused(first.id)
+    await undoFirst()
+    first = await settle((await api(at, { rootId: bare.id })).id, 'review')
+    await add({ mounted: true })
+    first = await settle(first.id, 'added')
+    assert.equal((await db.query(links, [bare.id])).rowCount, 1)
+    await undoFirst()
+    await db.query('DROP FUNCTION wait_for_test() CASCADE')
     await db.query('DELETE FROM root_folders WHERE id=$1', [bare.id])
     await rm(shelf, { recursive: true })
     assert.deepEqual(strip(await library()), strip(before))

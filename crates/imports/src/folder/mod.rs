@@ -372,6 +372,8 @@ async fn show(
             "SELECT jsonb_build_object('files',(SELECT count(*) FROM folder_check_files WHERE check_id=$1),
                 'titles',count(*),'lookedUp',count(*) FILTER (WHERE looked_up OR error IS NOT NULL),
                 'queued',(SELECT count(*) FROM folder_check_files WHERE check_id=$1 AND state='queued'),
+                'added',(SELECT count(*) FROM folder_check_files WHERE check_id=$1 AND state='added'),
+                'failed',(SELECT count(*) FROM folder_check_files WHERE check_id=$1 AND state='failed'),
                 'done',(SELECT count(*) FROM folder_check_files WHERE check_id=$1 AND state IN ('added','failed')))
              FROM folder_check_titles WHERE check_id=$1",
         )

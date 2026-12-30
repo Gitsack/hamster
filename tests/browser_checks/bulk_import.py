@@ -55,7 +55,7 @@ def check_bulk_import(page):
         elif path == 'imports/folders/c1':
             data = dict(state(), id='c1', root='Old collection', path='/media/old', phase=phase[0], registered=4, skipped=0,
                         partial=False, error=None, interrupted=phase[0] == 'adding', offline=phase[0] == 'adding', lookup=True, unproven=True,
-                        progress=dict(files=8, titles=3, lookedUp=3, queued=4, done=2))
+                        progress=dict(files=8, titles=3, lookedUp=3, queued=4, done=2, added=2, failed=0))
             if phase[0] == 'adding':
                 data['error'] = 'The library storage is not responding.'
         elif path == 'imports/folders/c1/titles/t':

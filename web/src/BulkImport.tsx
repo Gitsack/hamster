@@ -296,7 +296,11 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
   return (
     <>
       <h2 ref={heading} tabIndex={-1}>
-        {(check.interrupted ? (check.offline ? 'Paused' : 'Interrupted') : text) +
+        {(check.interrupted
+          ? check.offline || check.phase === 'adding'
+            ? 'Paused'
+            : 'Interrupted'
+          : text) +
           ': ' +
           check.root}
       </h2>
@@ -312,6 +316,12 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
       </p>
       {check.interrupted && check.offline ? (
         <Recovery check={check} />
+      ) : check.interrupted && check.phase === 'adding' && progress?.failed ? (
+        <p>
+          {count(progress.failed, 'changed file')} left out. Hamster never links a file you did not
+          review. Continue with the {count(progress.queued, 'other file')}, then select{' '}
+          <strong>Check folder again</strong> to review the changed ones.
+        </p>
       ) : (
         <p>
           {check.interrupted
@@ -334,7 +344,7 @@ function Working({ check, act, writable }: { check: Check; act: Act; writable: b
         {check.interrupted && check.phase === 'adding' && (
           <button disabled={!writable} onClick={() => void act('/undo')}>
             <Undo2 />
-            Undo what was added
+            {progress?.added ? 'Undo what was added' : 'Cancel this addition'}
           </button>
         )}
       </div>
@@ -359,7 +369,12 @@ function Recovery({ check }: { check: Check }) {
       </li>
       <li>
         If you moved or deleted the files yourself,{' '}
-        {adding ? 'undo what was added' : 'discard this check'} and check the folder again.
+        {!adding
+          ? 'discard this check'
+          : check.progress?.added
+            ? 'undo what was added'
+            : 'cancel this addition'}{' '}
+        and check the folder again. Hamster never links a file that replaced a reviewed one.
       </li>
     </ol>
   )

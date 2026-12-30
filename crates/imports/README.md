@@ -59,13 +59,21 @@ The review lists every file. Movies need the name and year of exactly one TMDB e
 
 Files that are already linked, hard links to them, titles of another library folder and files that changed within the last minute are left out with the reason. Without a TMDB key only exact names and years of titles in the library match. Failed lookups can be repeated.
 
-**Review and add** shows the library folder, its path and what will change. Each file is then linked in its own transaction. New titles are saved together with their first file and are neither requested nor followed, so automation does not look for missing episodes or better releases. Titles that were in the library keep their follow setting and every other request. If the library or the selection changed after the review, nothing is added and the page asks to look again. A file that changed after the check is skipped and listed.
+**Review and add** shows the library folder, its path and what will change. Each file is then linked in its own transaction. New titles are saved together with their first file and are neither requested nor followed, so automation does not look for missing episodes or better releases. Titles that were in the library keep their follow setting and every other request. If the library or the selection changed after the review, nothing is added and the page asks to look again. If a file changed or disappeared after the check, the addition pauses once and names it. **Continue** adds the others. The changed file is never linked and needs a new check.
 
 ### When the storage goes away
 
-The storage is checked before the preview, during every step of the check, before the addition and before every file. Besides the registered files of the folder, at least one file of the check must still be the same file, by inode, change time and size. A leftover with the same name in the mount point does not pass. When this fails, the check or addition pauses. What was added stays, and the remaining files wait. Reconnect the share and select **Continue**. Every file is compared with the reviewed one again, and none is added twice. A server restart pauses it the same way. If a share gives its files new inode numbers after reconnecting, Hamster stays paused. Undo the addition and check the folder again.
+The storage is checked before the preview, during every step of the check, before the addition and before every file. Each file is compared with the previewed one before it is linked and again right before the change is saved. If it is no longer the same, nothing of it stays, not even a new title. Besides the registered files of the folder, at least one file of the check must still be the same file, by inode, change time and size. A leftover with the same name in the mount point does not pass. When this fails, the check or addition pauses. What was added stays, and the remaining files wait. Reconnect the share and select **Continue**. Every file is compared with the reviewed one again, and none is added twice. A server restart pauses it the same way. If the files were replaced, or a share gives them new inode numbers after reconnecting, Hamster stays paused. Undo or cancel the addition and check the folder again.
 
-Hamster cannot tell a missing share from a new folder without registered files. It then asks you to confirm that the storage is connected before anything is added.
+#### New folders and what cannot be detected
+
+A new folder has no registered files to recognize it by. Before the first addition Hamster asks you to confirm that its storage is connected. No marker file is needed. From the preview on, the previewed files identify the storage, so a disconnect is noticed even if the mount point holds a file with the same name, size and date.
+
+These cases remain:
+
+- **The share is already away when the check of a new folder starts.** The preview then shows what is in the mount point. Look at the path and the files before you confirm the storage.
+- **The mount point holds a file with the path of a registered one.** A new check of a known folder can start there, because registered files are recognized by name only.
+- **The share goes away in the instant between the last comparison and saving the change.** The link then points to the file you reviewed, which is back once the share is.
 
 ### Undo
 
