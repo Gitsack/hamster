@@ -1,5 +1,5 @@
 import type { DetailRow } from './types'
-import { distance } from './releaseDay.ts'
+import { daysUntilAired } from './releaseDay.ts'
 
 export function seasonName(number: number) {
   return number === 0 ? 'Specials' : 'Season ' + number
@@ -25,7 +25,7 @@ export function seasonsOf(rows: DetailRow[]) {
         if (row.available) owned++
         else if (row.downloading) active++
         else if (row.requested) pending++
-        else if (distance(row.airDate) > 0) upcoming++
+        else if (daysUntilAired(row) > 0) upcoming++
       }
       const total = episodes.length
       return {

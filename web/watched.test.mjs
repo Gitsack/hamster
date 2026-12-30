@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { asItem } from './src/catalog.ts'
+import { asDetail, asItem } from './src/catalog.ts'
+import { seasonsOf } from './src/seasons.ts'
 import { lastSeen, markable, unwatched, upcoming, watchStates } from './src/watched.ts'
 
 const row = (seasonNumber, episodeNumber, extra = {}) => ({
@@ -53,6 +54,27 @@ test('the next air date skips specials, past dates and episodes on disk', () => 
   ]
   assert.equal(upcoming(rows).episodeId, '1-3')
   assert.equal(upcoming(rows.slice(0, 3)), undefined)
+})
+
+test('a show counts days on the server clock around midnight, in both directions', (t) => {
+  // The server is on March 15. The first clock is still on the 14th, the second already on the 16th.
+  const clocks = [new Date(2024, 2, 14, 23, 30), new Date(2024, 2, 16, 0, 30)]
+  t.mock.timers.enable({ apis: ['Date'] })
+  const episodes = [-1, 0, 1, 2].map((daysUntil) => ({
+    ...{ id: '1-' + (15 + daysUntil), episodeNumber: 15 + daysUntil, hasFile: false },
+    ...{ airDate: '2024-03-' + (15 + daysUntil), daysUntil },
+  }))
+  const { rows } = asDetail('tvshows', { id: '1', seasons: [{ seasonNumber: 1, episodes }] })
+  for (const clock of clocks) {
+    t.mock.timers.setTime(clock.getTime())
+    assert.equal(upcoming(rows).episodeNumber, 15)
+    assert.equal(upcoming(rows.slice(2)).episodeNumber, 16)
+    assert.deepEqual(
+      markable(rows).map((r) => r.episodeNumber),
+      [14, 15]
+    )
+    assert.equal(seasonsOf(rows)[0].upcoming, 2)
+  }
 })
 
 test('the place in a show is the regular episode watched last', () => {

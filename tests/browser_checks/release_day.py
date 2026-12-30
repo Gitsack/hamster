@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
@@ -5,6 +6,7 @@ from zoneinfo import ZoneInfo
 ROOT = 'http://127.0.0.1:43337/'
 FILM = 'The Extraordinarily Long Film About a Harbor in Winter (2026)'
 SHOW = 'A Remarkably Long Winter Beside the Harbor'
+SHOWS = '00000000-0000-0000-0000-00000000060'
 # instant, browser zone, server zone, window widths
 CASES = {
     'before midnight': ('2026-03-15T23:59', 'UTC', 'UTC', [390]),
@@ -15,6 +17,41 @@ CASES = {
     'both behind UTC': ('2026-03-15T01:00', 'America/Los_Angeles', 'America/Los_Angeles', [320]),
 }
 WORDS = {0: 'Today', 1: 'Tomorrow', 2: 'In 2 days'}
+
+def check_shows(tab, address, server, where):
+    """The show page and Watchlist name the same day as Coming soon."""
+    def episode(days):
+        return dict(id=f'e{days}', episodeNumber=104 + days, title='Lanterns on the Water', hasFile=False, requested=False,
+                    airDate=(server + timedelta(days=days)).isoformat(), daysUntil=days)
+    days = [-1, 0, 1, 2]
+    def show(first):
+        return dict(id=SHOWS + str(first), title=SHOW, episodeCount=4, downloadedEpisodeCount=0,
+                    seasons=[dict(seasonNumber=12, episodes=[episode(n) for n in days if n < 0 or n >= first])])
+    tab.route('**/api/v1/tvshows/' + SHOWS + '*', lambda route: route.fulfill(json=show(int(route.request.url[-1]))))
+    tab.route('**/api/v1/user/watched/*', lambda route: route.fulfill(json=[]))
+    tab.route('**/api/v1/user/next?*', lambda route: route.fulfill(json=[]))
+    tab.route('**/api/v1/user/resume', lambda route: route.fulfill(json=[]))
+    tab.route('**/api/v1/me/watchlist', lambda route: route.fulfill(json=dict(items=[
+        dict(mediaType='tv', externalId=str(900 + n), title=f'{SHOW} {n}', section='tvshows', id=SHOWS + str(n), year=2020,
+             posterUrl=None, genres=None, available=False, inQueue=False, votes=None, createdAt='2026-01-01T00:00:00Z',
+             status='saved', releaseDate=(server + timedelta(days=n)).isoformat(), daysUntil=n) for n in WORDS])))
+    for first, word in WORDS.items():
+        tab.goto(f'{address}#/tvshows/{SHOWS}{first}')
+        line = tab.locator('button.episode-upcoming').filter(has_text=f'S12E{104 + first}')
+        line.wait_for()
+        assert line.locator('strong').inner_text() == word, (*where, first, line.inner_text())
+        if first: continue
+        # The rules stay: an episode is Upcoming until its day, then Missing.
+        for n in days:
+            state = 'Upcoming' if n > 0 else 'Missing'
+            button = tab.get_by_role('button', name=re.compile(f'S12E{104 + n} · {state}'))
+            assert button.count(), (*where, n, state)
+        assert tab.evaluate('document.body.scrollWidth <= innerWidth'), (*where, tab.url)
+    tab.goto(f'{address}#/tools/watchlist')
+    for n, word in WORDS.items():
+        card = tab.locator('li').filter(has=tab.get_by_text(f'{SHOW} {n}', exact=True))
+        assert card.locator('.watch-status-line').inner_text().strip() == word, (*where, n, card.inner_text())
+    assert tab.evaluate('document.body.scrollWidth <= innerWidth'), (*where, tab.url)
 
 def check_release_day(page):
     """Films and episodes of one day read the same, by the server's date and not the browser's."""
@@ -74,4 +111,5 @@ def check_release_day(page):
                 tab.get_by_role('button', name=button).click()
                 tab.wait_for_function("m => document.querySelector('.calendar-jump').firstChild.data === m", arg=month)
             assert asked and all('start' in query and 'end' in query for query in asked), (*where, asked)
+            check_shows(tab, f'{ROOT}?qa=release-day-{number}-{width}', server, where)
             context.close()

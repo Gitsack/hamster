@@ -135,7 +135,7 @@ export function NextUp({
   const airing = ahead && (
     <button className="episode-upcoming" onClick={() => show(ahead)}>
       <CalendarClock />
-      <strong>{countdown(ahead.airDate)}</strong>
+      <strong>{countdown(ahead.airDate, ahead.daysUntil)}</strong>
       <span>
         {episodeCode(ahead)} · {ahead.title}
       </span>

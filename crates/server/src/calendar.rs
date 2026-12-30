@@ -214,13 +214,17 @@ async fn episodes_and_films_count_from_the_server_day() -> Result<(), sqlx::Erro
     for name in [
         "movies",
         "tv_shows",
+        "seasons",
         "episodes",
+        "episode_files",
         "artists",
         "albums",
         "track_files",
         "authors",
         "books",
         "downloads",
+        "users",
+        "recommendation_feedback",
     ] {
         sqlx::query(&format!(
             "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS)"
@@ -228,9 +232,27 @@ async fn episodes_and_films_count_from_the_server_day() -> Result<(), sqlx::Erro
         .execute(&pool)
         .await?;
     }
-    sqlx::query("INSERT INTO tv_shows(title,created_at) VALUES('Show',now())")
+    sqlx::query("ALTER TABLE seasons ADD PRIMARY KEY (id)")
         .execute(&pool)
         .await?;
+    let (show, user) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    sqlx::query("INSERT INTO tv_shows(id,title,tmdb_id,created_at) VALUES($1,'Show','10',now())")
+        .bind(show)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO seasons(id,tv_show_id,season_number,created_at) VALUES($1,$1,1,now())",
+    )
+    .bind(show)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,title,created_at)
+        VALUES($1,'tv','10','interested','Show',now())",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await?;
     // These zones are 26 hours apart, so at least one of them is never on the UTC day.
     for zone in ["Etc/GMT+12", "UTC", "Etc/GMT-14"] {
         sqlx::raw_sql(&format!(
@@ -238,7 +260,7 @@ async fn episodes_and_films_count_from_the_server_day() -> Result<(), sqlx::Erro
             INSERT INTO movies(title,release_date,requested,monitored,has_file,created_at)
                 SELECT 'Film',current_date+n,true,false,false,now() FROM generate_series(-2,2) n;
             INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,air_date,requested,has_file,created_at)
-                SELECT id,gen_random_uuid(),1,n+3,'Part',current_date+n,true,false,now()
+                SELECT id,id,1,n+3,'Part',current_date+n,true,false,now()
                 FROM tv_shows,generate_series(-2,2) n;
             INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,air_date,requested,has_file,created_at)
                 SELECT id,gen_random_uuid(),2,1,'Early copy',current_date+1,true,true,now() FROM tv_shows;"
@@ -285,6 +307,53 @@ async fn episodes_and_films_count_from_the_server_day() -> Result<(), sqlx::Erro
             )
             .await,
             [vec![-1, 0], vec![1], vec![-1, 1], vec![0, 1]],
+            "{zone}"
+        );
+        // The show page counts the same days, and an episode without a date has none.
+        let guide = async || -> Vec<Value> {
+            sqlx::query_scalar::<_, Value>(include_str!("../../tv/src/seasons.sql"))
+                .bind(show)
+                .bind(None::<i32>)
+                .fetch_one(&pool)
+                .await
+                .unwrap()["episodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|episode| episode["daysUntil"].clone())
+                .collect()
+        };
+        assert_eq!(guide().await, [-2, -1, 0, 1, 2], "{zone}");
+        // The watchlist names the next episode, today's first.
+        for next in [Some(0), Some(1), Some(2), None] {
+            let saved: Value = sqlx::query_scalar(concat!(
+                include_str!("../../watchlist/src/catalog.sql"),
+                include_str!("../../watchlist/src/list.sql")
+            ))
+            .bind(user)
+            .bind("interested")
+            .bind(false)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                saved["daysUntil"],
+                serde_json::json!(next),
+                "{zone} {saved}"
+            );
+            sqlx::query("UPDATE episodes SET air_date=NULL WHERE air_date=current_date+$1")
+                .bind(next.unwrap_or(0))
+                .execute(&pool)
+                .await?;
+        }
+        assert_eq!(
+            guide().await,
+            [
+                (-2).into(),
+                (-1).into(),
+                Value::Null,
+                Value::Null,
+                Value::Null
+            ],
             "{zone}"
         );
     }

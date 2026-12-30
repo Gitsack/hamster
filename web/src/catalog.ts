@@ -31,6 +31,7 @@ type Episode = {
   episodeNumber: number
   title: string | null
   airDate?: string | null
+  daysUntil?: number | null
   runtime?: number | null
   hasFile: boolean
 }
@@ -214,6 +215,7 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
           episodeId: ep.id,
           seasonPoster: season.posterUrl,
           airDate: ep.airDate,
+          daysUntil: ep.daysUntil,
           requested: ep.requested,
           title: ep.title || 'Episode ' + ep.episodeNumber,
           group: season.seasonNumber === 0 ? 'Specials' : 'Season ' + season.seasonNumber,

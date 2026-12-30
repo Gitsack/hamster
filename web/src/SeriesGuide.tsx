@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BellPlus, BellRing, CirclePlus, RefreshCw } from 'lucide-react'
 import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
-import { distance } from './releaseDay'
+import { daysUntilAired } from './releaseDay'
 import { RefreshShow } from './TvRemoval'
 
 export function episodeCode(row: {
@@ -24,7 +24,7 @@ export function episodeState(row: DetailRow) {
       ? 'Available'
       : row.requested
         ? 'Requested'
-        : distance(row.airDate) > 0
+        : daysUntilAired(row) > 0
           ? 'Upcoming'
           : 'Missing'
 }
