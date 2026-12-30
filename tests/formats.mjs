@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -248,6 +248,18 @@ export async function checkFormats(api, base, db, env, viewer, password) {
       const kept = reopened.find((row) => row.id === bookFile.id)
       assert.deepEqual([kept?.start, kept?.place, kept?.hidden], [42, '1:1204', true])
       assert.deepEqual(await api('user/resume'), [])
+      // Cleared there, it is gone for both sessions. The book, its file and other readers are not.
+      const admin = { ...mark, userId: (await api('me')).id, place: '2:7' }
+      await api('user/resume', admin, 'PUT', 204)
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, device.token)
+      for (const session of [viewer.token, device.token]) {
+        const rows = await api('user/resume', undefined, 'GET', 200, session)
+        assert.deepEqual(rows.map((row) => row.id), [unrelated.id])
+      }
+      assert.equal((await api('user/resume'))[0].place, '2:7')
+      await api('user/resume', { ...admin, start: 0, place: undefined }, 'PUT', 204)
+      assert.equal((await api('books/' + shelf.books[1].id)).bookFile.id, bookFile.id)
+      await stat(join(shelfDir, path))
       await api('user/resume', { ...unrelated, start: 0 }, 'PUT', 204, viewer.token)
       await api('user/resume', { ...place, start: 0 }, 'PUT', 204, viewer.token)
       assert.deepEqual(await api('user/resume', undefined, 'GET', 200, viewer.token), [])

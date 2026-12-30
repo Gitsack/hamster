@@ -542,6 +542,15 @@ mod tests {
         for user in &users {
             read(&pool, *user, "Harbour", 42., Some("3:1204")).await;
         }
+        // Once pushed out by newer positions, once by age.
+        listen(&pool, me, 60).await;
+        assert_eq!(on_dashboard(&pool, me).await, 50);
+        assert!(place(&pool, me, "Harbour").await.unwrap().1);
+        read(&pool, me, "Harbour", 0., None).await;
+        listen(&pool, me, 1).await;
+        assert_eq!(place(&pool, me, "Harbour").await, None);
+        assert_eq!(on_dashboard(&pool, me).await, 50);
+        read(&pool, me, "Harbour", 42., Some("3:1204")).await;
         wait(&pool, "40 days").await;
         listen(&pool, me, 1).await;
         // Removing the position, or finishing the book, sends a zero.

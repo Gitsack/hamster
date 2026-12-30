@@ -67,6 +67,8 @@ type Bookmark = {
   transcode: boolean
   updated: number
   place?: string
+  /** The server has had this place in an EPUB. Once it no longer does, it was removed elsewhere. */
+  synced?: boolean
 }
 const retention = 30 * 24 * 60 * 60 * 1000
 const validPath = (src: string) =>
@@ -186,6 +188,18 @@ function historyFor(
       recent = recent.filter((b) => b.src !== src)
       save()
     },
+    /** The server never drops a place in an EPUB by itself, so follow what it says. */
+    reconcile(positions: Position[]) {
+      const before = JSON.stringify(recent)
+      recent = recent.flatMap((b) => {
+        if (!b.place) return b
+        const position = positions.find((p) => playbackPath(p) === b.src)
+        if (!position) return b.synced ? [] : b
+        const synced = position.place === b.place || Date.parse(position.at) >= b.updated
+        return synced ? { ...b, synced } : b
+      })
+      if (JSON.stringify(recent) !== before) save()
+    },
     played(src: string) {
       held.delete(src)
     },
@@ -222,6 +236,8 @@ const Commands = createContext<{
   findPosition: (src: string) => Bookmark | undefined
   /** False while the server's positions are still on their way. */
   positionsReady: boolean
+  /** Drops the position on this device and shows that everywhere. */
+  forget: (src: string) => void
   play: (queue: Queue) => void
   append?: (track: Track) => void
 } | null>(null)
@@ -286,7 +302,16 @@ export function Playback({
   function findPosition(src: string) {
     const local = journal.find(src)
     const position = positions?.find((p) => src === playbackPath(p))
+    if (positions && !position && local?.synced) return
     return position ? newer(src, position, local) : local
+  }
+  useEffect(() => {
+    if (positions) journal.reconcile(positions)
+  }, [positions, journal])
+  const [, redraw] = useState(0)
+  function forget(src: string) {
+    journal.remove(src)
+    redraw((n) => n + 1)
   }
   const [queue, setQueue] = useState<Queue>()
   const [minimized, setMinimized] = useState(false)
@@ -324,6 +349,7 @@ export function Playback({
         play,
         journal,
         findPosition,
+        forget,
         positionsReady: !sync || !!positions || unknownPositions,
         append: queue ? append : undefined,
       }}
@@ -574,6 +600,64 @@ export function ReadButton({
         </span>
       )}
     </button>
+  )
+}
+
+/** Starts an EPUB over. The only way to drop its place once it has left Continue playing. */
+export function ClearPlace({
+  context: { request, user },
+  file,
+  title,
+  cleared,
+}: {
+  context: Context
+  file: string
+  title: string
+  cleared: () => void
+}) {
+  const { findPosition, forget } = useContext(Commands)!
+  const cache = useQueryClient()
+  const busy = useRef(false)
+  const [error, setError] = useState(false)
+  const src = readerPath(file)
+  const mark = findPosition(src)
+  if (!mark?.place) return null
+  async function clear() {
+    if (
+      busy.current ||
+      !window.confirm(
+        `Clear your reading position in “${title}”? You are at ${bookPlace(mark!)}. ` +
+          'It will open from the beginning on all your devices. The book stays in the library.'
+      )
+    )
+      return
+    busy.current = true
+    setError(false)
+    try {
+      await request(
+        'user/resume',
+        { userId: user.id, kind: 'book', id: file, start: 0, transcode: false },
+        undefined,
+        'PUT'
+      )
+      // Moves the focus before this button goes.
+      cleared()
+      forget(src)
+      await cache.invalidateQueries({ queryKey: ['resume', user.id] })
+    } catch {
+      setError(true)
+    } finally {
+      busy.current = false
+    }
+  }
+  return (
+    <>
+      <button onClick={() => void clear()}>
+        <RotateCcw />
+        Clear reading position
+      </button>
+      {error && <p role="alert">Couldn’t clear the reading position. Try again.</p>}
+    </>
   )
 }
 
