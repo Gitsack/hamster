@@ -4,6 +4,7 @@ mod cleanup;
 mod client_files;
 pub use automatic::run;
 mod files;
+mod folder;
 mod links;
 mod new_title;
 mod packs;
@@ -114,6 +115,7 @@ fn root(key: &str) -> Result<PathBuf, Error> {
 pub fn router() -> Router<PgPool> {
     Router::new()
         .merge(client_files::router())
+        .merge(folder::router())
         .merge(routes::router())
         .merge(links::router())
         .merge(new_title::router())
@@ -522,8 +524,27 @@ async fn save(
     media: PathBuf,
     download: Option<Uuid>,
 ) -> Reply {
+    let data = json!({"id":plan.target.0,"title":plan.target.1,"mediaType":plan.kind.spec().media});
+    let file = attach(&mut tx, staged, plan, media, download).await?;
+    tx.commit().await.map_err(db)?;
+    let notifications = pool.clone();
+    tokio::spawn(async move {
+        hamster_integrations::emit(&notifications, "import.completed", data).await;
+    });
+    Ok(Json(json!({"fileId":file})))
+}
+
+/// Register one file inside the caller's transaction, after checking the target and the
+/// file once more. Returns the new file record.
+async fn attach(
+    tx: &mut PgConnection,
+    staged: Option<files::Staged>,
+    plan: Plan,
+    media: PathBuf,
+    download: Option<Uuid>,
+) -> Result<Uuid, Error> {
     let id = plan.target.0;
-    if find_free(&mut tx, plan.kind, "", Some(id), true, plan.part)
+    if find_free(&mut *tx, plan.kind, "", Some(id), true, plan.part)
         .await?
         .pop()
         != Some(plan.target.clone())
@@ -546,7 +567,7 @@ async fn save(
     };
     // The target query locks the shared root. Check for an existing registration
     // after acquiring the lock, including stale records whose file is missing.
-    unregistered(&mut tx, &plan.target.2, &name).await?;
+    unregistered(&mut *tx, &plan.target.2, &name).await?;
     let s = plan.kind.spec();
     let (column, value) = match plan.kind {
         Kind::Movie => ("", ""),
@@ -617,13 +638,7 @@ async fn save(
         .map_err(internal)?
         .map_err(file_error)?;
     }
-    tx.commit().await.map_err(db)?;
-    let notifications = pool.clone();
-    let data = json!({"id":id,"title":plan.target.1,"mediaType":s.media});
-    tokio::spawn(async move {
-        hamster_integrations::emit(&notifications, "import.completed", data).await;
-    });
-    Ok(Json(json!({"fileId":file})))
+    Ok(file)
 }
 
 #[cfg(test)]

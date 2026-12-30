@@ -42,6 +42,23 @@ pub struct Stamp {
     dest: (u64, u64),
 }
 
+impl Stamp {
+    /// Tells whether a file changed since an earlier check. Without the device, whose
+    /// number can differ after a restart or a new mount.
+    pub(super) fn fingerprint(&self) -> String {
+        let (_, inode, changed, nanos) = self.src;
+        let (modified, part) = self.modified;
+        format!("{inode}:{changed}.{nanos}:{modified}.{part}:{}", self.bytes)
+    }
+    /// The same for every name of one file.
+    pub(super) fn inode(&self) -> String {
+        format!("{}:{}", self.src.0, self.src.1)
+    }
+    pub(super) fn modified(&self) -> i64 {
+        self.modified.0
+    }
+}
+
 pub(super) fn inspect(source: &File, dir: &File) -> io::Result<Stamp> {
     let s = source.metadata()?;
     let d = dir.metadata()?;

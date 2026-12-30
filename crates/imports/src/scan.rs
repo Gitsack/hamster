@@ -150,8 +150,8 @@ pub(super) struct Walk {
     skips: Vec<(usize, String)>,
     deep: Vec<usize>,
     /// More entries follow `last`, the newest entry visited.
-    stopped: bool,
-    last: Option<String>,
+    pub(super) stopped: bool,
+    pub(super) last: Option<String>,
     deadline: Instant,
     cancelled: Arc<AtomicBool>,
     /// The root itself holds nothing visible.
@@ -162,8 +162,8 @@ pub(super) struct Walk {
 }
 /// The storage failed at this path below the root, empty for the root itself.
 #[derive(Debug)]
-struct Fault {
-    at: String,
+pub(super) struct Fault {
+    pub(super) at: String,
     error: io::Error,
 }
 /// Whether an error concerns one entry only: no permission, or changed since it was listed.
@@ -189,7 +189,7 @@ pub(super) fn walk_formats(root: &Path, extensions: &str) -> io::Result<Walk> {
 
 /// Visit entries in name order, folder by folder, so that `after` marks one position.
 /// It is only compared with names read from disk and never opened.
-fn walk_from(
+pub(super) fn walk_from(
     root: &Path,
     extensions: &str,
     after: Option<&str>,

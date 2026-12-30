@@ -3,7 +3,7 @@ mod collection;
 pub use collection::DeckRequest;
 mod enrich;
 mod owned;
-pub use owned::OwnedTitle;
+pub use owned::{OwnedTitle, ShowGuide, video_by_id, video_search};
 mod providers;
 pub use providers::{
     Explore, library_card, recommend, recording_search, tmdb_key, video_genres, video_lookup,
@@ -109,10 +109,23 @@ struct Addition {
     defaulted: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Group {
     number: i32,
     title: String,
     entries: Vec<(i32, String)>,
+}
+
+impl Metadata {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+    pub fn year(&self) -> Option<i32> {
+        self.year
+    }
+    pub fn provider_id(&self) -> Option<&str> {
+        self.provider_id.as_deref()
+    }
 }
 
 impl Addition {

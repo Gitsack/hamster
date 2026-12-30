@@ -20,7 +20,7 @@ fn openlibrary(path: &str) -> String {
     format!("{}{path}", Provider::OpenLibrary.base())
 }
 
-pub async fn tmdb_key(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+pub async fn tmdb_key(pool: impl sqlx::PgExecutor<'_>) -> Result<Option<String>, sqlx::Error> {
     if let Ok(key) = std::env::var("TMDB_API_KEY")
         && !key.trim().is_empty()
     {
@@ -183,6 +183,32 @@ pub async fn search(pool: &PgPool, kind: Kind, q: &str) -> Result<Vec<Metadata>,
         .take(20)
         .filter_map(|v| parse(kind, v))
         .collect())
+}
+
+pub(super) async fn search_year(
+    pool: &PgPool,
+    kind: Kind,
+    q: &str,
+    year: Option<i32>,
+) -> Result<Vec<Metadata>, Error> {
+    let (path, key) = if kind == Movies {
+        ("search/movie", "year")
+    } else {
+        ("search/tv", "first_air_date_year")
+    };
+    let path = year.map_or_else(|| path.to_owned(), |year| format!("{path}?{key}={year}"));
+    Ok(tmdb(pool, &client(), &path, Some(q)).await?["results"]
+        .as_array()
+        .ok_or_else(tmdb_unexpected)?
+        .iter()
+        .filter_map(|v| parse(kind, v))
+        .collect())
+}
+
+pub(super) async fn title(pool: &PgPool, kind: Kind, id: u32) -> Result<Option<Metadata>, Error> {
+    let section = if kind == Movies { "movie" } else { "tv" };
+    let raw = tmdb(pool, &client(), &format!("{section}/{id}"), None).await?;
+    Ok(parse(kind, &raw))
 }
 
 /// Anime releases use romanized titles, listed as alternatives on TMDB.
