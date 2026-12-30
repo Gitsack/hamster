@@ -14,10 +14,10 @@ export class ApiError extends Error {
 
 /** The browser got no answer at all. Its own wording, such as "Failed to fetch", says little. */
 export class ConnectionError extends Error {
-  constructor() {
-    super(
-      'Hamster is not answering. Check that the server is running and that this device can reach it.'
-    )
+  constructor(
+    message = 'Hamster is not answering. Check that the server is running and that this device can reach it.'
+  ) {
+    super(message)
     this.name = 'ConnectionError'
   }
 }

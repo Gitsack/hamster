@@ -40,21 +40,22 @@ export function useLoadFailure(
   )
 }
 
-/** A list that did not load. `stale` means an earlier answer is still on screen. */
+/** A list, or with `title` a whole page, that did not load. `stale` means an earlier answer is still on screen. */
 export function LoadFailure({
   noun,
+  title = `Couldn’t load ${noun}`,
   stale = false,
   error,
   loading,
   retry,
-}: Failure & { noun: string; stale?: boolean }) {
+}: Failure & { stale?: boolean } & ({ noun: string; title?: undefined } | { noun?: undefined; title: string })) {
   const text = useId()
   return (
     <div className="load-failure" data-stale={stale || undefined}>
       <CircleAlert aria-hidden />
       {/* A new element per attempt, so failing the same way twice is announced twice. */}
       <div key={String(loading)} id={text} role={loading ? undefined : 'alert'}>
-        <h2>{stale ? `Couldn’t refresh ${noun}` : `Couldn’t load ${noun}`}</h2>
+        <h2>{stale ? `Couldn’t refresh ${noun}` : title}</h2>
         <p>
           {stale && 'You are seeing what loaded earlier. '}
           {loadAdvice(error)}

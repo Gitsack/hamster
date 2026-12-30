@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { QueryCache, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
 import { SkipLink } from './SkipLink'
+import { SessionCheck, useFocusAfterCheck, type Check } from './SessionCheck'
 import { sections, type Section, type User, type ScanPreview } from './types'
 import { asItem, asDetail, type RecordData } from './catalog'
 
@@ -44,10 +45,14 @@ const cache = new QueryClient({
 
 /** Names the signed-in account, so other tabs notice when the shared cookie changes hands. */
 const sessionKey = 'hamster.session'
+/** How long to wait for the server to say who is signed in. */
+const checkTimeout = 10000
 
 function Library() {
   const [user, setUser] = useState<User | null>(null)
-  const [loading, setLoading] = useState(true)
+  // Set until the server has answered. Only a 401 means that nobody is signed in.
+  const [check, setCheck] = useState<Check | null>({ loading: true, error: null })
+  useFocusAfterCheck(check)
   // Counts accounts, not renders: an answer that belongs to an earlier one is dropped.
   const session = useRef(0)
   /** Drop everything the account could see, then continue as `next`. */
@@ -55,6 +60,7 @@ function Library() {
     session.current++
     cache.clear()
     setUser(next)
+    setCheck(null)
   }, [])
   const request: Api = useCallback(
     async <T,>(path: string, body?: object, signal?: AbortSignal, method?: string): Promise<T> => {
@@ -88,30 +94,50 @@ function Library() {
     },
     [endSession]
   )
-  useEffect(() => {
+  const identify = useCallback(async () => {
     const abort = new AbortController()
-    request<User>('me', undefined, abort.signal)
-      .then(setUser)
-      .catch(() => {})
-      .finally(() => setLoading(false))
-    return () => abort.abort()
+    const timer = setTimeout(() => abort.abort(), checkTimeout)
+    try {
+      const me = await request<User>('me', undefined, abort.signal)
+      if (typeof me?.id !== 'string') throw new Error('The answer names no account.')
+      return me
+    } catch (error) {
+      if (!abort.signal.aborted) throw error
+      throw new ConnectionError(
+        'Hamster is taking too long to answer. It may be busy or starting, so try again in a moment.'
+      )
+    } finally {
+      clearTimeout(timer)
+    }
   }, [request])
+  /** Finds out who is signed in while nobody is shown. A 401 ends the session in `request`. */
+  const verify = useCallback(async () => {
+    const started = session.current
+    setCheck((last) => ({ loading: true, error: last?.error ?? null }))
+    try {
+      endSession(await identify())
+    } catch (error) {
+      if (started === session.current) setCheck({ loading: false, error: error as Error })
+    }
+  }, [identify, endSession])
+  useEffect(() => void verify(), [verify])
   // Another tab shares the cookie, so its sign-in or sign-out changes this account as well.
   const { id: userId, isAdmin } = user ?? {}
   useEffect(() => {
-    async function identify() {
-      const me = await request<User>('me')
-      if (me.id !== userId || me.isAdmin !== isAdmin) endSession(me)
-    }
     function changed(event: StorageEvent) {
       if (event.key !== sessionKey || event.newValue === (userId ?? '')) return
       if (userId) endSession()
-      // A failure leaves the sign-in form. Nothing of the earlier account is left to show.
-      void identify().catch(() => {})
+      void verify()
     }
     // Covers blocked storage and rights that changed meanwhile. Without an answer, keep going.
     function returned() {
-      if (userId && !document.hidden) void identify().catch(() => {})
+      if (!userId || document.hidden) return
+      identify().then(
+        (me) => {
+          if (me.id !== userId || me.isAdmin !== isAdmin) endSession(me)
+        },
+        () => {}
+      )
     }
     window.addEventListener('storage', changed)
     document.addEventListener('visibilitychange', returned)
@@ -119,7 +145,7 @@ function Library() {
       window.removeEventListener('storage', changed)
       document.removeEventListener('visibilitychange', returned)
     }
-  }, [request, endSession, userId, isAdmin])
+  }, [identify, verify, endSession, userId, isAdmin])
   const capabilities = useQuery({
     queryKey: ['capabilities', user?.id],
     enabled: !!user,
@@ -184,7 +210,7 @@ function Library() {
       return result.map((row) => asItem(section, row))
     },
   })
-  if (loading) return <p role="status">Opening library…</p>
+  if (check) return <SessionCheck check={check} retry={() => void verify()} />
   const app = (
     <App
       enabled={enabled}
