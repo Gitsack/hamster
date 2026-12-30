@@ -13,15 +13,23 @@ pub struct StatedQuality {
     pub resolution: Option<String>,
 }
 
-/// Everything up to the year or episode number is the title, not a tag.
+/// Everything before the year or episode number is the title, not a tag. The number stays, so
+/// that a tag directly behind it is not taken for a title.
 fn tags(name: &str) -> &str {
     static MARK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:(?:19|20)\d{2}|s\d{1,4}(?:[ ._-]?e\d+)*)\b").unwrap()
     });
-    MARK.find_iter(name)
-        .filter(|m| m.start() > 0)
-        .last()
-        .map_or(name, |m| &name[m.end()..])
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:2160p|1080[pi]|720p|576p|480p|4k|uhd|web[ .-]?(?:dl|rip)|blu[ .-]?ray|b[dr]rip|hdtv|dvdrip|[xh][ .]?26[45]|hevc|xvid)\b").unwrap()
+    });
+    let marks: Vec<_> = MARK.find_iter(name).filter(|m| m.start() > 0).collect();
+    // The format follows the title. Behind it, "-S8" or "-2024" is the release group.
+    let format = FORMAT.find(name).map_or(name.len(), |m| m.start());
+    marks
+        .iter()
+        .rfind(|m| m.start() < format)
+        .or(marks.last())
+        .map_or(name, |m| &name[m.start()..])
 }
 
 pub fn stated_quality(name: &str, media: &str) -> Option<StatedQuality> {
@@ -91,6 +99,35 @@ mod tests {
                 "tv",
                 Some("Bluray 720p"),
             ),
+            // A tag directly behind the year or the number, and a group like a season.
+            ("North.Harbor.2026.CAM.1080p", "movies", Some("CAM 1080p")),
+            (
+                "North.Harbor.2026.CAM.1080p.x264-S8",
+                "movies",
+                Some("CAM 1080p"),
+            ),
+            ("North.Harbor.S01E02.CAM.1080p", "tv", Some("CAM 1080p")),
+            (
+                "North.Harbor.2026.1080p.WEB-DL.H.264-S8",
+                "movies",
+                Some("Web 1080p"),
+            ),
+            (
+                "North.Harbor.2026.1080p.WEB-DL.H.264-S8.mkv",
+                "movies",
+                Some("Web 1080p"),
+            ),
+            (
+                "North.Harbor.2026.1080p.BluRay.x264-2024",
+                "movies",
+                Some("Bluray 1080p"),
+            ),
+            (
+                "North.Harbor.S01E02.1080p.WEB.h264-S8",
+                "tv",
+                Some("Web 1080p"),
+            ),
+            ("North-Harbor-S01E02.mkv", "tv", None),
             // Titles are not tags.
             ("Web.2013.1080p.x264-GRP", "movies", Some("1080p")),
             ("Web (2013).mkv", "movies", None),
@@ -107,6 +144,14 @@ mod tests {
         let cam = stated_quality("Silver.River.2022.1080p.HDCAM.x264-GRP", "movies").unwrap();
         assert!(cam.text.ends_with(" 1080p"), "{}", cam.text);
         assert_eq!(cam.source.as_deref(), Some("CAM"));
+        // Scored again later, a saved recording from a cinema is still one.
+        for tag in ["CAM", "TS", "HDCAM", "HDTS"] {
+            let saved = stated_quality(&format!("North.Harbor.2026.{tag}.1080p"), "movies");
+            let text = saved.unwrap().text;
+            let read = crate::evaluate_release(&text, "movies", 0, &Value::Null, &[]);
+            assert_eq!(read["quality"]["isJunkSource"], true, "{tag}: {text}");
+            assert_eq!(read["quality"]["resolution"], "1080p", "{tag}: {text}");
+        }
         let bare = stated_quality("Silver.River.2022.1080p.x264-GRP", "movies").unwrap();
         assert_eq!(
             (bare.source, bare.resolution.as_deref()),
