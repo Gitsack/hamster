@@ -8,7 +8,8 @@ FILMS = {'1': 'Glass Harbor', '2': 'Silver Road'}
 
 def check_stale_tab(page):
     page.goto('about:blank')  # This tab would go on asking for the real account.
-    for run in (profile, watchlist, requests, same_account, unknown, back_as_sam, two_windows, sign_out):
+    for run in (profile, watchlist, requests, same_account, unknown, back_as_sam, two_windows, sign_out,
+            signed_in_again, late_answer):
         server = Server()
         context = page.context.browser.new_context(viewport=dict(width=1280, height=845))
         context.route('**/api/v1/**', server.handle)
@@ -30,6 +31,7 @@ class Server:
             fullName=name.title(), isAdmin=False) for n, name in enumerate(('sam', 'kim'), 1)}
         self.lists = {name: {'1': 'saved', '2': 'requested'} for name in self.users}
         self.logins, self.down, self.changes, self.refused = 0, False, [], []
+        self.hold, self.held = False, []
         self.sign_in('sam')
 
     def sign_in(self, name):
@@ -46,6 +48,11 @@ class Server:
     def handle(self, route):
         request = route.request
         path, change = urlsplit(request.url).path.removeprefix('/api/v1/'), request.method != 'GET'
+        if path == 'login':
+            self.sign_in(request.post_data_json['email'].split('@')[0])
+            return route.fulfill(json=dict(user=self.me()))
+        if path == 'me' and self.hold:
+            return self.held.append((route, self.me()))
         if not self.user:
             return route.fulfill(status=401, body='')
         if path == 'me':
@@ -217,3 +224,53 @@ def sign_out(tab, server):
     leave.click()
     tab.locator('[name=email]').wait_for()
     assert server.changes == [('kim', 'POST logout')], server.changes
+
+def sign_in_here(tab):
+    tab.locator('[name=email]').fill('sam@example.test')
+    tab.locator('[name=password]').fill('password-of-sam')
+    tab.locator('[name=password]').press('Enter')
+    tab.locator('.desktop-sidebar .account-trigger').filter(has_text='Sam').wait_for()
+
+def signed_in_again(tab, server):
+    """The notice belongs to the sign-in it was shown in, not to the next one of the same person."""
+    visit(tab, 'tools/account')
+    tab.locator('[name=fullName]').wait_for()
+    server.sign_in('kim')
+    name(tab, 'Samuel')
+    notice(tab)
+    server.user = None  # Kim signs out in another tab, and this page finds out.
+    visit(tab, 'tools/watchlist')
+    tab.locator('[name=email]').wait_for()
+    assert not tab.locator('dialog[open]').count()
+    sign_in_here(tab)
+    remove = tab.get_by_role('button', name='Remove Glass Harbor')
+    remove.wait_for()
+    tab.wait_for_timeout(200)
+    assert not tab.locator('dialog[open]').count(), 'An obsolete notice came back'
+    untouched(server)
+    remove.click()
+    remove.wait_for(state='detached')
+    assert server.changes == [('sam', 'DELETE watchlist/movie/1')], server.changes
+
+def late_answer(tab, server):
+    """Who was signed in is only known after this page signed out and in again."""
+    visit(tab, 'tools/watchlist')
+    remove = tab.get_by_role('button', name='Remove Glass Harbor')
+    remove.wait_for()
+    server.sign_in('kim')
+    server.hold = True
+    with tab.expect_request('**/api/v1/me'):
+        remove.click()
+    for _ in range(40):
+        if server.held:
+            break
+        tab.wait_for_timeout(50)
+    (route, kim), = server.held
+    server.user, server.hold = None, False
+    visit(tab, 'requests')
+    sign_in_here(tab)
+    with tab.expect_response('**/api/v1/me'):
+        route.fulfill(json=kim)
+    tab.wait_for_timeout(200)
+    assert not tab.locator('dialog[open]').count(), 'A late answer opened an obsolete notice'
+    untouched(server)

@@ -66,7 +66,7 @@ export async function checkStaleTab(api, base, database, password) {
     ]
     const before = await stored()
     for (const [path, ...change] of changes)
-      for (const [now, page] of [[kim, sam], [sam, kim], [kim, { session: 'local' }], [kim, { session: 'x' }]]) {
+      for (const [now, page] of [[kim, sam], [sam, kim], [kim, { session: 'local:' + kim.id }], [kim, { session: 'x' }]]) {
         const refused = await send(now.cookie, page.session, path, ...change)
         assert.equal(refused.status, 412, path)
         assert.equal(refused.cookie, null, path)
@@ -90,6 +90,44 @@ export async function checkStaleTab(api, base, database, password) {
     const list = (await stored()).find((row) => row.email === 'stale-kim@example.test').list
     assert.deepEqual(list.map((row) => [row.title, row.action]), [['Stale 1', 'interested'], ['Stale 2', 'requested']])
 
+    // A trusted network has no cookie. Its pages belong to the account that was chosen when they opened.
+    const choose = (userId) => api('settings/network-access', { enabled: true, userId }, 'PUT')
+    const network = async () => JSON.parse((await send(null, null, 'me', undefined, 'GET')).text)
+    await choose(sam.id)
+    const samLocal = await network()
+    assert.deepEqual([samLocal.id, samLocal.localAccess, samLocal.session], [sam.id, true, 'local:' + sam.id])
+    const save = async (session, status, fullName) => {
+      const answers = [
+        await send(null, session, 'user/profile', { fullName, librarySorts: {} }),
+        await send(null, session, 'watchlist/' + film(5), details(5)),
+        await send(null, session, 'watchlist/' + film(5), undefined, 'DELETE'),
+        await send(null, session, 'watchlist/' + film(6), details(6)),
+      ]
+      assert.deepEqual(answers.map((answer) => answer.status), status)
+    }
+    const row = async (email) => (await stored()).find((row) => row.email === email)
+    const [saved, refused] = [[200, 204, 204, 204], [412, 412, 412, 412]]
+    await save(samLocal.session, saved, 'Sam at home')
+    const samRow = await row('stale-sam@example.test')
+    assert.equal(samRow.full_name, 'Sam at home')
+    assert.ok(samRow.list.some((entry) => entry.title === 'Stale 6'))
+    await choose(kim.id)
+    const kimLocal = await network()
+    assert.deepEqual([kimLocal.id, kimLocal.session], [kim.id, 'local:' + kim.id])
+    const unchanged = await stored()
+    // The page of Sam, one from before names had an account, and one of a session with a cookie.
+    for (const old of [samLocal.session, 'local', sam.session]) await save(old, refused, 'Sam at home')
+    assert.deepEqual(await stored(), unchanged, 'The old page changed neither account')
+    await save(kimLocal.session, saved, 'Kim at home')
+    const kimRow = await row('stale-kim@example.test')
+    assert.equal(kimRow.full_name, 'Kim at home')
+    assert.ok(kimRow.list.some((entry) => entry.title === 'Stale 6'))
+    assert.deepEqual(await row('stale-sam@example.test'), samRow)
+    // Chosen again, Sam's first page saves again.
+    await choose(sam.id)
+    await save(samLocal.session, saved, 'Sam')
+    await api('settings/network-access', { enabled: false }, 'PUT')
+
     // A late answer to a sign-out must not take the cookie of whoever signed in meanwhile.
     const out = await send(sam.cookie, sam.session, 'logout', {}, 'POST')
     assert.deepEqual([out.status, out.cookie], [204, null])
@@ -98,6 +136,7 @@ export async function checkStaleTab(api, base, database, password) {
     assert.equal(plain.status, 204)
     assert.match(plain.cookie, /^hamster_session=; Max-Age=0/)
   } finally {
+    await api('settings/network-access', { enabled: false }, 'PUT')
     await db.query("DELETE FROM users WHERE email LIKE 'stale-%@example.test'")
     await db.end()
   }

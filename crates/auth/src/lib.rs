@@ -60,9 +60,10 @@ impl SessionName {
             .finalize();
         Self(URL_SAFE_NO_PAD.encode(&digest[..16]))
     }
-    /// The account of a trusted network has no session of its own.
-    fn local() -> Self {
-        Self("local".into())
+    /// The account of a trusted network has no session of its own. An administrator can choose
+    /// another one at any time, so the name says whose it is.
+    fn local(user: Uuid) -> Self {
+        Self(format!("local:{user}"))
     }
     /// Refuses a request that was meant for another session. Clients may leave the name out.
     fn expect(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
@@ -313,8 +314,9 @@ pub async fn require_user(
         }
     }
     local::check(&req)?;
-    SessionName::local().expect(req.headers())?;
     let user = local::account(&pool).await?;
+    let session = SessionName::local(user.id);
+    session.expect(req.headers())?;
     let path = req.uri().path();
     if path == "/user/password"
         || (!req.method().is_safe() && (path == "/users" || path.starts_with("/users/")))
@@ -322,7 +324,7 @@ pub async fn require_user(
         return Err(StatusCode::FORBIDDEN);
     }
     req.extensions_mut().insert(LocalAccess);
-    req.extensions_mut().insert(SessionName::local());
+    req.extensions_mut().insert(session);
     req.extensions_mut().insert(user);
     let mut response = next.run(req).await;
     if cookie_present {
@@ -362,7 +364,13 @@ mod tests {
         assert_eq!(mine.expect(&headers), Ok(()));
         headers.insert(SESSION, mine.0.parse().unwrap());
         assert_eq!(mine.expect(&headers), Ok(()));
-        for wrong in [other, SessionName::local()] {
+        let (sam, kim) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        for wrong in [other, SessionName::local(sam)] {
+            assert_eq!(wrong.expect(&headers), Err(StatusCode::PRECONDITION_FAILED));
+        }
+        headers.insert(SESSION, SessionName::local(sam).0.parse().unwrap());
+        assert_eq!(SessionName::local(sam).expect(&headers), Ok(()));
+        for wrong in [mine, SessionName::local(kim)] {
             assert_eq!(wrong.expect(&headers), Err(StatusCode::PRECONDITION_FAILED));
         }
     }

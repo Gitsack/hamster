@@ -34,9 +34,12 @@ const cache = new QueryClient({ defaultOptions: { queries: { retry: false, stale
 function Library() {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
+  // Who the server says is signed in, after it refused a change of the account `shown`.
+  const [change, setChange] = useState<{ shown: User; current: User }>()
   function clearSession() {
     cache.clear()
     setUser(null)
+    setChange(undefined)
   }
   const send: Send = useCallback(
     async <T,>(
@@ -79,12 +82,10 @@ function Library() {
       .finally(() => setLoading(false))
     return () => abort.abort()
   }, [send])
-  // Who the server says is signed in, after it refused a change of the account `shown`.
-  const [change, setChange] = useState<{ shown: User; current: User }>()
   const request = useMemo(
     () => ownChanges(send, user, (current) => user && setChange({ shown: user, current })),
     // One per sign-in, so that a page that is gone cannot act for the next one.
-    [send, user?.id]
+    [send, user]
   )
   const capabilities = useQuery({
     queryKey: ['capabilities', user?.id],
@@ -198,7 +199,8 @@ function Library() {
     <>
       {user && <SkipLink />}
       {app}
-      {change && change.shown.id === user?.id && (
+      {/* Not by id: a late answer to an earlier sign-in of the same person is obsolete too. */}
+      {change && change.shown === user && (
         <AccountChanged {...change} close={() => setChange(undefined)} />
       )}
     </>
