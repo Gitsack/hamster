@@ -542,6 +542,8 @@ function FolderScan({
     })
   }
   const folder = roots.data?.find((row) => row.id === selected)
+  // The last step failed, so the scan has not seen the whole folder.
+  const failed = !!error && errorAt === 'continue'
   function halt() {
     clearTimeout(giveUp.current)
     job.current?.abort()
@@ -900,9 +902,11 @@ function FolderScan({
                       ? report.skipped
                         ? 'End of folder, but not everything could be read.'
                         : 'End of folder. Scan again to pick up files added since.'
-                      : state.paused
-                        ? 'Scan paused.'
-                        : 'More of this folder is left to scan.'}
+                      : failed
+                        ? 'Scan incomplete. Files may be missing from this list.'
+                        : state.paused
+                          ? 'Scan paused.'
+                          : 'More of this folder is left to scan.'}
               </p>
               {report.next && (
                 <>
@@ -912,7 +916,7 @@ function FolderScan({
                     in {state.steps} {state.steps === 1 ? 'step' : 'steps'}, up to{' '}
                     <code>{report.next}</code>
                   </small>
-                  {error && errorAt === 'continue' && <span role="alert">{error}</span>}
+                  {failed && <span role="alert">{error}</span>}
                   <div className="import-buttons">
                     {/* The same button, so it keeps the focus. */}
                     <button
@@ -931,6 +935,11 @@ function FolderScan({
                     {!auto && (
                       <button disabled={!!review} onClick={() => void walk(report)}>
                         {busy ? 'Working…' : 'Continue scanning'}
+                      </button>
+                    )}
+                    {!auto && failed && (
+                      <button disabled={!!review} onClick={() => void walk()}>
+                        Scan again from the start
                       </button>
                     )}
                   </div>

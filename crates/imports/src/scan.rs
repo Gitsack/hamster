@@ -95,30 +95,28 @@ pub(super) async fn candidates(
     let cancelled = cancel.0.clone();
     let folder = path.clone();
     // A stalled call blocks further ones for this folder only, not the permit.
-    let walk = hamster_storage::run(&path, move || {
+    let walk = match hamster_storage::run(&path, move || {
         let extensions = scan.kind.spec().extensions;
         let after = after.as_deref();
         walk_from(Path::new(&folder), extensions, after, cancelled, true)
     })
     .await
     .map_err(away)?
-    .map_err(|fault| {
-        tracing::warn!(error=%fault.error, "library scan interrupted");
-        if fault.at.is_empty() {
-            return away(
-                if fault.error.kind() == io::ErrorKind::StaleNetworkFileHandle {
-                    Offline::Unmounted
-                } else {
-                    Offline::Unreadable
-                },
-            );
+    {
+        Err(fault) if !fault.lost => {
+            tracing::warn!(error=%fault.error, "library scan interrupted");
+            return Err(if fault.at.is_empty() {
+                away(Offline::Unreadable)
+            } else {
+                away(format!(
+                    "“{}” could not be read. Its storage may be disconnected.",
+                    fault.at
+                ))
+            });
         }
-        away(format!(
-            "“{}” could not be read. Its storage may be disconnected.",
-            fault.at
-        ))
-    })?;
-    if walk.empty {
+        walk => walk,
+    };
+    if walk.as_ref().map_or(true, |walk| walk.empty) {
         // An empty mount point must not pass for a folder without files.
         let mut conn = pool.acquire().await.map_err(db)?;
         hamster_storage::ready(&mut conn, &path)
@@ -126,6 +124,16 @@ pub(super) async fn candidates(
             .map_err(db)?
             .map_err(away)?;
     }
+    // Renamed, deleted or on a share that went away: nothing here tells which.
+    let walk = walk.map_err(|fault| {
+        fail(
+            StatusCode::CONFLICT,
+            &format!(
+                "The scan stopped at “{}”, which can no longer be found. The rest of the folder was not checked. Check the folder and its storage. If the entry is back, resume the scan. Otherwise scan again from the start.",
+                fault.at
+            ),
+        )
+    })?;
     if walk.stopped && walk.last.is_none() {
         // Without a new position, continuing would repeat this step forever.
         return Err(fail(
@@ -159,12 +167,16 @@ pub(super) struct Walk {
     /// End with an error when the storage fails, instead of skipping what it cannot read.
     strict: bool,
     failed: Option<String>,
+    /// The entry to continue from is gone, so what follows it cannot be told.
+    lost: bool,
 }
-/// The storage failed at this path below the root, empty for the root itself.
+/// The walk ended at this path below the root, empty for the root itself.
 #[derive(Debug)]
 struct Fault {
     at: String,
     error: io::Error,
+    /// The entry to continue from is gone. Otherwise the storage failed.
+    lost: bool,
 }
 /// Whether an error concerns one entry only: no permission, or changed since it was listed.
 /// Anything else, such as an I/O error or a stale handle, comes from the storage.
@@ -208,6 +220,7 @@ fn walk_from(
         empty: false,
         strict,
         failed: None,
+        lost: false,
     };
     let after: Vec<_> = after
         .map(|path| path.split('/').collect())
@@ -217,6 +230,7 @@ fn walk_from(
         Err(error) => Err(Fault {
             at: walk.failed.unwrap_or_default(),
             error,
+            lost: walk.lost,
         }),
     }
 }
@@ -244,6 +258,14 @@ impl Walk {
             self.skip(path.to_owned())
         }
         Ok(())
+    }
+
+    /// End the walk because the entry to continue from is gone. Going on with whatever is
+    /// there now would pass for the rest of the folder.
+    fn lose(&mut self, path: String) -> io::Error {
+        self.lost = true;
+        self.failed = Some(path);
+        io::Error::other("the position of the scan is gone")
     }
 
     /// The next names in order, starting with the one `after` points at. Holds no more
@@ -285,15 +307,12 @@ impl Walk {
                 names.pop_last();
             }
         }
-        if empty && self.strict && !after.is_empty() {
-            // An earlier step found entries here. This is what a lost mount looks like.
-            return Err(rustix::io::Errno::STALE.into());
+        if let Some(first) = after.first()
+            && names.first().is_none_or(|name| name != first)
+        {
+            return Err(self.lose(format!("{prefix}{first}")));
         }
         self.empty |= empty && prefix.is_empty();
-        if after.len() > 1 && names.first().is_none_or(|name| name != after[0]) {
-            // The folder being resumed is gone, and with it what was left to scan in it.
-            self.skip(format!("{prefix}{}", after[0]))
-        }
         Ok(names)
     }
 
@@ -361,6 +380,8 @@ impl Walk {
                         self.paths.push(rel)
                     }
                 }
+                // Something else took the place of the folder being resumed.
+                _ if !inner.is_empty() => return Err(self.lose(rel)),
                 _ => (),
             }
         }
@@ -586,8 +607,7 @@ mod tests {
             assert_eq!(rest.paths, files[seen..], "{after}");
         }
         for outside in ["../a", "/etc", ".."] {
-            let rest = walk(&folder, Kind::Movie, Some(outside)).unwrap();
-            assert!(rest.paths.iter().all(|path| files.contains(&path.as_str())));
+            assert!(walk(&folder, Kind::Movie, Some(outside)).unwrap_err().lost);
         }
         fs::remove_dir_all(folder).unwrap();
     }
@@ -609,24 +629,37 @@ mod tests {
         // The folder being resumed is an empty mount point, below the root or the root itself.
         fs::rename(folder.join("b"), &away).unwrap();
         fs::create_dir(folder.join("b")).unwrap();
-        assert_eq!(resume("b/1.mkv").unwrap_err().at, "b");
+        let lost = |after, at: &str| {
+            let fault = resume(after).unwrap_err();
+            assert!(fault.lost, "{after}");
+            assert_eq!(fault.at, at);
+        };
+        lost("b/1.mkv", "b/1.mkv");
+        // Another file in it changes nothing, whether it sorts before or after the position.
+        for stray in ["0.mkv", "9.mkv"] {
+            fs::write(folder.join("b").join(stray), "x").unwrap();
+            lost("b/1.mkv", "b/1.mkv");
+            fs::remove_file(folder.join("b").join(stray)).unwrap();
+        }
         // A folder without entries of its own is still a normal position.
         assert_eq!(resume("b").unwrap().paths, ["c/1.mkv", "c/2.mkv"]);
-        // Removed for good, the scan goes on and names it.
+        // Removed, or replaced by a file of the same name.
         fs::remove_dir(folder.join("b")).unwrap();
-        let gone = resume("b/1.mkv").unwrap();
-        assert_eq!(gone.paths, ["c/1.mkv", "c/2.mkv"]);
-        assert_eq!(gone.skips, [(0, "b".to_owned())]);
-        // A single file that is gone is no loss: it was already listed.
-        assert_eq!(resume("a/1.mkv.gone").unwrap().skipped(), 0);
+        lost("b/1.mkv", "b");
+        lost("b", "b");
+        fs::write(folder.join("b"), "x").unwrap();
+        lost("b/1.mkv", "b");
+        fs::remove_file(folder.join("b")).unwrap();
+        lost("a/1.mkv.gone", "a/1.mkv.gone");
         fs::rename(&away, folder.join("b")).unwrap();
         assert_eq!(resume("b/1.mkv").unwrap().paths[0], "b/2.mkv");
 
         fs::rename(&folder, &away).unwrap();
-        assert_eq!(resume("a/1.mkv").unwrap_err().at, "");
+        let missing = resume("a/1.mkv").unwrap_err();
+        assert!(missing.at.is_empty() && !missing.lost);
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join(".hidden"), "x").unwrap();
-        assert_eq!(resume("a/1.mkv").unwrap_err().at, "");
+        lost("a/1.mkv", "a");
         assert!(walk(&folder, Kind::Movie, None).unwrap().empty);
         fs::remove_dir_all(&folder).unwrap();
         fs::remove_dir_all(away).unwrap();
