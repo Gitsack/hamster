@@ -39,10 +39,23 @@ export function keyBytes(key: string) {
   return Uint8Array.from(text, (c) => c.charCodeAt(0))
 }
 
+/** The browser offers push, but its own service for it is switched off or does not answer. */
+export class NoPushService extends Error {
+  constructor(cause: unknown) {
+    super('This browser can’t reach its push service. It may be switched off or offline.', {
+      cause,
+    })
+  }
+}
+const fromBrowser = <T>(answer: Promise<T>) =>
+  answer.catch((error) => {
+    throw new NoPushService(error)
+  })
+
 async function current() {
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null
   const worker = await navigator.serviceWorker.getRegistration('/')
-  return (await worker?.pushManager.getSubscription()) ?? null
+  return worker ? await fromBrowser(worker.pushManager.getSubscription()) : null
 }
 
 /**
@@ -51,7 +64,7 @@ async function current() {
  */
 async function forget(only?: string) {
   const worker = await navigator.serviceWorker.getRegistration('/')
-  const subscription = await worker?.pushManager.getSubscription()
+  const subscription = worker && (await fromBrowser(worker.pushManager.getSubscription()))
   if (only && subscription && subscription.endpoint !== only) return
   for (const shown of (await worker?.getNotifications()) ?? []) shown.close()
   await subscription?.unsubscribe()
@@ -194,10 +207,12 @@ export async function turnOnPush(request: Api, key: string) {
       await forget()
       await navigator.serviceWorker.register('/sw.js')
       const worker = await navigator.serviceWorker.ready
-      return worker.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: keyBytes(key),
-      })
+      return fromBrowser(
+        worker.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: keyBytes(key),
+        })
+      )
     })
     try {
       await register(request, subscription, false)

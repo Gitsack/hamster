@@ -6,6 +6,7 @@ import type { User } from './types'
 import {
   browserNow,
   checkPush,
+  NoPushService,
   obstacle,
   showPushTitles,
   testPush,
@@ -14,7 +15,6 @@ import {
 } from './push'
 import './push-settings.css'
 
-const fallback = 'You always find answers on your dashboard and under My requests.'
 const reasons = {
   'insecure': 'Browsers only allow notifications when Hamster is opened over HTTPS.',
   'home-screen':
@@ -63,7 +63,16 @@ export function PushSettings({
       setBusy(false)
     }
   }
+  function retry() {
+    setError('')
+    setNotice('')
+    void cache.invalidateQueries({ queryKey: ['push', user.id] })
+  }
+  const failed = server.error ?? device.error
+  const checking = server.isFetching || device.isFetching
   const on = device.data?.active
+  // Nothing arrives on this device, or something about it just failed.
+  let elsewhere = !!error
   let body
   if (user.localAccess)
     body = (
@@ -72,18 +81,26 @@ export function PushSettings({
         notifications.
       </p>
     )
-  else if (!writable) body = <p>Not available while Hamster is read only. {fallback}</p>
-  else if (server.error || device.error)
+  else if (!writable) {
+    elsewhere = true
+    body = <p>Not available while Hamster is read only.</p>
+  } else if (failed) {
+    elsewhere = true
     body = (
       <p role="alert">
-        Couldn’t check notifications.{' '}
-        <button onClick={() => void cache.invalidateQueries({ queryKey: ['push', user.id] })}>
+        {checking
+          ? 'Trying again…'
+          : failed instanceof NoPushService
+            ? failed.message
+            : 'Couldn’t check notifications.'}{' '}
+        <button aria-disabled={checking} onClick={() => !checking && retry()}>
           Retry
         </button>
       </p>
     )
-  else if (!server.data) body = <p>Checking…</p>
-  else if (!server.data.key)
+  } else if (!server.data) body = <p>Checking…</p>
+  else if (!server.data.key) {
+    elsewhere = true
     body = (
       <p>
         Notifications are turned off on this server.{' '}
@@ -91,17 +108,13 @@ export function PushSettings({
           <a href="#/tools/integrations/notifications">Turn them on in Settings</a>
         ) : (
           'An administrator can turn them on.'
-        )}{' '}
-        {fallback}
+        )}
       </p>
     )
-  else if (blocked)
-    body = (
-      <p>
-        {reasons[blocked]} {fallback}
-      </p>
-    )
-  else if (!device.data) body = <p>Checking…</p>
+  } else if (blocked) {
+    elsewhere = true
+    body = <p>{reasons[blocked]}</p>
+  } else if (!device.data) body = <p>Checking…</p>
   else if (!on)
     body = (
       <>
@@ -118,7 +131,7 @@ export function PushSettings({
               void run(async () => {
                 if (await turnOnPush(request, server.data.key!))
                   return 'Notifications are on for this device.'
-                return 'The browser did not allow notifications. ' + fallback
+                throw new Error('The browser did not allow notifications.')
               })
             }
           >
@@ -182,7 +195,13 @@ export function PushSettings({
       <h2 id="push-settings">Notifications on this device</h2>
       {body}
       {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && !failed && <p role="alert">{error}</p>}
+      {elsewhere && (
+        <p>
+          You always find answers on your <a href="#/tools/overview">dashboard</a> under “Your
+          requests”, and in <a href="#/requests">My requests</a>.
+        </p>
+      )}
     </section>
   )
 }
