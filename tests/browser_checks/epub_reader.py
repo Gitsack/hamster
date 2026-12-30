@@ -213,6 +213,16 @@ def check_epub_reader(page):
         assert cards.first.locator('small').all_inner_texts() == ['Mara Lind', f'{share}% read']
         page.get_by_role('button', name='Play next episode Skyline S02E05 Low Tide').wait_for()
         assert resume.locator('progress').evaluate('e => [e.value, e.max]') == [share, 100]
+        # A place too old for the dashboard still opens from the library, on any device.
+        library.marks[0]['hidden'] = True
+        page.evaluate("() => { for (const k of Object.keys(localStorage)) if (k.startsWith('hamster.playback')) localStorage.removeItem(k) }")
+        page.goto(HOME + '?qa=epub-old#/tools/overview')
+        page.get_by_role('button', name='Play next episode Skyline S02E05 Low Tide').wait_for()
+        assert cards.locator('strong').all_inner_texts() == ['Skyline']
+        page.goto(HOME + '?qa=epub-old-book#/books/' + BOOK)
+        page.get_by_role('button', name=f'Continue {TITLE} at {share}%').wait_for()
+        library.marks[0]['hidden'] = False
+        page.goto(HOME + '?qa=epub-again#/tools/overview')
         resume.click()
         reader = reader_of(page)
         # The last page finishes the book.

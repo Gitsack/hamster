@@ -475,7 +475,7 @@ try {
   try {
     const viewer = await api('login', { email: memberEmail, password })
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
-    await checkFormats(api, base, fixtures, env, viewer)
+    await checkFormats(api, base, fixtures, env, viewer, password)
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkRequests(api, base, fixtures, viewer, password)
   } finally {

@@ -19,7 +19,7 @@ const releases = [
 ]
 const escape = (text) => text.replaceAll('&', '&amp;')
 
-export async function checkFormats(api, base, db, env, viewer) {
+export async function checkFormats(api, base, db, env, viewer, password) {
   const mock = createServer((req, res) => {
     const items = releases
       .map(
@@ -233,6 +233,22 @@ export async function checkFormats(api, base, db, env, viewer) {
       const [reading] = await api('user/resume', undefined, 'GET', 200, viewer.token)
       assert.deepEqual([reading.start, reading.duration, reading.place], [42, 100, '1:1204'])
       await api('user/resume', { ...mark, place: '1:x' }, 'PUT', 400, viewer.token)
+      // A month later, playing something else keeps the exact place for another device.
+      await db.query(
+        `UPDATE users SET preferences=jsonb_set(preferences,'{resume,0,at}',to_jsonb(now()-interval '31 days'))
+          WHERE id=$1`,
+        [viewer.user.id]
+      )
+      const other = await db.query('SELECT id FROM book_files WHERE id<>$1 LIMIT 1', [bookFile.id])
+      const unrelated = { ...place, id: other.rows[0].id }
+      await api('user/resume', { ...unrelated, start: 2 }, 'PUT', 204, viewer.token)
+      const device = await api('login', { email: viewer.user.email, password })
+      assert.notEqual(device.token, viewer.token)
+      const reopened = await api('user/resume', undefined, 'GET', 200, device.token)
+      const kept = reopened.find((row) => row.id === bookFile.id)
+      assert.deepEqual([kept?.start, kept?.place, kept?.hidden], [42, '1:1204', true])
+      assert.deepEqual(await api('user/resume'), [])
+      await api('user/resume', { ...unrelated, start: 0 }, 'PUT', 204, viewer.token)
       await api('user/resume', { ...place, start: 0 }, 'PUT', 204, viewer.token)
       assert.deepEqual(await api('user/resume', undefined, 'GET', 200, viewer.token), [])
     }

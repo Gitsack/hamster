@@ -99,7 +99,8 @@ fn valid_place(place: &str) -> bool {
 }
 
 // Serialize a user's changes in one UPDATE, retaining at most 50 recent
-// positions. A zero position removes the entry, and so does finishing a movie or
+// positions. The place in an EPUB stays until it is removed, the book is finished
+// or its file is gone; resume.sql keeps old ones off the dashboard. A zero position removes the entry, and so does finishing a movie or
 // episode, which marks it as watched. Never accept a URL or title.
 pub(crate) async fn bookmark(
     State(pool): State<PgPool>,
@@ -148,13 +149,15 @@ pub(crate) async fn bookmark(
     }
     sqlx::query("UPDATE users u SET preferences=jsonb_set(coalesce(preferences,'{}'),'{resume}',coalesce((
         SELECT jsonb_agg(entry ORDER BY stamp DESC) FROM (
-            SELECT x AS entry,(x->>'at')::timestamptz AS stamp FROM jsonb_array_elements(coalesce(u.preferences->'resume','[]')) x
-              WHERE x->>'id'<>$2::uuid::text AND (x->>'at')::timestamptz>now()-interval '30 days'
-            UNION ALL
-            SELECT jsonb_strip_nulls(jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'duration',$6::float8,'place',$7::text,'at',now())),now()
-              WHERE $4>0
-            ORDER BY stamp DESC LIMIT 50
-        ) r
+            SELECT entry,stamp,row_number() OVER (ORDER BY stamp DESC) AS n FROM (
+                SELECT x AS entry,(x->>'at')::timestamptz AS stamp FROM jsonb_array_elements(coalesce(u.preferences->'resume','[]')) x
+                  WHERE x->>'id'<>$2::uuid::text
+                UNION ALL
+                SELECT jsonb_strip_nulls(jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'duration',$6::float8,'place',$7::text,'at',now())),now()
+                  WHERE $4>0
+            ) a
+        ) r WHERE (n<=50 AND stamp>now()-interval '30 days')
+            OR (entry ? 'place' AND EXISTS(SELECT FROM book_files f WHERE f.id::text=entry->>'id'))
     ),'[]')) WHERE u.id=$1")
     .bind(user.id).bind(mark.id).bind(mark.kind).bind(if finished { 0. } else { mark.start }).bind(mark.transcode)
     .bind(mark.duration.filter(|d| *d > 0.)).bind(mark.place)
@@ -369,6 +372,198 @@ mod tests {
             assert_eq!(films.len(), size);
         }
         Ok(())
+    }
+
+    /// Two readers, an EPUB, a comic and 60 tracks.
+    async fn shelf() -> (PgPool, Vec<Uuid>) {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        for table in [
+            "users",
+            "authors",
+            "books",
+            "book_files",
+            "albums",
+            "tracks",
+            "track_files",
+        ] {
+            sqlx::raw_sql(&format!(
+                "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO users(email,password,preferences,created_at) VALUES ('a@test','x','{\"theme\":\"dark\"}',now()),('b@test','x','{}',now());
+            INSERT INTO authors(name,created_at) VALUES ('Mara Lind',now());
+            INSERT INTO books(author_id,title,created_at) SELECT id,t,now() FROM authors,unnest(ARRAY['Harbour','Comic']) t;
+            INSERT INTO book_files(book_id,relative_path,size_bytes,created_at) SELECT id,title,1,now() FROM books;
+            INSERT INTO albums(artist_id,title,created_at) VALUES (gen_random_uuid(),'Album',now());
+            INSERT INTO tracks(album_id,title,track_number,created_at) SELECT id,'Song '||n,n,now() FROM albums,generate_series(1,60) n;
+            INSERT INTO track_files(album_id,track_id,relative_path,size_bytes,created_at) SELECT album_id,id,title,1,now() FROM tracks;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let users = sqlx::query_scalar("SELECT id FROM users ORDER BY email")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        (pool, users)
+    }
+
+    fn reader(id: Uuid) -> Extension<User> {
+        Extension(User {
+            id,
+            email: String::new(),
+            is_admin: false,
+            full_name: None,
+        })
+    }
+
+    async fn book(pool: &PgPool, title: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM book_files WHERE relative_path=$1")
+            .bind(title)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn read(pool: &PgPool, user: Uuid, title: &str, start: f64, place: Option<&str>) {
+        let mut mark = mark(user, "book", book(pool, title).await, start, Some(100.));
+        mark.place = place.map(str::to_owned);
+        let saved = bookmark(State(pool.clone()), reader(user), Json(mark)).await;
+        assert_eq!(saved, Ok(StatusCode::NO_CONTENT));
+    }
+
+    /// Plays that many different tracks, one after another.
+    async fn listen(pool: &PgPool, user: Uuid, count: i64) {
+        let tracks: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM track_files LIMIT $1")
+            .bind(count)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        for track in tracks {
+            let mark = mark(user, "stream", track, 30., None);
+            let saved = bookmark(State(pool.clone()), reader(user), Json(mark)).await;
+            assert_eq!(saved, Ok(StatusCode::NO_CONTENT));
+        }
+    }
+
+    async fn wait(pool: &PgPool, time: &str) {
+        sqlx::query(
+            "UPDATE users SET preferences=jsonb_set(preferences,'{resume}',(
+                SELECT jsonb_agg(x||jsonb_build_object('at',(x->>'at')::timestamptz-$1::text::interval) ORDER BY n)
+                FROM jsonb_array_elements(preferences->'resume') WITH ORDINALITY r(x,n)))
+             WHERE jsonb_array_length(preferences->'resume')>0",
+        )
+        .bind(time)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn positions(pool: &PgPool, user: Uuid) -> Vec<Value> {
+        resume(State(pool.clone()), reader(user)).await.unwrap().0
+    }
+
+    /// The place of a title and whether the dashboard leaves it out.
+    async fn place(pool: &PgPool, user: Uuid, title: &str) -> Option<(Value, bool)> {
+        let rows = positions(pool, user).await;
+        let row = rows.iter().find(|row| row["title"] == title)?;
+        Some((row["place"].clone(), row["hidden"] == true))
+    }
+
+    async fn on_dashboard(pool: &PgPool, user: Uuid) -> usize {
+        let rows = positions(pool, user).await;
+        rows.iter().filter(|row| row["hidden"] != true).count()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn epub_places_outlive_thirty_days() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        read(&pool, me, "Harbour", 42., Some("3:1204")).await;
+        read(&pool, me, "Comic", 7., None).await;
+        read(&pool, users[1], "Harbour", 10., Some("1:5")).await;
+        wait(&pool, "29 days 23 hours").await;
+        listen(&pool, me, 1).await;
+        let kept = |hidden| Some((Value::from("3:1204"), hidden));
+        assert_eq!(place(&pool, me, "Harbour").await, kept(false));
+        assert_eq!(on_dashboard(&pool, me).await, 3);
+
+        // Reading it does not depend on whether anything was played since.
+        wait(&pool, "2 hours").await;
+        assert_eq!(place(&pool, me, "Harbour").await, kept(true));
+        listen(&pool, me, 1).await;
+        assert_eq!(place(&pool, me, "Harbour").await, kept(true));
+        // Everything else still expires, and only the track is left to continue.
+        assert_eq!(place(&pool, me, "Comic").await, None);
+        assert_eq!(on_dashboard(&pool, me).await, 1);
+        let theirs = place(&pool, users[1], "Harbour").await;
+        assert_eq!(theirs, Some((Value::from("1:5"), true)));
+
+        // Reading on brings it back to the dashboard.
+        read(&pool, me, "Harbour", 43., Some("3:1500")).await;
+        let moved = Some((Value::from("3:1500"), false));
+        assert_eq!(place(&pool, me, "Harbour").await, moved);
+        assert_eq!(on_dashboard(&pool, me).await, 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn epub_places_outlive_fifty_newer_positions() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        read(&pool, me, "Harbour", 42., Some("3:1204")).await;
+        read(&pool, me, "Comic", 7., None).await;
+        listen(&pool, me, 48).await;
+        let kept = |hidden| Some((Value::from("3:1204"), hidden));
+        assert_eq!(place(&pool, me, "Harbour").await, kept(false));
+        assert_eq!(on_dashboard(&pool, me).await, 50);
+        listen(&pool, me, 60).await;
+        assert_eq!(place(&pool, me, "Harbour").await, kept(true));
+        assert_eq!(place(&pool, me, "Comic").await, None);
+        assert_eq!(on_dashboard(&pool, me).await, 50);
+        assert_eq!(positions(&pool, me).await.len(), 51);
+        assert!(positions(&pool, users[1]).await.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn removed_epub_places_stay_removed() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        for user in &users {
+            read(&pool, *user, "Harbour", 42., Some("3:1204")).await;
+        }
+        wait(&pool, "40 days").await;
+        listen(&pool, me, 1).await;
+        // Removing the position, or finishing the book, sends a zero.
+        read(&pool, me, "Harbour", 0., None).await;
+        listen(&pool, me, 2).await;
+        assert_eq!(place(&pool, me, "Harbour").await, None);
+        assert!(place(&pool, users[1], "Harbour").await.is_some());
+
+        // An expired place goes with its file.
+        sqlx::query("DELETE FROM book_files WHERE relative_path='Harbour'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        listen(&pool, users[1], 1).await;
+        let left: i32 = sqlx::query_scalar(
+            "SELECT jsonb_array_length(preferences->'resume') FROM users WHERE id=$1",
+        )
+        .bind(users[1])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 1);
     }
 
     #[tokio::test]

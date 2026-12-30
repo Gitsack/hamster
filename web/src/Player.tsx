@@ -1254,7 +1254,7 @@ export type Position = {
   show?: string | null
   seasonNumber?: number | null
   episodeNumber?: number | null
-  /** The show was removed from the dashboard after this position was saved. */
+  /** Left off the dashboard: its show was removed there, or the place in an EPUB is too old. */
   hidden?: boolean
   /** Set for EPUBs, whose start is a percentage. */
   place?: string
