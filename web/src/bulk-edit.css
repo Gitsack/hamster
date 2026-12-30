@@ -157,14 +157,11 @@ body:has(.player) .bulk-bar {
     display: none;
   }
 }
-.bulk-menu {
-  overflow: auto;
-}
 .bulk-tag {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 2px 2px 8px;
+  padding: 2px 2px 2px 10px;
   font-size: 13px;
 }
 .bulk-tag span {
@@ -176,7 +173,11 @@ body:has(.player) .bulk-bar {
   height: 32px;
   padding: 0 8px;
   border-color: transparent;
+  background: transparent;
   color: var(--accent);
+}
+.bulk-tag button:hover {
+  background: var(--tray);
 }
 .bulk-search {
   display: grid;

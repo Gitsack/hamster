@@ -5,6 +5,7 @@ import type { LibraryItem, Section } from './types'
 import type { Context } from './Tools'
 import { BulkSearch } from './BulkSearch'
 import { inBatches } from './selection'
+import './action-menu.css'
 import './bulk-edit.css'
 
 const nouns: Record<Section, [string, string]> = {
@@ -54,7 +55,7 @@ function Menu({
         popover="auto"
         role="group"
         aria-label={label}
-        className="item-tools bulk-menu"
+        className="action-menu item-tools"
         onBeforeToggle={(event) => {
           if (event.newState !== 'open') return
           setLoaded(true)

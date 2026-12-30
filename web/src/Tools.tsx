@@ -21,6 +21,7 @@ export type { Page } from './navigation'
 import type { Api } from './api'
 import type { User, ItemDetail, Section } from './types'
 import { releaseQuery } from './kinds'
+import './action-menu.css'
 import './tools.css'
 import { NotFound } from './NotFound'
 import { SettingsOverview, SettingsTabs, DiscoverySettings, settingsArea } from './Settings'
@@ -348,7 +349,7 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
         <Ellipsis />
       </button>
       <div
-        className="item-tools"
+        className="action-menu item-tools"
         id={menuId}
         popover="auto"
         role="group"
@@ -357,7 +358,7 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
           if (e.newState !== 'open') return
           setLoaded(true)
           const rect = trigger.current!.getBoundingClientRect()
-          const above = rect.bottom > innerHeight - 310 && rect.top > innerHeight - rect.bottom
+          const above = rect.bottom > innerHeight - 400 && rect.top > innerHeight - rect.bottom
           const menu = e.currentTarget.style
           // The menu is up to 252px wide, which a button on the left leaves no room for.
           menu.right = Math.max(12, Math.min(innerWidth - rect.right, innerWidth - 264)) + 'px'
