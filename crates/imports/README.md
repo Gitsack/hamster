@@ -44,6 +44,35 @@ For files already in a registered library folder, choose **Choose a file → Lin
 
 This mode adds a database association only. It never writes a file or creates a filesystem link. It checks the source again under a row lock before registering the file, rejects hidden or symlinked paths, and refuses duplicate registrations of the same relative path in the same root. Paths are stored exactly as they are on disk, with no length limit of their own. If a longer path is refused, the database still needs its [upgrade](../../MIGRATION.md). Use one canonical registered path per folder. Separate hard links or overlapping root registrations can represent the same file under different names. The download queue is unaffected.
 
+## Add a whole folder
+
+For a library folder that already holds movies, shows or both. Open **Activity → Imports → Add a folder**, choose the library folder and select **Check folder**. The check reads the folder in steps and looks up titles on TMDB. Only the title and year are sent, or the number from a tag such as `{tmdb-603}`. It changes nothing in the library.
+
+The review lists every file. Movies need the name and year of exactly one TMDB entry. Shows need the same, and every episode shows its show, season, number and title. These files are selected. Everything else waits under **Your choice** and is left out until someone answers:
+
+- a name without a year, with another year, or shared by several titles
+- several files for one movie or episode. Only one can be chosen
+- a file that holds several episodes. Choose the one it is linked to
+- an episode number that is missing, comes only from the folder, or is not in the episode list. Shows that are already in the library use their own list
+- followed titles with automatic upgrades on, because Hamster may download a better release once they have a file
+- titles with a download running
+
+Files that are already linked, hard links to them, titles of another library folder and files that changed within the last minute are left out with the reason. Without a TMDB key only exact names and years of titles in the library match. Failed lookups can be repeated.
+
+**Review and add** shows the library folder, its path and what will change. Each file is then linked in its own transaction. New titles are saved together with their first file and are neither requested nor followed, so automation does not look for missing episodes or better releases. Titles that were in the library keep their follow setting and every other request. If the library or the selection changed after the review, nothing is added and the page asks to look again. A file that changed after the check is skipped and listed.
+
+### When the storage goes away
+
+The storage is checked before the preview, during every step of the check, before the addition and before every file. Besides the registered files of the folder, at least one file of the check must still be the same file, by inode, change time and size. A leftover with the same name in the mount point does not pass. When this fails, the check or addition pauses. What was added stays, and the remaining files wait. Reconnect the share and select **Continue**. Every file is compared with the reviewed one again, and none is added twice. A server restart pauses it the same way. If a share gives its files new inode numbers after reconnecting, Hamster stays paused. Undo the addition and check the folder again.
+
+Hamster cannot tell a missing share from a new folder without registered files. It then asks you to confirm that the storage is connected before anything is added.
+
+### Undo
+
+Open the check under **Earlier checks** and select **Undo…**. The preview says what goes and what stays. Undo removes only database records and never opens a file. New titles are removed. Titles that were there before lose the file and get their request back, so Hamster may download them again. The preview counts those. A title that was watched, started, requested, followed, tagged, edited, reported, moved, downloaded or given another file since stays as it is, with all its files.
+
+The administrator endpoints are `GET` and `POST /imports/folders`, `GET` and `DELETE /imports/folders/{id}`, `POST …/continue`, `PATCH …/titles/{title}`, `PATCH …/files`, `POST …/add` with the reviewed `revision` and `mounted` for a new folder, and `GET` and `POST …/undo`. A check covers up to 20,000 new files. Add them and check again for more.
+
 ## Find existing files
 
 Open **Imports → Scan a folder**, choose a registered folder under `HAMSTER_MEDIA_ROOT` and start a scan. Administrators can scan with database writes disabled. The scan lists unregistered files and suggests up to three missing entries per file from that same folder. It compares title words, movie years, author or artist names and episode numbers such as `S01E02`. Suggestions are heuristic. Review the title and path before selecting **Confirm link**. For a missed match, choose **Choose a file → Link in place** to enter a path manually.

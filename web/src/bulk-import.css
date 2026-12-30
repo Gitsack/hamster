@@ -455,7 +455,7 @@ dialog.intake-dialog {
   margin: 1px 0 0;
   accent-color: var(--accent);
 }
-.intake-mount span {
+.intake-mount > span {
   display: grid;
   gap: 4px;
 }

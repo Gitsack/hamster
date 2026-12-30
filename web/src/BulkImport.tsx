@@ -1304,7 +1304,9 @@ function Confirm({
             onChange={(e) => setMounted(e.target.checked)}
           />
           <span>
-            The storage for <code>{path}</code> is connected
+            <span>
+              The storage for <code>{path}</code> is connected
+            </span>
             <small>
               Hamster has no files here yet, so it cannot tell a missing network share from a new
               folder. Check the mount on your server first.
