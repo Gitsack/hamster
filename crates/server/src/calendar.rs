@@ -25,7 +25,11 @@ pub fn router() -> Router<PgPool> {
         .route("/calendar.ics", get(export))
 }
 async fn events(pool: PgPool, range: Range) -> Result<Vec<Value>, StatusCode> {
-    let today = Utc::now().date_naive();
+    // The rows count their days from this date too, so the range never cuts off today.
+    let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
+        .fetch_one(&pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let start = range
         .start
         .unwrap_or(today - Duration::days(range.past_days.unwrap_or(7).into()));
@@ -196,6 +200,94 @@ async fn reports_request_and_transfer_state() -> Result<(), sqlx::Error> {
     assert_eq!(list(Some(true)).await, expected);
     let requested: Vec<_> = expected.into_iter().filter(|row| row.1).collect();
     assert_eq!(list(None).await, requested);
+    pool.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn episodes_and_films_count_from_the_server_day() -> Result<(), sqlx::Error> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    for name in [
+        "movies",
+        "tv_shows",
+        "episodes",
+        "artists",
+        "albums",
+        "track_files",
+        "authors",
+        "books",
+        "downloads",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS)"
+        ))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query("INSERT INTO tv_shows(title,created_at) VALUES('Show',now())")
+        .execute(&pool)
+        .await?;
+    // These zones are 26 hours apart, so at least one of them is never on the UTC day.
+    for zone in ["Etc/GMT+12", "UTC", "Etc/GMT-14"] {
+        sqlx::raw_sql(&format!(
+            "SET TIME ZONE '{zone}'; DELETE FROM movies; DELETE FROM episodes;
+            INSERT INTO movies(title,release_date,requested,monitored,has_file,created_at)
+                SELECT 'Film',current_date+n,true,false,false,now() FROM generate_series(-2,2) n;
+            INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,air_date,requested,has_file,created_at)
+                SELECT id,gen_random_uuid(),1,n+3,'Part',current_date+n,true,false,now()
+                FROM tv_shows,generate_series(-2,2) n;
+            INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,air_date,requested,has_file,created_at)
+                SELECT id,gen_random_uuid(),2,1,'Early copy',current_date+1,true,true,now() FROM tv_shows;"
+        ))
+        .execute(&pool)
+        .await?;
+        let list = async |start, end, past_days| {
+            let range = Range {
+                start,
+                end,
+                past_days,
+                future_days: Some(30),
+                unmonitored: Some(true),
+            };
+            let rows = events(pool.clone(), range).await.unwrap();
+            let days = |kind: &str, upcoming: bool| -> Vec<i64> {
+                rows.iter()
+                    .filter(|r| r["mediaType"] == kind && r["upcoming"] == upcoming)
+                    .map(|r| r["daysUntil"].as_i64().unwrap())
+                    .collect()
+            };
+            [
+                days("movie", false),
+                days("movie", true),
+                days("episode", false),
+                days("episode", true),
+            ]
+        };
+        // Coming soon starts today for both. The copy on disk is not upcoming.
+        assert_eq!(
+            list(None, None, Some(0)).await,
+            [vec![0], vec![1, 2], vec![1], vec![0, 1, 2]],
+            "{zone}"
+        );
+        // A month asks for its own dates, whatever day it is.
+        let today: NaiveDate = sqlx::query_scalar("SELECT current_date")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            list(
+                Some(today - Duration::days(1)),
+                Some(today + Duration::days(1)),
+                None
+            )
+            .await,
+            [vec![-1, 0], vec![1], vec![-1, 1], vec![0, 1]],
+            "{zone}"
+        );
+    }
     pool.close().await;
     Ok(())
 }

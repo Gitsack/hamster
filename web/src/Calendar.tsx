@@ -60,7 +60,7 @@ type Release = {
   hasFile: boolean
   requested: boolean
   downloading: boolean
-  /** Only sent for films. */
+  /** Only sent for films and episodes. */
   upcoming?: boolean | null
   daysUntil?: number | null
 }

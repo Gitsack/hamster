@@ -67,7 +67,7 @@ test('films follow the server, and one released today says so', () => {
     assert.equal(out(more), false)
   assert.equal(status({ mediaType: 'album', upcoming: null }), 'upcoming')
 })
-test('a film agrees with itself when the browser is a day behind or ahead of the server', () => {
+test('films and episodes agree when the browser is a day behind or ahead of the server', () => {
   // The server is on the 15th.
   const film = (startDate, daysUntil) => ({
     mediaType: 'movie',
@@ -82,6 +82,20 @@ test('a film agrees with itself when the browser is a day behind or ahead of the
     assert.deepEqual(read(film('2024-03-14', -1)), ['missing', false], browser)
     assert.deepEqual(read(film('2024-03-15', 0)), ['missing', true], browser)
     assert.deepEqual(read(film('2024-03-16', 1)), ['upcoming', false], browser)
+  }
+  const episode = (startDate, upcoming) => ({
+    mediaType: 'episode',
+    startDate,
+    hasFile: false,
+    requested: true,
+    upcoming,
+  })
+  for (const browser of ['2024-03-14', '2024-03-15', '2024-03-16']) {
+    // An episode is still upcoming on the day it airs.
+    assert.equal(releaseStatus(episode('2024-03-14', false), browser), 'missing', browser)
+    assert.equal(releaseStatus(episode('2024-03-15', true), browser), 'upcoming', browser)
+    assert.equal(releaseStatus(episode('2024-03-16', true), browser), 'upcoming', browser)
+    assert.equal(outToday({ ...episode('2024-03-15', true), daysUntil: 0 }), false)
   }
   // Other media still follow the browser's day.
   const book = { mediaType: 'book', startDate: '2024-03-15', hasFile: false, requested: true }

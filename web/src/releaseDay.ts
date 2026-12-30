@@ -11,7 +11,7 @@ export function releaseLabel(item: { releaseDate?: string | null; year?: number 
   return formatDate(item.releaseDate?.slice(0, 10)) || String(item.year ?? '')
 }
 
-/** Films bring their own `days` from the server, which also decides if they are upcoming. */
+/** Films and calendar episodes bring `days` from the server, which also decides what is upcoming. */
 export function countdown(date?: string | null, days?: number | null) {
   days ??= distance(date)
   if (days === 0) return 'Today'
