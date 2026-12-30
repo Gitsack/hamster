@@ -75,6 +75,8 @@ The native server starts **read-only**. Use an existing migrated database with a
 
 Writable servers keep sessions in PostgreSQL across restarts and image rebuilds. Regular browser and bearer sessions last eight hours from sign-in. Under **Account → Household access**, an administrator can let one member enroll a trusted browser for up to 30 days. Changing this policy revokes enrolled browsers. Signing out, resetting a password or deleting the account still ends access. Read-only previews keep separate, temporary sessions.
 
+Tabs and windows of one browser share its sign-in. If someone else signs in there, a page that was left open cannot change the next person's account: Hamster saves nothing and shows who is signed in now.
+
 Under **Settings → Users & access → Local network access**, choose a member to let local devices use Hamster without signing in. New libraries require sign-in by default. Existing 1.x local access settings apply again, including the oldest administrator when that was the saved choice. Choose **Require sign-in** to turn this off. A password session takes priority. Use the sign-in icon in the sidebar to switch accounts or manage users, access policies and API keys. When you sign out on the LAN, Hamster returns to the local account.
 
 Only enable this on a trusted network. Hamster checks the connecting address and every forwarded client address. Loopback, private and link-local addresses qualify. **If a reverse proxy or tunnel hides the original IP, remote traffic can appear local.** Configure it to pass the real client address in `X-Forwarded-For`, `X-Real-IP` or `Forwarded`, or leave local access off.
