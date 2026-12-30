@@ -1,18 +1,6 @@
+use crate::poor_source::{Title, poor_source};
 use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
-use std::sync::LazyLock;
-macro_rules! re {
-    ($pattern:literal) => {{
-        static PATTERN: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(concat!("(?i)", $pattern)).unwrap());
-        &*PATTERN
-    }};
-}
-macro_rules! first {
- ($title:expr, $($pattern:literal => $value:expr),+ $(,)?)=>{
- [$( (re!($pattern),$value) ),+].into_iter().find(|(re,_)|re.is_match($title)).map(|(_,value)|value)
- }
-}
 
 #[derive(Default)]
 struct Languages {
@@ -109,18 +97,6 @@ fn languages(title: &str) -> Languages {
     tags
 }
 
-fn junk(title: &str) -> Option<&'static str> {
-    let stripped = re!(r"-[A-Za-z0-9_.]{2,20}$").replace(title, "");
-    first!(&stripped,
-    r"\bcam(?:rip)?\b|\bhd[\s._-]?cam\b|\bhq[\s._-]?cam\b"=>"CAM",
-    r"\bts\b|\bts[\s._-]?rip\b|\bhd[\s._-]?ts\b|\btelesync\b|\bpdvd\b"=>"TELESYNC",
-    r"\bhd[\s._-]?tc\b|\btelecine\b"=>"TELECINE",
-    r"\bdvd[\s._-]?scr\b|\bbd[\s._-]?scr\b|\bscreener\b"=>"SCREENER",
-    r"\bwork[\s._-]?print\b"=>"WORKPRINT",
-    r"\br5\b|\br5[\s._-]?line\b"=>"R5",
-    r"\bmic[\s._-]?dubbed\b|\bline[\s._-]?dubbed\b"=>"DUBBED CAM",
-    )
-}
 fn audio_codec(t: &str) -> Option<&'static str> {
     first!(t,
     r"\batmos([^a-z]|$)"=>"Atmos",
@@ -149,10 +125,6 @@ fn source_matches(t: &str, value: &str) -> bool {
         "dvd" => re!(r"\b(dvd([ .-]?(rip|scr))?|r5)\b").is_match(t),
         "hdtv" => re!(r"\bhdtv\b").is_match(t),
         "remux" => re!(r"\bremux\b").is_match(t),
-        "cam" => matches!(
-            junk(t),
-            Some("CAM" | "TELESYNC" | "TELECINE" | "DUBBED CAM")
-        ),
         _ => false,
     }
 }
@@ -172,8 +144,16 @@ fn codec_matches(t: &str, value: &str) -> bool {
 #[derive(Default)]
 pub struct ReleaseScorer {
     patterns: std::collections::HashMap<String, Option<Regex>>,
+    title: Title,
 }
 impl ReleaseScorer {
+    /// Scores releases of one library title, so that its words are never read as tags.
+    pub fn for_title(title: &str) -> Self {
+        Self {
+            title: Title::new(title),
+            ..Self::default()
+        }
+    }
     fn pattern_matches(&mut self, pattern: String, title: &str) -> Option<bool> {
         if let Some(compiled) = self.patterns.get(&pattern) {
             return compiled.as_ref().map(|re| re.is_match(title));
@@ -214,6 +194,10 @@ impl ReleaseScorer {
                 found != (kind == "notContains")
             }
             "resolution" => resolution(t) == Some(&value),
+            "source" if value == "cam" => matches!(
+                poor_source(t, &self.title),
+                Some("CAM" | "TELESYNC" | "TELECINE" | "DUBBED CAM")
+            ),
             "source" => source_matches(t, &value),
             "codec" => codec_matches(t, &value),
             "language" => {
@@ -362,7 +346,7 @@ const TIERS: [&str; 5] = [
     "lossless",
     "lossless-object",
 ];
-fn quality(raw: &str, media: &str) -> (usize, Value) {
+fn quality(raw: &str, media: &str, title: &Title) -> (usize, Value) {
     let normalized = raw.replace('_', ".");
     let t = if matches!(media, "movies" | "tv") {
         normalized.as_str()
@@ -371,7 +355,7 @@ fn quality(raw: &str, media: &str) -> (usize, Value) {
     };
     let l = languages(&normalized);
     let res = resolution(t);
-    let bad = junk(t);
+    let bad = poor_source(t, title);
     let remux = re!(r"\b(bd[ .-]?)?remux\b").is_match(t);
     let source = if bad.is_some() {
         Some("CAM")
@@ -533,7 +517,7 @@ impl ReleaseScorer {
         profile: &Value,
         formats: &[Value],
     ) -> Value {
-        let (id, q) = quality(title, media);
+        let (id, q) = quality(title, media, &self.title);
         let requirements = &profile["requirements"];
         let mut errors = vec![];
         let allowed: Vec<_> = array(&profile["items"])

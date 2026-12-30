@@ -972,3 +972,6 @@ async fn scheduler_respects_consent_history_and_upgrade_cutoff() -> Result<(), s
     task.abort();
     Ok(())
 }
+
+#[cfg(test)]
+pub(crate) mod picks;
