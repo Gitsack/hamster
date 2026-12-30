@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BellPlus, BellRing, CirclePlus, RefreshCw } from 'lucide-react'
 import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
-import { distance } from './releaseDay'
+import { airsToday, daysUntilAired } from './releaseDay'
 import { RefreshShow } from './TvRemoval'
 
 export function episodeCode(row: {
@@ -24,9 +24,16 @@ export function episodeState(row: DetailRow) {
       ? 'Available'
       : row.requested
         ? 'Requested'
-        : distance(row.airDate) > 0
+        : daysUntilAired(row) > 0
           ? 'Upcoming'
-          : 'Missing'
+          : airsToday(row)
+            ? 'Airs today'
+            : 'Missing'
+}
+/** A request does not hide that the episode is due today. */
+export function episodeLabel(row: DetailRow) {
+  const state = episodeState(row)
+  return state === 'Requested' && airsToday(row) ? state + ' · Airs today' : state
 }
 export function useGuide(request: Api | undefined, id: string) {
   const refresh = useContext(RefreshShow)
@@ -116,8 +123,9 @@ export function GuideActions({
     retry: false,
   })
   if (!request) return null
+  // The server requests by date, so an episode due today is included from midnight.
   const missing = (item.rows ?? []).filter(
-    (r) => r.seasonNumber && episodeState(r) === 'Missing'
+    (r) => r.seasonNumber && ['Missing', 'Airs today'].includes(episodeState(r))
   ).length
   const following = follow.data?.enabled
   async function apply() {
@@ -173,8 +181,8 @@ export function GuideActions({
         <div className="guide-confirm">
           {action === 'missing' ? (
             <p>
-              Request all missing episodes across regular seasons, including those with no air date.
-              Upcoming episodes and specials stay out.
+              Request all missing episodes across regular seasons, including those airing today and
+              those with no air date. Later episodes and specials stay out.
             </p>
           ) : action === 'future' ? (
             <p>

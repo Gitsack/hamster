@@ -14,6 +14,8 @@ export type DetailRow = Playable & {
   trackId?: string
   seasonPoster?: string | null
   airDate?: string | null
+  /** Days until an episode airs, on the server's date. */
+  daysUntil?: number | null
   title: string
   meta?: string
   artwork?: string | null

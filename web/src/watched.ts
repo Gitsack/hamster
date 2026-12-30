@@ -1,5 +1,5 @@
 import type { DetailRow, LibraryItem, Section } from './types'
-import { distance } from './releaseDay.ts'
+import { daysUntilAired } from './releaseDay.ts'
 
 /** GET /user/watched. Shows count regular episodes on disk. */
 export type WatchedLibrary = {
@@ -49,7 +49,7 @@ export function unwatched(item: LibraryItem, state?: WatchState) {
 
 /** Everything a season mark covers. Without a file, an episode must have aired. */
 export function markable(rows: DetailRow[]) {
-  return rows.filter((row) => row.episodeId && (row.available || distance(row.airDate) <= 0))
+  return rows.filter((row) => row.episodeId && (row.available || daysUntilAired(row) <= 0))
 }
 
 const byNumber = (a: DetailRow, b: DetailRow) =>
@@ -58,8 +58,8 @@ const byNumber = (a: DetailRow, b: DetailRow) =>
 /** The next regular episode with an air date ahead and no file yet. */
 export function upcoming(rows: DetailRow[]) {
   return rows
-    .filter((r) => r.seasonNumber && distance(r.airDate) >= 0 && !r.available)
-    .sort((a, b) => distance(a.airDate) - distance(b.airDate))[0]
+    .filter((r) => r.seasonNumber && daysUntilAired(r) >= 0 && !r.available)
+    .sort((a, b) => daysUntilAired(a) - daysUntilAired(b))[0]
 }
 
 /** Regular episodes in order, without the specials. */

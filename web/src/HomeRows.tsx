@@ -19,7 +19,7 @@ type Release = Pick & {
   uid: string
   startDate: string
   hasFile: boolean
-  /** Only sent for films. */
+  /** Only sent for films and episodes. */
   daysUntil?: number | null
 }
 type Wanted = {
@@ -144,10 +144,7 @@ function Upcoming({ context: { request, enabled } }: { context: Context }) {
     queryKey: ['calendar', path],
     queryFn: ({ signal }) => request<Release[]>(path, undefined, signal),
   })
-  // The range starts on the UTC day. By then a film may be out for a day on the server clock.
-  const items = data
-    ?.filter((i) => enabled.includes(i.section) && !i.hasFile && (i.daysUntil ?? 0) >= 0)
-    .slice(0, 24)
+  const items = data?.filter((i) => enabled.includes(i.section) && !i.hasFile).slice(0, 24)
   if (!items?.length) return null
   return (
     <DetailStrip

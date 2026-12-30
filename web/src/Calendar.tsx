@@ -8,6 +8,7 @@ import {
   type Availability,
   type Status,
 } from './calendarDates'
+import { airsToday } from './releaseDay'
 import { preference } from './preferences'
 import { StreamingBadges } from './StreamingBadges'
 import { useState, useRef, useEffect, useId, type KeyboardEvent } from 'react'
@@ -60,18 +61,29 @@ type Release = {
   hasFile: boolean
   requested: boolean
   downloading: boolean
-  /** Only sent for films. */
+  /** Only sent for films and episodes. */
   upcoming?: boolean | null
   daysUntil?: number | null
 }
 type Props = { request: Api; open: (section: Section, id: string) => void }
 
-function StatusLabel({ status, out }: { status: Status; out?: boolean }) {
-  const { icon: Icon, label } = statuses[status]
+/** What is known on the day itself: a film is out, an episode has no airtime to go by. */
+function dueToday(item: Release) {
+  if (outToday(item)) return 'Out today'
+  const airs = { ...item, airDate: item.startDate, available: item.hasFile }
+  if (item.mediaType === 'episode' && airsToday(airs)) return 'Airs today'
+}
+
+function statusText(status: Status, due?: string) {
+  const { label } = statuses[status]
+  return due === 'Airs today' ? due : due ? label + ' · ' + due : label
+}
+
+function StatusLabel({ status, due }: { status: Status; due?: string }) {
+  const { icon: Icon } = statuses[status]
   return (
     <span className="release-status" data-status={status}>
-      <Icon /> {label}
-      {out && ' · Out today'}
+      <Icon /> {statusText(status, due)}
     </span>
   )
 }
@@ -123,7 +135,7 @@ function ReleaseRow({ item, today, open, request }: { item: Release; today: stri
           <small>
             <Icon />
             {label}
-            <StatusLabel status={releaseStatus(item, today)} out={outToday(item)} />
+            <StatusLabel status={releaseStatus(item, today)} due={dueToday(item)} />
           </small>
           <strong>{item.title}</strong>
           {item.description && <span>{item.description}</span>}
@@ -363,7 +375,7 @@ export default function Calendar({ request, open, user }: Props & { user: User }
               const items = (byDay.get(day) ?? []).map((item) => ({
                 ...item,
                 status: releaseStatus(item, today),
-                out: outToday(item),
+                due: dueToday(item),
               }))
               const present = statusOrder.filter((s) => items.some((item) => item.status === s))
               const tip = items.length ? tips + day : undefined
@@ -389,13 +401,13 @@ export default function Calendar({ request, open, user }: Props & { user: User }
                 >
                   <time dateTime={day}>{date.getDate()}</time>
                   {items.slice(0, 3).map((item, index) => {
-                    const { icon: Icon, label } = statuses[item.status]
+                    const { icon: Icon } = statuses[item.status]
                     return (
                       <span
                         className="release-entry"
                         key={item.uid}
                         data-status={item.status}
-                        title={item.title + ' · ' + label + (item.out ? ' · Out today' : '')}
+                        title={item.title + ' · ' + statusText(item.status, item.due)}
                       >
                         {index === 0 && item.art && <ReleaseArt item={item} />}
                         <Icon />
@@ -420,7 +432,7 @@ export default function Calendar({ request, open, user }: Props & { user: User }
                     <span className="release-tip" role="tooltip" id={tip} hidden={tipHidden}>
                       {items.map((item) => (
                         <span key={item.uid}>
-                          <span>{item.title}</span> <StatusLabel status={item.status} out={item.out} />
+                          <span>{item.title}</span> <StatusLabel status={item.status} due={item.due} />
                         </span>
                       ))}
                     </span>

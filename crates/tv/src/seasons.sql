@@ -19,7 +19,8 @@ SELECT json_build_object(
         OR count(*) FILTER (WHERE e.requested AND NOT e.has_file) > 0),
     'episodes', COALESCE(json_agg(json_build_object(
         'id', e.id, 'episodeNumber', e.episode_number, 'title', e.title, 'overview', e.overview,
-        'airDate', e.air_date, 'runtime', e.runtime, 'stillUrl', e.still_url,
+        -- Counted on the server's clock, like Calendar. The browser may be a day off.
+        'airDate', e.air_date, 'daysUntil', e.air_date-current_date, 'runtime', e.runtime, 'stillUrl', e.still_url,
         'episodeFileId', COALESCE(f.id,e.episode_file_id), 'requested', e.requested, 'hasFile', e.has_file, 'downloading', a.episode_id IS NOT NULL,
         'qualityAssessment', NULL,
         'episodeFile', CASE WHEN $2::integer IS NOT NULL AND f.id IS NOT NULL THEN json_build_object(

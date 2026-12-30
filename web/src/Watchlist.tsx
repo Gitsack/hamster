@@ -35,7 +35,7 @@ type Item = Target & {
   createdAt: string
   season?: number | null
   releaseDate?: string | null
-  /** Only sent for films. */
+  /** Only sent for films and shows. */
   daysUntil?: number | null
   requesters?: string[] | null
   episodes?: number | null

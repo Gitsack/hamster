@@ -273,9 +273,10 @@ async fn manual_episodes_and_scoped_requests() -> Result<(), sqlx::Error> {
     let today: String = sqlx::query_scalar("SELECT current_date::text")
         .fetch_one(&pool)
         .await?;
+    // Only the date is kept. Even a known airtime would not delay the request within its day.
     let guide = json!({"name":"The Road","season_number":2,"poster_path":"/sky.jpg","episodes":[
         {"season_number":2,"episode_number":1,"name":"Past","air_date":"2019-01-01"},
-        {"season_number":2,"episode_number":2,"name":"Today","air_date":today,"still_path":"/still.jpg"},
+        {"season_number":2,"episode_number":2,"name":"Today","air_date":format!("{today}T23:59:00Z"),"still_path":"/still.jpg"},
         {"season_number":2,"episode_number":3,"name":"Tomorrow","air_date":"2999-01-01"}
     ]});
     let mut tx = pool.begin().await?;
@@ -289,6 +290,13 @@ async fn manual_episodes_and_scoped_requests() -> Result<(), sqlx::Error> {
     .fetch_all(&mut *tx)
     .await?;
     assert_eq!(flags, [false, true, false]);
+    let kept: String = sqlx::query_scalar(
+        "SELECT air_date::text FROM episodes WHERE tv_show_id=$1 AND episode_number=2",
+    )
+    .bind(other)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(kept, today);
     sqlx::query("UPDATE episodes SET requested=false WHERE tv_show_id=$1")
         .bind(other)
         .execute(&mut *tx)

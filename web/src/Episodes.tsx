@@ -17,6 +17,7 @@ import type { Api } from './api'
 import type { Context } from './Tools'
 import { useWatchedEpisodes, WatchedToggle } from './WatchedControls'
 import { markable } from './watched'
+import { airsToday } from './releaseDay'
 import { seasonsOf } from './seasons'
 import { SeasonBrowser } from './SeasonBrowser'
 import { RefreshShow } from './TvRemoval'
@@ -28,6 +29,7 @@ import AddEpisodes from './AddEpisodes'
 import {
   GuideActions,
   episodeCode as code,
+  episodeLabel,
   episodeState,
   useGuide,
   type Guide,
@@ -56,11 +58,12 @@ function Episode({
   const [expanded, setExpanded] = useState(false)
   const [failed, setFailed] = useState(false)
   const state = episodeState(row)
+  const due = airsToday(row) && 'Airs today'
   const Icon = row.downloading
     ? CircleDot
     : row.available
       ? CheckCircle2
-      : row.requested || state === 'Upcoming'
+      : row.requested || due || state === 'Upcoming'
         ? Clock3
         : CircleDashed
   const description = (
@@ -83,8 +86,8 @@ function Episode({
       <span>
         <strong>{row.title}</strong>
         <small>
-          <Icon aria-label={state} data-state={state} />
-          {[code(row), row.meta, watched && 'Watched'].filter(Boolean).join(' · ')}
+          <Icon aria-label={state === due ? undefined : state} data-state={state} />
+          {[code(row), row.meta, due, watched && 'Watched'].filter(Boolean).join(' · ')}
         </small>
       </span>
       {row.overview && <ChevronDown />}
@@ -107,7 +110,9 @@ function Episode({
         {guide.request &&
         row.episodeId &&
         (managing ||
-          (!row.media && !row.downloadUrl && (state === 'Missing' || state === 'Requested'))) ? (
+          (!row.media &&
+            !row.downloadUrl &&
+            (state === 'Missing' || state === due || state === 'Requested'))) ? (
           <div className="episode-buttons">
             {!managing && (
               <button
@@ -169,7 +174,7 @@ function Episode({
         ) : row.media || row.downloadUrl ? (
           <MediaActions item={item} row={row} />
         ) : (
-          <small>{state}</small>
+          state !== due && <small>{state}</small>
         )}
         {context?.writable && !managing && row.episodeId && (row.available || watched) && (
           <WatchedToggle
@@ -299,11 +304,11 @@ export default function Episodes({
                 key={code(row)}
                 data-state={episodeState(row)}
                 data-watched={seen(row) || undefined}
-                title={[row.title, episodeState(row), seen(row) && 'Watched', row.meta]
+                title={[row.title, episodeLabel(row), seen(row) && 'Watched', row.meta]
                   .filter(Boolean)
                   .join(' · ')}
                 aria-label={
-                  code(row) + ' · ' + episodeState(row) + (seen(row) ? ' · Watched' : '')
+                  code(row) + ' · ' + episodeLabel(row) + (seen(row) ? ' · Watched' : '')
                 }
                 onClick={() => show(row)}
               >
