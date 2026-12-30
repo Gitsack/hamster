@@ -212,7 +212,7 @@ test('a retry pause names one title and what it leaves running', () => {
   )
   assert.equal(
     pausedMessage('The Harbor', true, { running: 'Office' }),
-    'Automatic retries paused for The Harbor. This does not change its download in Office. Other episodes and titles continue.'
+    'Automatic retries paused for The Harbor. This does not change its download in Office. Other and future episodes are not affected.'
   )
   assert.match(pausedMessage('Blue', false, { sending: true, running: 'Office' }), /already being sent/)
   assert.match(resumedMessage('Blue'), /resumed for Blue/)

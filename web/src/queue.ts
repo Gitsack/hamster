@@ -57,15 +57,18 @@ export type Entry = {
   updatedAt?: string
 }
 
+export function episodeCode(media: Entry['media']) {
+  return media?.seasonNumber != null && media.episodeNumber != null
+    ? 'S' +
+        String(media.seasonNumber).padStart(2, '0') +
+        'E' +
+        String(media.episodeNumber).padStart(2, '0')
+    : null
+}
+
 export function mediaTarget(media: Entry['media']) {
   if (media?.tvShowId) {
-    const code =
-      media.seasonNumber != null && media.episodeNumber != null
-        ? 'S' +
-          String(media.seasonNumber).padStart(2, '0') +
-          'E' +
-          String(media.episodeNumber).padStart(2, '0')
-        : null
+    const code = episodeCode(media)
     return {
       href: '#/tvshows/' + media.tvShowId,
       title: [media.tvShowTitle, code, media.episodeTitle].filter(Boolean).join(' · '),
@@ -178,6 +181,10 @@ export function retryItem(row: Entry) {
   return row.episodeId || media?.movieId || media?.albumId || media?.bookId
 }
 
+/** Beside a show's name a pause could be taken for the whole show. This does not promise a
+    download, because that depends on the library and on whether the show is followed. */
+export const otherEpisodes = 'Other and future episodes are not affected.'
+
 /** Opens Automation at its list of paused titles. */
 export const pausedRetriesPath = '#/tools/automation?view=paused'
 
@@ -194,7 +201,7 @@ export function pausedMessage(title: string, episode: boolean, reply: PauseReply
     reply.sending
       ? 'One release was already being sent and can still arrive.'
       : reply.running && untouched(reply.running),
-    episode ? 'Other episodes and titles continue.' : 'Other titles continue.',
+    episode ? otherEpisodes : 'Other titles continue.',
   ]
     .filter(Boolean)
     .join(' ')

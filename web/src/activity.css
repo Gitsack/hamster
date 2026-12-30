@@ -802,6 +802,11 @@ a.activity-note:hover {
 .activity-fix button {
   font-size: 13px;
 }
+.activity-fix small {
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.4;
+}
 /* Tinted, not solid: a list of failures repeats this button on every row. */
 .activity-panel .activity-swap {
   color: var(--accent);

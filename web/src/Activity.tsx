@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RefreshCw,
@@ -42,6 +42,7 @@ import {
   canReplace,
   duration,
   replaceLabel,
+  episodeCode,
   mediaTarget,
   filterTransfers,
   historyFilter,
@@ -49,6 +50,7 @@ import {
   transferCover,
   runBatch,
   retryItem,
+  otherEpisodes,
   pausedMessage,
   resumedMessage,
   pausedRetriesPath,
@@ -232,6 +234,7 @@ export function EntryRow({
   /** Pauses or resumes automatic retries of the row's title. */
   retries?: (row: Entry, title: string, pause: boolean) => void
 }) {
+  const scopeId = useId()
   const media = mediaTarget(row.media)
   const source = row.title || row.sourceTitle
   const title = media?.title || source || 'Library event'
@@ -382,11 +385,15 @@ export function EntryRow({
                 className="activity-find"
                 disabled={busy || looking}
                 aria-label={'Pause retries · ' + title}
+                aria-describedby={row.episodeId ? scopeId : undefined}
                 onClick={() => retries(row, title, true)}
               >
                 <TimerOff />
                 Pause retries
               </button>
+            )}
+            {retries && row.retries?.paused === false && row.episodeId && (
+              <small id={scopeId}>{otherEpisodes}</small>
             )}
           </div>
         )}
@@ -468,9 +475,12 @@ export function EntryRow({
         <div className="activity-retries">
           <TimerOff />
           <p>
-            <strong>Automatic retries paused</strong> by {row.retries.by},{' '}
+            <strong>Automatic retries paused</strong>
+            {row.episodeId && episodeCode(row.media) && ' for ' + episodeCode(row.media)} by{' '}
+            {row.retries.by},{' '}
             {formatDate(row.retries.at, 'relative')}. Hamster sends no other release of this{' '}
             {row.episodeId ? 'episode' : 'title'} until you resume or choose one.
+            {row.episodeId && ' ' + otherEpisodes}
             {row.retries.running && ' ' + untouched(row.retries.running)}
           </p>
           <button

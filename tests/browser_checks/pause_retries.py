@@ -185,7 +185,7 @@ def check_pause_retries(page):
     assert button('Pause retries · Harbor Lights').count() == 0
     # One episode, and its running job is named.
     page.locator('.activity-transfer').filter(has_text='Silver Coast').get_by_text('Pause retries').click()
-    page.get_by_role('status').get_by_text('This does not change its download in Attic. Other episodes and titles continue.').wait_for()
+    page.get_by_role('status').get_by_text('This does not change its download in Attic. Other and future episodes are not affected.').wait_for()
     assert state['calls'] == [('PUT', 'harbor'), ('PUT', 'tide')], state['calls']
     fits()
     # The download is stalled, so nothing may sound as if it moved. The notice has the row's
