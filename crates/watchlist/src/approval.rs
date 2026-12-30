@@ -2,7 +2,7 @@
 //! title or year when writing a new library entry.
 use super::*;
 use hamster_discovery::{DeckRequest, library_card, video_lookup};
-use hamster_imports::{Evidence, leftover};
+use hamster_imports::{Evidence, Sought, leftover};
 
 type Error = (StatusCode, Json<Value>);
 fn failed(err: sqlx::Error) -> Error {
@@ -32,7 +32,13 @@ pub(super) struct Approval {
 /// download them again, so it takes a second, informed one. Something more certain than
 /// what was accepted asks again.
 async fn warn(pool: &PgPool, input: &Approval) -> Result<(), Error> {
-    let found = leftover(pool, &input.media_type, &input.external_id, input.season).await?;
+    let sought = Sought {
+        kind: &input.media_type,
+        id: Some(&input.external_id),
+        seasons: input.season.map(|n| vec![n]),
+        ..Default::default()
+    };
+    let found = leftover(pool, sought).await?;
     match found {
         Some(found) if input.leftover.is_none_or(|seen| seen < found.state) => Err((
             StatusCode::CONFLICT,

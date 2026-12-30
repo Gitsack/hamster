@@ -1,6 +1,7 @@
 import { Check, FolderSearch } from 'lucide-react'
 import { ApiError } from './apiError'
 import { Sheet } from './Sheet'
+import './leftover.css'
 
 /** Files that an undone folder addition left behind, as the server sees them right now. */
 export type Leftover = {
@@ -15,24 +16,45 @@ export function leftoverOf(error: unknown) {
   return (error.body as { leftover?: Leftover } | null)?.leftover
 }
 
-/** Before an approval that could download what is already on disk. It never links anything. */
+const steps = {
+  approve: {
+    does: 'Approving adds the title as wanted',
+    rest: 'approve this request to get only those',
+    anyway: 'Approve anyway',
+  },
+  add: {
+    does: 'Adding it here marks the title as wanted',
+    rest: 'request those on the page of the show',
+    anyway: 'Add anyway',
+  },
+  request: {
+    does: 'Requesting marks this as wanted',
+    rest: 'request only those afterwards',
+    anyway: 'Request anyway',
+  },
+}
+
+/** Before a step that could download what is already on disk. It never links anything. */
 export function LeftoverSheet({
+  action,
   title,
   show,
   found,
   busy,
   notice,
   close,
-  approve,
+  accept,
 }: {
+  action: keyof typeof steps
   title: string
   show: boolean
   found: Leftover
   busy: boolean
   notice: string
   close: () => void
-  approve: () => void
+  accept: () => void
 }) {
+  const step = steps[action]
   const { state, count, paths, folders } = found
   const one = count === 1
   const files = one ? 'a file' : count.toLocaleString() + ' files'
@@ -78,9 +100,9 @@ export function LeftoverSheet({
           {count > paths.length && <li>and {(count - paths.length).toLocaleString()} more</li>}
         </ul>
         <p>
-          Approving adds the title as wanted, so Hamster may download it again. To use what you
-          have, check the folder and confirm the match there. Nothing is linked before that.
-          {show && ' If episodes are still missing then, approve this request to get only those.'}
+          {step.does}, so Hamster may download it again. To use what you have, check the folder and
+          confirm the match there. Nothing is linked before that.
+          {show && ` If episodes are still missing then, ${step.rest}.`}
         </p>
         {notice && <p role="alert">{notice}</p>}
         <div className="leftover-actions">
@@ -97,9 +119,9 @@ export function LeftoverSheet({
               Check {folder.name}
             </button>
           ))}
-          <button disabled={busy} onClick={approve}>
+          <button disabled={busy} onClick={accept}>
             <Check />
-            Approve anyway
+            {step.anyway}
           </button>
         </div>
       </div>

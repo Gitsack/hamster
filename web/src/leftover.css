@@ -1,0 +1,31 @@
+.leftover {
+  display: grid;
+  gap: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.leftover p {
+  margin: 0;
+}
+.leftover ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 12px 14px;
+  list-style: none;
+  border-radius: 10px;
+  background: var(--tray);
+  font-size: 12px;
+}
+.leftover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.leftover-actions > * {
+  justify-content: center;
+  flex: 1 1 200px;
+  min-height: 42px;
+  height: auto;
+  white-space: normal;
+}

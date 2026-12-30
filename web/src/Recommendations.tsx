@@ -17,6 +17,7 @@ import './recommendations.css'
 import { Deck, StartStage, types, type Card, type Kind, type Decision } from './Deck'
 import { StreamingBadges } from './StreamingBadges'
 import { Services, VideoDetails } from './Related'
+import { useLeftover } from './useLeftover'
 import { artworkBox, artworkUrl } from './artwork'
 
 const tabs = {
@@ -161,10 +162,20 @@ export default function Recommendations({ request, writable, user, compact = fal
       setBusy(false)
     }
   }
-  function act(card: Card, action: Decision | 'remove' | 'undo') {
+  const leftover = useLeftover(request, 'request')
+  async function act(card: Card, action: Decision | 'remove' | 'undo') {
     const { mediaType, externalId, title, posterUrl, year, genres } = card
     const target = mediaType + '/' + encodeURIComponent(externalId)
     const details = { title, posterUrl, year, genres: genres?.slice(0, 20) ?? [] }
+    // Only an administrator's request makes a title wanted. A new show starts with season 1.
+    if (action === 'request' && user.isAdmin && (mediaType === 'movie' || mediaType === 'tv')) {
+      try {
+        const wanted = { kind: mediaType, id: externalId, title: title ?? 'Untitled', seasons: [1] }
+        if (!(await leftover.confirm(wanted))) return
+      } catch (e) {
+        return setError((e as Error).message)
+      }
+    }
     if (action === 'request')
       return write('for-you/request', 'POST', { mediaType, externalId, mode: data?.mode })
     if (action === 'skip')
@@ -210,6 +221,7 @@ export default function Recommendations({ request, writable, user, compact = fal
   const swipe = personal && !list && writable
   return (
     <section className="rec-view" aria-label="Personal recommendations">
+      {leftover.sheet}
       {!compact && (
         <div className="rec-bar">
           <div className="section-tabs" role="group" aria-label="Recommendations">

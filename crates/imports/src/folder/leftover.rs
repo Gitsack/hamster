@@ -1,5 +1,5 @@
-//! Files that an undo left in their folder. Approving a request for such a title would
-//! download it again, so the administrator hears about them first. Records alone prove
+//! Files that an undo left in their folder. Once such a title is wanted, it would be
+//! downloaded again, so the administrator hears about them first. Records alone prove
 //! nothing: each file is looked at now, and nothing here links one.
 use super::*;
 
@@ -30,23 +30,34 @@ const SHOWN: usize = 3;
 /// Other files that tell whether the storage is there.
 const WITNESSES: i64 = 200;
 
-/// `kind` is "movie" or "tv", as in a request. None if no file is left, or if the folder
-/// is there and the files are not.
-pub async fn leftover(
-    pool: &PgPool,
-    kind: &str,
-    external: &str,
-    season: Option<i32>,
-) -> Result<Option<Leftover>, Error> {
-    let section = match kind {
+/// What is about to be wanted.
+#[derive(Default)]
+pub struct Sought<'a> {
+    /// "movie" or "tv", as in a request. Nothing else has checks.
+    pub kind: &'a str,
+    /// The TMDB or library ID.
+    pub id: Option<&'a str>,
+    /// Of a show, with -1 for all regular ones.
+    pub seasons: Option<Vec<i32>>,
+    pub episode: Option<i32>,
+    /// Title and year of a movie without an ID.
+    pub typed: Option<(&'a str, i32)>,
+}
+
+/// None if no file is left, or if the folder is there and the files are not.
+pub async fn leftover(pool: &PgPool, sought: Sought<'_>) -> Result<Option<Leftover>, Error> {
+    let section = match sought.kind {
         "movie" => "movies",
         "tv" => "tvshows",
         _ => return Ok(None),
     };
     let rows = sqlx::query_as::<_, Row>(include_str!("leftover.sql"))
         .bind(section)
-        .bind(external)
-        .bind(season)
+        .bind(sought.id)
+        .bind(sought.seasons)
+        .bind(sought.episode)
+        .bind(sought.typed.map(|(title, _)| title.trim()))
+        .bind(sought.typed.map(|(_, year)| year))
         .fetch_all(pool)
         .await;
     let rows = match rows {
@@ -92,6 +103,53 @@ pub async fn leftover(
             .collect(),
         folders,
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Question {
+    kind: String,
+    id: Option<String>,
+    /// Separated by commas. All regular ones if left out.
+    seasons: Option<String>,
+    episode: Option<i32>,
+    title: Option<String>,
+    year: Option<i32>,
+}
+
+/// The web client asks this right before it marks a title as wanted. It changes nothing.
+pub(super) async fn ask(
+    State(pool): State<PgPool>,
+    Query(question): Query<Question>,
+) -> Result<Json<Value>, Error> {
+    let seasons = question.seasons.as_deref().unwrap_or("-1").split(',');
+    let seasons = seasons
+        .map(|n| n.parse().ok().filter(|n| (-1..=999).contains(n)))
+        .collect::<Option<Vec<i32>>>()
+        .filter(|_| matches!(question.kind.as_str(), "movie" | "tv"))
+        .ok_or_else(|| {
+            fail(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Name a movie, or a show and its seasons.",
+            )
+        })?;
+    let show = question.kind == "tv";
+    let found = leftover(
+        &pool,
+        Sought {
+            kind: &question.kind,
+            id: question.id.as_deref(),
+            seasons: show.then_some(seasons),
+            episode: question.episode.filter(|_| show),
+            typed: question
+                .title
+                .as_deref()
+                .zip(question.year)
+                .filter(|_| !show),
+        },
+    )
+    .await?;
+    Ok(Json(json!({"leftover":found})))
 }
 
 /// Looks at files of one folder. None means that the storage is there and the file is not.

@@ -725,6 +725,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
       )}
       {leftover && (
         <LeftoverSheet
+          action="approve"
           title={leftover.item.title || 'Untitled'}
           show={leftover.item.mediaType === 'tv'}
           found={leftover.found}
@@ -734,7 +735,7 @@ export default function Watchlist({ request, writable, user, open, mine }: Props
             setLeftover(undefined)
             setError('')
           }}
-          approve={async () => {
+          accept={async () => {
             if (await approveItem(leftover.item, leftover.found.state)) setLeftover(undefined)
           }}
         />

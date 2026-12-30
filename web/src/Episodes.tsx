@@ -124,9 +124,14 @@ function Episode({
               className="guide-request"
               disabled={guide.busy}
               onClick={() =>
-                guide.submit('episodes/' + row.episodeId + '/request', {
-                  requested: !row.requested,
-                })
+                guide.submit(
+                  'episodes/' + row.episodeId + '/request',
+                  { requested: !row.requested },
+                  'POST',
+                  row.requested || row.seasonNumber == null || row.episodeNumber == null
+                    ? undefined
+                    : { seasons: [row.seasonNumber], episode: row.episodeNumber }
+                )
               }
               aria-label={(row.requested ? 'Unrequest ' : 'Request ') + code(row)}
               title={row.requested ? 'Clear request and keep files' : 'Request this episode'}
@@ -204,7 +209,7 @@ export default function Episodes({
   const [seasonBusy, setSeasonBusy] = useState(false)
   const refresh = useContext(RefreshShow)
   const [release, setRelease] = useState<DetailRow>()
-  const actions = useGuide(request, item.id)
+  const actions = useGuide(request, item)
   const busy = actions.busy || seasonBusy
   const guide = { ...actions, busy }
   const [selected, select] = useState<number>()
@@ -246,10 +251,12 @@ export default function Episodes({
   }
   return (
     <section className="episode-list" aria-label="Episodes">
+      {actions.sheet}
       <NextUp item={item} context={context} show={show} />
       <SeasonBrowser
         title={item.title}
         showId={item.id}
+        tmdbId={item.tmdbId}
         request={request}
         seasons={seasons}
         current={focus}

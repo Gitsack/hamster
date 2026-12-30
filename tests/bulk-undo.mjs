@@ -581,6 +581,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
 
   // A request for a title whose file an undo left behind. Approving it would download the
   // title again, so the administrator is told what is on the disk right now, and decides.
+  // Discover and the pages of titles ask the same question before they make a title wanted.
   async function checkLeftovers() {
     const targets = [
       ['movie', files.calm, 'Marble Static', '910010', {}],
@@ -642,12 +643,46 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
       )
       assert.deepEqual([answer.status, answer.body.leftover], [403, undefined])
       const name = path.split('/').pop()
+      // Before a title is wanted in Discover or on its page. Asking changes nothing.
+      const where = 'imports/leftover?'
+      const look = async (query, by = api) => {
+        const { leftover } = await by(where + new URLSearchParams({ kind, id, ...query }))
+        return leftover && [leftover.state, ...leftover.paths]
+      }
+      assert.deepEqual(await look({}), ['present', path])
+      assert.deepEqual(await look({ id: '910099' }), null, 'An ordinary title has no question')
+      if (kind === 'movie') {
+        // Typed in, so without an ID.
+        const typed = { id: '', title: title.toUpperCase() }
+        assert.deepEqual(await look({ ...typed, year: 2016 }), ['present', path])
+        assert.deepEqual(await look({ ...typed, year: 2015 }), null)
+      } else {
+        for (const [seasons, episode, found] of [
+          ['1', '1', true],
+          ['2,1', '', true],
+          ['1', '2', false],
+          ['2', '', false],
+          ['0', '', false],
+        ]) {
+          const answer = await look({ seasons, ...(episode && { episode }) })
+          assert.deepEqual(answer, found ? ['present', path] : null, seasons + ' ' + episode)
+        }
+        await api(where + 'kind=tv&id=1&seasons=x', undefined, 'GET', 422)
+      }
+      await api(where + 'kind=book&id=1', undefined, 'GET', 422)
+      const denied = await fetch(`http://${env.BIND_ADDR}/api/v1/${where}kind=${kind}&id=${id}`, {
+        headers: { Authorization: 'Bearer ' + viewer.token },
+      })
+      assert.equal(denied.status, 403)
+      assert.ok(!(await denied.text()).includes(name), 'Members get no path')
+      assert.equal(await count(), 0)
       for (const list of ['me/requests', 'me/watchlist'])
         assert.ok(!JSON.stringify(await member(list)).includes(name))
 
       // The storage is away: nobody can say whether the file is.
       await rename(folder, folder + ' away')
       await refused('unknown')
+      assert.deepEqual(await look({}), ['unknown', path])
       await mkdir(folder)
       await refused('unknown')
       await rm(folder, { recursive: true })
@@ -657,6 +692,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
       // The storage is there and the file is not, so there is nothing to warn about.
       const place_ = join(folder, dirname(path))
       await rename(place_, folder + ' title')
+      assert.deepEqual(await look({}), null)
       await approved()
       await rename(folder + ' title', place_)
 
@@ -668,6 +704,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
       batch = await settle(review.id, 'added')
       const linkedNow = await fileOf(path)
       assert.ok(linkedNow, 'The confirmed file is linked')
+      assert.deepEqual(await look({}), null, 'What is linked is not asked about')
       if (kind === 'movie') {
         assert.deepEqual(await pending(), [], 'Nothing is left to approve')
       } else {
@@ -702,10 +739,21 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
       await save(`${kind}/${id}`, title)
       await member(`me/requests/${kind}/${id}`, season, 'PUT', 204)
       await place(path, 'something else')
+      assert.deepEqual(await look({}), ['changed', path])
       await refused('changed')
       await refused('changed', 'unknown')
       await approved('changed')
       await db.query('DELETE FROM recommendation_feedback WHERE external_id=$1', [id])
+    }
+    // In the library before the addition, so the undo only took its file.
+    const winter = await one("SELECT id,has_file FROM movies WHERE tmdb_id='910007'")
+    assert.equal(winter.has_file, false)
+    for (const id of ['910007', winter.id]) {
+      const { leftover } = await api('imports/leftover?kind=movie&id=' + id)
+      assert.equal(leftover.state, 'present')
+      assert.ok(leftover.paths.includes(files.wanted))
+      // Another test left the same film in a folder of its own.
+      assert.ok(leftover.folders.some((folder) => folder.id === root))
     }
     assert.deepEqual(heard, [], 'Warnings and checks must not search or download')
   }

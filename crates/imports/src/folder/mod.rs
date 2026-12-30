@@ -18,12 +18,13 @@ mod names;
 mod review;
 mod storage;
 mod undo;
-pub use leftover::{Evidence, Leftover, leftover};
+pub use leftover::{Evidence, Leftover, Sought, leftover};
 use review::{Entry, Library, Review};
 
 pub(super) fn router() -> Router<PgPool> {
     Router::new()
         .route("/imports/folders", get(list).post(start))
+        .route("/imports/leftover", get(leftover::ask))
         .route("/imports/folders/{id}", delete(discard).get(show))
         .route("/imports/folders/{id}/continue", post(proceed))
         .route("/imports/folders/{id}/titles/{title}", patch(choose))

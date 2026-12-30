@@ -21,6 +21,7 @@ import {
   type Entry,
   type RequestSection,
 } from './requestState'
+import { useLeftover } from './useLeftover'
 import './library-status.css'
 
 type Defaults = { rootFolderId: string | null; qualityProfileId: string | null } | null
@@ -147,7 +148,10 @@ export function RequestBadge({ entry }: { entry?: Entry }) {
   )
 }
 
-/** Adds a provider result with the admin's default folder and quality profile. */
+/**
+ * Adds a provider result with the admin's default folder and quality profile. That also
+ * makes it wanted, so render `sheet`: it asks about files an undo left behind.
+ */
 export function useQuickAdd(
   request: Api,
   section: Section,
@@ -157,16 +161,27 @@ export function useQuickAdd(
 ) {
   const cache = useQueryClient()
   const [error, setError] = useState<{ id?: string; message: string }>()
+  const leftover = useLeftover(request, 'add')
+  const video = section === 'movies' || section === 'tvshows'
   const mutation = useMutation({
-    mutationFn: (item: Candidate) =>
-      request<{ id: string }>('discovery', {
+    mutationFn: async (item: Candidate) => {
+      if (
+        video &&
+        !(await leftover.confirm({
+          kind: mediaTypes[section],
+          id: item.providerId,
+          title: item.title,
+        }))
+      )
+        return
+      return request<{ id: string }>('discovery', {
         kind: section,
         providerId: item.providerId,
         creatorId: item.creatorId,
         creator: item.creator || undefined,
         // Rust only accepts TMDB video covers.
         image:
-          (section === 'movies' || section === 'tvshows') &&
+          video &&
           !item.image?.startsWith('https://image.tmdb.org/')
             ? undefined
             : item.image,
@@ -177,11 +192,13 @@ export function useQuickAdd(
         qualityProfileId: defaults?.qualityProfileId ?? undefined,
         fetchTracks: section === 'albums',
         entries: [],
-      }),
+      })
+    },
     onMutate: () => setError(undefined),
-    onSuccess: ({ id }, item) => {
+    onSuccess: (reply, item) => {
+      if (!reply) return
       void cache.invalidateQueries({ queryKey: ['library-status', section] })
-      onAdded(item, id)
+      onAdded(item, reply.id)
     },
     onError: (e, item) => {
       setError({ id: item.providerId, message: (e as Error).message })
@@ -193,7 +210,7 @@ export function useQuickAdd(
     !!defaults?.rootFolderId &&
     !!item.providerId &&
     (!(section === 'albums' || section === 'books') || !!item.creator)
-  return { mutation, error, ready }
+  return { mutation, error, ready, sheet: leftover.sheet }
 }
 
 /**
