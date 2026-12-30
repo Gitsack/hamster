@@ -14,6 +14,19 @@ export function daysUntilAired(row: { airDate?: string | null; daysUntil?: numbe
   return row.daysUntil ?? distance(row.airDate)
 }
 
+/**
+ * An episode has a date but no airtime, so on its day it may or may not be out yet.
+ * That holds for the whole server day, unless a file or a download shows otherwise.
+ */
+export function airsToday(row: {
+  airDate?: string | null
+  daysUntil?: number | null
+  available?: boolean
+  downloading?: boolean
+}) {
+  return !row.available && !row.downloading && daysUntilAired(row) === 0
+}
+
 /** When an upcoming film is due. Some only have a year. */
 export function releaseLabel(item: { releaseDate?: string | null; year?: number | null }) {
   return formatDate(item.releaseDate?.slice(0, 10)) || String(item.year ?? '')

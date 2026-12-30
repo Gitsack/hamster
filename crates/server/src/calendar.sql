@@ -6,7 +6,8 @@ WITH active AS (
   SELECT 'episode','tvshows',e.id,e.tv_show_id,
     concat(t.title,' - S',lpad(e.season_number::text,greatest(2,length(e.season_number::text)),'0'), 'E', lpad(e.episode_number::text,greatest(2,length(e.episode_number::text)),'0'), ' - ',e.title),
     e.overview,e.air_date::date,e.has_file,e.requested,t.poster_url,t.tmdb_id,
-    -- An episode is still upcoming on the day it airs. Its day is the server's, as for films.
+    -- Only the date an episode airs is known, so it stays upcoming all that day and the client
+    -- says Airs today. Its day is the server's, as for films.
     NOT coalesce(e.has_file,false) AND e.air_date>=current_date,e.air_date-current_date
   FROM episodes e JOIN tv_shows t ON t.id=e.tv_show_id
   UNION ALL

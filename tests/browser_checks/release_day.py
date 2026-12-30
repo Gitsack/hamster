@@ -1,4 +1,3 @@
-import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
@@ -18,16 +17,28 @@ CASES = {
 }
 WORDS = {0: 'Today', 1: 'Tomorrow', 2: 'In 2 days'}
 
+STATES = {-1: 'Missing', 0: 'Airs today', 1: 'Upcoming', 2: 'Upcoming',
+          10: 'Requested · Airs today', 11: 'Available', 12: 'Downloading'}
+
 def check_shows(tab, address, server, where):
     """The show page and Watchlist name the same day as Coming soon."""
     def episode(days):
         return dict(id=f'e{days}', episodeNumber=104 + days, title='Lanterns on the Water', hasFile=False, requested=False,
                     airDate=(server + timedelta(days=days)).isoformat(), daysUntil=days)
+    def variant(number, **more):
+        return episode(0) | dict(id=f'e{number}', episodeNumber=104 + number) | more
+    today = [variant(10, requested=True), variant(11, hasFile=True), variant(12, downloading=True)]
     days = [-1, 0, 1, 2]
     def show(first):
         return dict(id=SHOWS + str(first), title=SHOW, episodeCount=4, downloadedEpisodeCount=0,
-                    seasons=[dict(seasonNumber=12, episodes=[episode(n) for n in days if n < 0 or n >= first])])
+                    seasons=[dict(seasonNumber=12, episodes=[episode(n) for n in days if n < 0 or n >= first]
+                                  + ([] if first else today))])
     tab.route('**/api/v1/tvshows/' + SHOWS + '*', lambda route: route.fulfill(json=show(int(route.request.url[-1]))))
+    marked = []
+    def mark(route):
+        if route.request.method == 'PUT': marked.append(route.request.post_data_json)
+        route.fulfill(json=dict(movies=[], shows=[]))
+    tab.route('**/api/v1/user/watched', mark)
     tab.route('**/api/v1/user/watched/*', lambda route: route.fulfill(json=[]))
     tab.route('**/api/v1/user/next?*', lambda route: route.fulfill(json=[]))
     tab.route('**/api/v1/user/resume', lambda route: route.fulfill(json=[]))
@@ -41,12 +52,20 @@ def check_shows(tab, address, server, where):
         line.wait_for()
         assert line.locator('strong').inner_text() == word, (*where, first, line.inner_text())
         if first: continue
-        # The rules stay: an episode is Upcoming until its day, then Missing.
-        for n in days:
-            state = 'Upcoming' if n > 0 else 'Missing'
-            button = tab.get_by_role('button', name=re.compile(f'S12E{104 + n} · {state}'))
+        # Only the date is known: Airs today all day, whether asked for or not. A file or a download says more.
+        for n in STATES:
+            state = STATES[n]
+            button = tab.get_by_role('button', name=f'S12E{104 + n} · {state}', exact=True)
             assert button.count(), (*where, n, state)
+        assert '2 air today · 2 upcoming' in tab.locator('.season-focus small').inner_text(), where
+        for n in STATES:
+            line = tab.locator('.episode-label').filter(has_text=f'S12E{104 + n} ')
+            assert ('Airs today' in line.inner_text()) == (n in (0, 10)), (*where, n, line.inner_text())
         assert tab.evaluate('document.body.scrollWidth <= innerWidth'), (*where, tab.url)
+        # A season mark goes by date as well, so it includes today's episodes without a file.
+        with tab.expect_request(lambda r: r.method == 'PUT' and r.url.endswith('/user/watched')):
+            tab.get_by_role('button', name='Mark Season 12 watched').click()
+        assert marked[0]['ids'] == ['e-1', 'e0', 'e10', 'e11', 'e12'], (*where, marked)
     tab.goto(f'{address}#/tools/watchlist')
     for n, word in WORDS.items():
         card = tab.locator('li').filter(has=tab.get_by_text(f'{SHOW} {n}', exact=True))
@@ -67,13 +86,16 @@ def check_release_day(page):
                                 title=f'{FILM} {days:+}', upcoming=days > 0),
                      row | dict(uid=f'episode{days}', id='show', section='tvshows', mediaType='episode',
                                 title=f'{SHOW} - S12E{104 + days} - Lanterns on the Water', upcoming=days >= 0)]
+        # Coming soon leaves these out of its list, so only the Calendar gets them.
+        here_already = [rows[5] | dict(uid=f'episode-{key}', title=f'{SHOW} - S12E{number} - Salt', upcoming=key != 'hasFile') | {key: True}
+                        for key, number in (('hasFile', 114), ('downloading', 115))]
         asked = []
         def calendar(route):
             query = parse_qs(urlsplit(route.request.url).query)
             asked.append(query)
             first = query['start'][0] if 'start' in query else server.isoformat()
             last = query['end'][0] if 'end' in query else '9999'
-            route.fulfill(json=[row for row in rows if first <= row['startDate'] <= last])
+            route.fulfill(json=[row for row in rows + here_already * ('start' in query) if first <= row['startDate'] <= last])
         for width in widths:
             where = (name, width)
             context = browser.new_context(storage_state=state, timezone_id=browser_zone,
@@ -100,11 +122,17 @@ def check_release_day(page):
             today.wait_for()
             # The month and its highlighted day stay the reader's own.
             assert today.get_attribute('datetime') == here.isoformat(), where
+            chips = tab.locator('.release-entry').evaluate_all('chips => chips.map(chip => chip.title)')
+            assert f'{rows[5]["title"]} · Airs today' in chips, (*where, chips)
             tab.get_by_role('button', name='Agenda view').click()
+            for row, state_label in zip(here_already, ('On disk', 'Downloading')):
+                line = tab.locator('.release-row').filter(has_text=row['title'])
+                assert line.locator('.release-status').inner_text().strip() == state_label, (*where, row['title'])
             for row in rows:
                 line = tab.locator('.release-row').filter(has_text=row['title'])
                 state_label = 'Upcoming' if row['upcoming'] else 'Missing'
                 if row['mediaType'] == 'movie' and row['daysUntil'] == 0: state_label += ' · Out today'
+                if row['mediaType'] == 'episode' and row['daysUntil'] == 0: state_label = 'Airs today'
                 assert line.locator('.release-status').inner_text().strip() == state_label, (*where, row['title'])
             fits()
             for button, month in (('Next month', 'April 2026'), ('Previous month', 'March 2026')):

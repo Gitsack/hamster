@@ -407,6 +407,8 @@ export function SeasonBrowser({
                 <small>
                   {coverage(current)}
                   {watched > 0 && ' · ' + watched + ' watched'}
+                  {current.airing > 0 &&
+                    ' · ' + current.airing + (current.airing === 1 ? ' airs today' : ' air today')}
                   {current.upcoming > 0 && ' · ' + current.upcoming + ' upcoming'}
                 </small>
               </div>
