@@ -136,6 +136,30 @@ def check_session_check(page):
     now['me'] = None
     retry.click()
     form.wait_for()
+
+    # The other tab signs out and in again before the first check is answered. Only the last one counts.
+    for late in (None, 'ann'):
+        now.update(user='ann', me=None)
+        visit(f'overtaken-{late}', None)
+        sees('ann')
+        other.evaluate("id => localStorage.setItem('hamster.session', id)", people['ann']['id'])
+        now['me'] = 'slow'
+        for count, (user, key) in enumerate(((late, ''), ('bob', people['bob']['id'])), 1):
+            now['user'] = user
+            other.evaluate("id => localStorage.setItem('hamster.session', id)", key)
+            for _ in range(50):
+                page.wait_for_timeout(50)
+                if len(held) == count:
+                    break
+        assert [user for _, user in held] == [late, 'bob'], held
+        for route, user in held:
+            try:
+                me(route, user, None)
+            except Exception:
+                pass  # The page gave up on it.
+            page.wait_for_timeout(100)
+        held.clear()
+        sees('bob')
     other.close()
 
     # Signing out itself ends at the form, or at Retry when the server went away meanwhile.

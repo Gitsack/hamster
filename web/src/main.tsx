@@ -126,7 +126,8 @@ function Library() {
   useEffect(() => {
     function changed(event: StorageEvent) {
       if (event.key !== sessionKey || event.newValue === (userId ?? '')) return
-      if (userId) endSession()
+      // Also outdates a check that is still waiting, so the older answer cannot win.
+      endSession()
       void verify()
     }
     // Covers blocked storage and rights that changed meanwhile. Without an answer, keep going.
