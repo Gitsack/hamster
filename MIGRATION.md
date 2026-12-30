@@ -12,6 +12,8 @@ Keep the same PostgreSQL volume and project name. Set `DB_PASSWORD` explicitly t
 
 The root Compose file uses `ghcr.io/gitsack/hamster:latest`. Set `HAMSTER_RUST_IMAGE` to pin an exact release. Installations created with the separate PostgreSQL 17 stack should continue using `rust/compose.yml` from its existing directory with its existing environment and data. Its source build now uses the repository root.
 
+These upgrades also remove the 255-character limit on stored movie, episode, book and version paths. Existing links stay as they are. Until then, linking a file with a longer path is refused with a message.
+
 For an earlier schema, run `docker compose run --rm -T hamster --migrate` with writes enabled after stopping the previous writer and making a backup. This changes your database. Try it on a copy first. A preview needs a current schema.
 
 ## Try it first
