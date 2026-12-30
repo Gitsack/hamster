@@ -456,7 +456,7 @@ fn language_score(q: &Value, r: &Value, errors: &mut Vec<String>) -> i64 {
         * 10;
     score + if multi { 6 } else { 0 }
 }
-fn video_score(q: &Value, r: &Value, errors: &mut Vec<String>) -> i64 {
+fn audio_score(q: &Value, r: &Value, errors: &mut Vec<String>) -> i64 {
     let rank = |v: &Value| TIERS.iter().position(|t| v == *t).unwrap_or_default() as i64;
     let tier = rank(&q["audioTier"]);
     let channels = q["audioChannels"].as_i64().unwrap_or_default();
@@ -468,6 +468,12 @@ fn video_score(q: &Value, r: &Value, errors: &mut Vec<String>) -> i64 {
     if channels > 0 && channels < r["minAudioChannels"].as_i64().unwrap_or_default() {
         errors.push("Too few audio channels".into())
     }
+    if array(&r["preferredAudioCodecs"]).contains(&q["audioCodec"]) {
+        score += 15
+    }
+    score
+}
+fn video_score(q: &Value, r: &Value, errors: &mut Vec<String>) -> i64 {
     for (attr, key) in [
         ("codec", "blockedVideoCodecs"),
         ("audioCodec", "blockedAudioCodecs"),
@@ -478,13 +484,10 @@ fn video_score(q: &Value, r: &Value, errors: &mut Vec<String>) -> i64 {
             errors.push(format!("{codec} is blocked"))
         }
     }
-    if array(&r["preferredAudioCodecs"]).contains(&q["audioCodec"]) {
-        score += 15
-    }
     if q["hdr"].is_null() && q["resolution"] == "2160p" && r["requireHdr"] == true {
         errors.push("HDR required at 2160p".into())
     }
-    score += match q["hdr"].as_str() {
+    let mut score = match q["hdr"].as_str() {
         Some("DV" | "HDR10+") => 8,
         Some(_) => 5,
         None => 0,
@@ -547,7 +550,7 @@ impl ReleaseScorer {
             .iter()
             .filter(|item| item["allowed"] == true)
             .collect();
-        let mut score = 0;
+        let (mut score, mut source, mut audio) = (0, 0, 0);
         if id == 0 {
             if requirements["blockUnknownQuality"] != false && q["isJunkSource"] != true {
                 errors.push("Unknown quality".into())
@@ -558,7 +561,7 @@ impl ReleaseScorer {
                 && q["isSourceStated"] == false
                 && let Some(assumed) = q["name"].as_str().and_then(|n| n.split(' ').next())
             {
-                score -= UNSTATED_SOURCE;
+                source = -UNSTATED_SOURCE;
                 notes.push(format!(
                     "Source not stated. Ranked below releases that name {assumed} as their source."
                 ))
@@ -581,9 +584,13 @@ impl ReleaseScorer {
                 errors.push("File too large".into())
             }
         }
-        score += language_score(&q, requirements, &mut errors);
+        // Kept apart, so a choice can be explained.
+        let quality = score;
+        let language = language_score(&q, requirements, &mut errors);
+        score += source + language;
         if matches!(media, "movies" | "tv") {
-            score += video_score(&q, requirements, &mut errors)
+            audio = audio_score(&q, requirements, &mut errors);
+            score += audio + video_score(&q, requirements, &mut errors)
         }
         let (matches, total) = self.custom_scores(title, formats);
         let min = requirements["minCustomFormatScore"]
@@ -592,6 +599,6 @@ impl ReleaseScorer {
         if total < min {
             errors.push(format!("Custom format score {total} is below {min}"))
         }
-        json!({"title":title,"quality":q,"accepted":errors.is_empty(),"rejections":errors,"notes":notes,"customFormats":matches,"score":score+total,"customFormatScore":total})
+        json!({"title":title,"quality":q,"accepted":errors.is_empty(),"rejections":errors,"notes":notes,"points":{"quality":quality,"source":source,"audio":audio,"language":language,"formats":total},"customFormats":matches,"score":score+total,"customFormatScore":total})
     }
 }

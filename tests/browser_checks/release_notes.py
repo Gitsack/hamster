@@ -20,6 +20,7 @@ def check_release_notes(page):
                 clients=[dict(id='c',name='Downloader',protocol='usenet')]))
         if path=='movies/f1/search':
             return route.fulfill(json=dict(found=True,release=bare,profile='Good',confirmToken='t',
+                decision='Web 2160p ranks above Web 1080p in Good. That outweighs its low estimated bitrate.',
                 client=dict(name='Downloader'),skippedIndexers=[]))
         return route.fallback()
     page.route('**/api/v1/**',mock)
@@ -42,6 +43,9 @@ def check_release_notes(page):
             proposal=dialog.locator('.best-proposal')
             proposal.locator('.release-notes').wait_for()
             assert proposal.locator('.release-notes li').count()==2
+            why=proposal.locator('.release-decision')
+            assert why.inner_text()=='Why this one Web 2160p ranks above Web 1080p in Good. That outweighs its low estimated bitrate.'
+            assert why.is_visible() and why.evaluate('e=>e.scrollWidth<=e.clientWidth')
             check_width(page)
             page.keyboard.press('Escape')
             dialog.wait_for(state='detached')

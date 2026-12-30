@@ -23,3 +23,13 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.best-proposal .release-decision {
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.release-decision b {
+  font-weight: 600;
+  margin-right: 4px;
+}

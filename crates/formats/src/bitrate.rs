@@ -33,9 +33,11 @@ fn efficiency(codec: Option<&str>) -> f64 {
     }
 }
 const ANIMATED: f64 = 0.6;
-/// Together with a missing source this stays below one step of the profile.
-const LEAST: f64 = 50.;
-const MOST: f64 = 250.;
+/// Points for a release with no bitrate at all. Half the usual bitrate costs half of them.
+const MOST: f64 = 400.;
+/// The most a release loses for its bitrate and a missing source together, so that it keeps its
+/// place in the order of the profile.
+const TOGETHER: i64 = 650;
 
 fn mbps(value: f64) -> f64 {
     (value * 10.).round() / 10.
@@ -80,21 +82,25 @@ pub fn judge(row: &mut Value, bytes: u64, footage: Footage) {
     .flatten()
     .collect::<Vec<_>>()
     .join(" ");
+    // Just below the limit, both numbers would round to the same.
+    let shown = mbps(actual).min(mbps(mbps(expected) - 0.1)).max(0.);
     let mut note = format!(
-        "Low estimated bitrate: about {:.1} Mbps. {kind} usually has at least {:.1} Mbps.",
-        mbps(actual),
+        "Low estimated bitrate: about {shown:.1} Mbps. {kind} usually has at least {:.1} Mbps.",
         mbps(expected)
     );
     if codec.is_none() {
         note.push_str(" The codec is not stated.")
     }
+    row["bitrate"]["mbps"] = json!(shown);
     row["bitrate"]["low"] = json!(true);
     row["bitrate"]["usual"] = json!(mbps(expected));
     if let Some(notes) = row["notes"].as_array_mut() {
         notes.push(json!(note))
     }
     let shortfall = 1. - actual / expected;
-    let penalty = (LEAST + (MOST - LEAST) * shortfall).round() as i64;
+    let source = -row["points"]["source"].as_i64().unwrap_or_default();
+    let penalty = ((MOST * shortfall).round() as i64).min(TOGETHER - source);
+    row["points"]["bitrate"] = json!(-penalty);
     row["score"] = json!(row["score"].as_i64().unwrap_or_default() - penalty);
 }
 
@@ -180,6 +186,42 @@ mod tests {
         }
         // More than enough earns nothing, so size alone never wins.
         assert_eq!(plain(8000), plain(20000));
+    }
+
+    #[test]
+    fn the_deduction_grows_evenly_below_the_limit() {
+        // At 120 minutes, 5 Mbps are 4,500 MB.
+        let cost = |rest: &str, mb| {
+            let row = check(rest, mb, FILM);
+            let points: i64 = [
+                "quality", "source", "bitrate", "audio", "language", "formats",
+            ]
+            .iter()
+            .map(|key| row["points"][key].as_i64().unwrap_or_default())
+            .sum();
+            assert_eq!(row["score"], points, "nothing is left out: {row}");
+            -row["points"]["bitrate"].as_i64().unwrap_or_default()
+        };
+        for (mb, points) in [
+            (9000, 0),
+            (4501, 0),
+            (4500, 0),
+            (4489, 1),
+            (4050, 40),
+            (3375, 100),
+            (2250, 200),
+            (1125, 300),
+            (1, 400),
+        ] {
+            assert_eq!(cost("1080p.WEB-DL.H.264", mb), points, "{mb} MB");
+        }
+        let near = check("1080p.WEB-DL.H.264", 4499, FILM);
+        assert_eq!(near["bitrate"], json!({"mbps":4.9,"low":true,"usual":5.0}));
+        assert!(!low("1080p.WEB-DL.H.264", 4500, FILM));
+        // A missing source already costs 400, so 250 are left.
+        for (mb, points) in [(3375, 100), (1700, 249), (1600, 250), (1, 250)] {
+            assert_eq!(cost("1080p.H.264", mb), points, "{mb} MB without a source");
+        }
     }
 
     #[test]

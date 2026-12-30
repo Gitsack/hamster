@@ -612,6 +612,8 @@ type Proposal = {
   profile: string
   client: { name: string }
   release: Release
+  /** The preference that put it ahead of the next best release. */
+  decision?: string
   skippedIndexers: string[]
 }
 type Option = { name: string; id: string; enabled?: boolean; mediaType?: string; type?: string }
@@ -821,6 +823,11 @@ function BestMatch({
             <ReleaseBitrate bitrate={proposal.release.bitrate} />
             <span>{proposal.release.indexer}</span>
           </p>
+          {proposal.decision && (
+            <p className="release-decision">
+              <b>Why this one</b> {proposal.decision}
+            </p>
+          )}
           <ReleaseNotes notes={proposal.release.notes} />
           {proposal.skippedIndexers.length > 0 && (
             <p>Unavailable · {proposal.skippedIndexers.join(', ')}</p>
