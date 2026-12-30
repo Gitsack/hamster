@@ -154,7 +154,7 @@ function Library() {
     async (signal: AbortSignal) => {
       const asked = asking()
       const me = await request<User>('me', undefined, signal)
-      // Local access has no session that the server could refuse.
+      // A server without session names cannot refuse the one of someone else.
       if (me.id !== userId) become(me, asked)
       // It answers the same question of the page as well.
       else if (settle(asked)) cache.setQueriesData({ queryKey: ['identity', me.id] }, me.id)

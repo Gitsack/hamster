@@ -343,8 +343,9 @@ try {
     assert.equal(who.id, member.id)
     assert.equal(who.localAccess, true)
     // The account of the network is not the one a page was opened for either.
-    assert.equal(who.session, 'local')
-    assert.equal((await local('me', { 'X-Hamster-Session': 'local' })).status, 200)
+    assert.equal(who.session, 'local:' + member.id)
+    assert.equal((await local('me', { 'X-Hamster-Session': who.session })).status, 200)
+    assert.equal((await local('me', { 'X-Hamster-Session': 'local' })).status, 412)
     assert.equal((await local('me/notices/read', { 'X-Hamster': '1', 'X-Hamster-Session': mine }, 'POST')).status, 412)
     assert.equal((await api('me')).email, email)
     assert.equal((await local('capabilities')).status, 200)
@@ -382,7 +383,38 @@ try {
     await api('settings/network-access', { enabled: true, userId: member.id }, 'PUT')
     assert.equal((await api('settings/network-access')).options.userId, member.id)
     assert.equal((await (await local('me')).json()).id, member.id)
+    // An administrator changes the network's account while a page is still open for the member.
+    const admin = await api('me')
+    const profile = (fullName, name) =>
+      named('user/profile', undefined, name, { fullName, librarySorts: {} }, 'PUT')
+    assert.equal((await profile('Member', who.session)).status, 200)
+    await api('settings/network-access', { enabled: true, userId: admin.id }, 'PUT')
+    const stored = async () => {
+      const tables = ['users', 'recommendation_feedback', 'request_answers', 'app_settings', 'push_devices']
+      const rows = {}
+      for (const table of tables)
+        rows[table] = (await authDb.query(`SELECT to_jsonb(t) AS row FROM ${table} t ORDER BY 1`)).rows
+      return rows
+    }
+    const before = await stored()
+    for (const [path, body, method] of [
+      ['user/profile', { fullName: 'Stale', librarySorts: {} }, 'PUT'],
+      ['for-you/feedback', { mediaType: 'movie', externalId: '987654', action: 'requested', title: 'Stale' }],
+      ['me/notices/read', { requests: [] }],
+      ['settings/network-access', { enabled: true, userId: member.id }, 'PUT'],
+      ['me'],
+    ]) for (const name of [who.session, 'local'])
+      assert.equal((await named(path, undefined, name, body, method)).status, 412, path)
+    assert.deepEqual(await stored(), before, 'A page of the earlier account changes nothing')
+    const now = await (await local('me')).json()
+    assert.deepEqual([now.id, now.session], [admin.id, 'local:' + admin.id])
+    assert.equal((await profile(admin.fullName, now.session)).status, 200)
+    // Back to the member, whose page then works again.
+    await api('settings/network-access', { enabled: true, userId: member.id }, 'PUT')
+    assert.equal((await profile('Member', now.session)).status, 412)
+    assert.equal((await profile('', who.session)).status, 200)
     await api('settings/network-access', { enabled: false }, 'PUT')
+    assert.equal((await profile('Stale', who.session)).status, 401)
     assert.equal((await local('me')).status, 401)
   } finally {
     await authDb.end()
