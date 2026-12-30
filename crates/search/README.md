@@ -40,7 +40,7 @@ Queue checks have three further administrator endpoints.
 
 A transfer is stalled when its client reports it as downloading but no data arrived for the configured time, two hours by default. Only time the monitor watched counts. Queued, paused, checking and post-processing downloads and those of an unreachable client are never stalled. SABnzbd reports waiting jobs as downloading, so only the first one in its queue can stall.
 
-- POST `/api/v1/queue/{id}/replace` works on a failed or stalled download. It takes the job out of the client, blocks the release for 90 days and grabs the best release that passes the same checks as an unattended search. Files the client already wrote to disk stay there. NZBGet can delete files along with a job, so a stalled job is paused and a failed one stays in its history. The response has an `outcome` of `grabbed`, `none`, `unavailable` or `unconfirmed` and a `message`. A second request during an attempt returns 409. The answer to the removal is not trusted. Hamster lists the jobs again, and if the job is still there, runs again or the client is off or silent, the request fails with 409 or 502. Then no release is blocked or grabbed. An automatic attempt leaves the reason on the download and asks again after the configured wait. A replaced failure moves to **Archived**.
+- POST `/api/v1/queue/{id}/replace` works on a failed or stalled download. It takes the job out of the client, blocks the release for 90 days and grabs the best release that passes the same checks as an unattended search. Files the client already wrote to disk stay there. Activity asks before it stops a stalled one, because the search may find nothing. NZBGet can delete files along with a job, so a stalled job is paused and a failed one stays in its history. The response has an `outcome` of `grabbed`, `none`, `unavailable` or `unconfirmed` and a `message`. A second request during an attempt returns 409. The answer to the removal is not trusted. Hamster lists the jobs again, and if the job is still there, runs again or the client is off or silent, the request fails with 409 or 502. Then no release is blocked or grabbed. An automatic attempt leaves the reason on the download and asks again after the configured wait. A replaced failure moves to **Archived**.
 - GET and PUT `/api/v1/automation/recovery` hold `stallMinutes`, `autoRetry`, `maxAttempts` and `delayMinutes`. Automatic retries are off by default. They cover stalled downloads and failures of broken or incomplete releases that happen after they were switched on, never a full disk or a connection problem. Titles with a file are left alone. At most one retry runs per minute.
 
 Every attempt is a History event with its reason. `replace_download`, `grab_next` and `block_release` in this crate offer the same steps to other features, with or without a download.
@@ -57,10 +57,20 @@ If Hamster cannot verify the handoff, check the client and Activity before relea
 
 Administrator endpoints use `GET` and `PUT /api/v1/automation` for revision-checked rules, and `POST` to `/api/v1/automation/preview`, `/api/v1/automation/confirm` and `/api/v1/automation/reset` for individual decisions.
 
+### Pausing one title
+
+An administrator can stop automatic downloads of one movie, episode, album or book. The pause belongs to the title, so it covers every release, indexer and download client and outlives restarts. It never touches a job in a download client. A title that has a file or was deleted loses its pause within a minute. Upgrades are not affected.
+
+- GET `/api/v1/automation/pauses` lists paused titles, including those whose failure is archived.
+- PUT `/api/v1/automation/pauses/{itemId}` pauses. The answer says whether a release was already being sent (`sending`) and which client still runs a job for the title (`running`). A title that is not missing returns 409.
+- DELETE `/api/v1/automation/pauses/{itemId}` resumes. The usual waiting times apply again.
+
+Scheduled searches, automatic replacement and `search-all` skip paused titles. Choosing a release, **Block and try another**, a single search and confirming a preview still work. The library searches take `skipPaused: true` to leave paused titles out, which **Find matches** sends for a selection. The answer then has `paused: true`, and a show moves on to its next missing episode.
+
 ## Missing page
 
 These administrator endpoints use the same eligibility rules, lease and decision record as a scheduled check, in every library mode. A check started here also counts toward the scheduler's retry intervals.
 
 - POST `/api/v1/missing/search` with `itemId` checks one title and returns a match or a reason. Confirm a match through `/api/v1/automation/confirm`.
-- POST `/api/v1/missing/search-all` with 1–200 `itemIds` starts one background run. It takes at most 25 eligible titles, longest unchecked first, one at a time with a pause in between. Only libraries set to **Automatic** send matches. The others keep a suggestion for review. The run stops when no indexer answers. GET returns its progress, which does not survive a restart. Each title's result does.
+- POST `/api/v1/missing/search-all` with 1–200 `itemIds` starts one background run. It takes at most 25 eligible titles, longest unchecked first, one at a time with a pause in between. Only libraries set to **Automatic** send matches. The others keep a suggestion for review. Titles with paused retries are left out and counted in `paused`. The run stops when no indexer answers. GET returns its progress, which does not survive a restart. Each title's result does.
 - GET `/api/v1/missing/cutoff` lists followed videos whose single known file ranks below the profile cutoff.

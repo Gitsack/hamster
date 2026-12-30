@@ -23,6 +23,9 @@ pub(crate) struct Request {
     /// Nobody previews the match, so apply the automation's stricter checks.
     #[serde(skip)]
     unattended: bool,
+    /// One of many titles in a bulk search, so leave out those with paused retries.
+    #[serde(default)]
+    skip_paused: bool,
     download_client_id: Option<Uuid>,
     quality_profile_id: Option<Uuid>,
     confirm_token: Option<Uuid>,
@@ -126,18 +129,25 @@ async fn run(
         id: route.id,
     };
     let episode = if section == Section::Tvshows && route.episode.is_none() {
+        if req.skip_paused && automation::pause::only_paused(&pool, route.id, route.number).await? {
+            return Ok(automation::pause::skipped());
+        }
         // Pick one episode, with one explicit confirmation. No fan-out to every
         // monitored item on a series or season.
         let next=sqlx::query_scalar("SELECT e.id FROM episodes e WHERE e.tv_show_id=$1
  AND ($2::integer IS NULL OR e.season_number=$2)
  AND (CASE WHEN $3 THEN e.has_file ELSE e.requested AND NOT e.has_file END)
  AND NOT EXISTS(SELECT FROM downloads d WHERE d.episode_id=e.id AND d.status IN ('queued','downloading','paused','importing'))
- ORDER BY e.season_number,e.episode_number,e.id LIMIT 1").bind(route.id).bind(route.number).bind(redownload).fetch_optional(&pool).await.map_err(db)?;
+ AND NOT ($4 AND EXISTS(SELECT FROM app_settings p WHERE p.key='retryPause:'||e.id))
+ ORDER BY e.season_number,e.episode_number,e.id LIMIT 1").bind(route.id).bind(route.number).bind(redownload).bind(req.skip_paused).fetch_optional(&pool).await.map_err(db)?;
         Some(next.ok_or_else(||error(StatusCode::NOT_FOUND,"No eligible episode. Choose an episode directly or check requests and active downloads."))?)
     } else {
         route.episode
     };
     let scope = Scope { item, episode };
+    if req.skip_paused && automation::pause::active(&pool, target_column(scope).1).await? {
+        return Ok(automation::pause::skipped());
+    }
     let ctx = Context::load(&pool, scope, req.quality_profile_id).await?;
     let profile_id = ensure_profile(&ctx)?;
     let mut tx = pool.begin().await.map_err(db)?;
@@ -443,6 +453,7 @@ pub(crate) async fn search_requested(
         Request {
             automation: None,
             unattended: false,
+            skip_paused: false,
             quality_profile_id: req.quality_profile_id,
             download_client_id: req.download_client_id,
             confirm_token: req.confirm_token,

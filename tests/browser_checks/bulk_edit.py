@@ -27,8 +27,8 @@ def check_bulk_edit(page):
     def search(route):
         key,body=route.request.url.split('/')[-2],route.request.post_data_json
         searches.append((ids.index(key),body))
-        if body and key==held[0]: waiting.append(route)
-        elif body: route.fulfill(status=201,json=dict(found=True,grabbed=True))
+        if 'confirmToken' in body and key==held[0]: waiting.append(route)
+        elif 'confirmToken' in body: route.fulfill(status=201,json=dict(found=True,grabbed=True))
         elif key==ids[1]: route.fulfill(json=dict(found=False,message='No eligible match.'))
         else: route.fulfill(json=dict(found=True,confirmToken='token-'+str(ids.index(key)),profile='HD',
             client=dict(name='Local client'),skippedIndexers=[],
@@ -125,7 +125,7 @@ def check_bulk_edit(page):
         sheet=page.get_by_role('dialog',name='Find matches')
         sheet.get_by_text('Checked 4. Review').wait_for()
         check_width(page)
-        assert searches==[(n,{}) for n in range(4)], searches
+        assert searches==[(n,dict(skipPaused=True)) for n in range(4)], searches
         sheet.get_by_text('No eligible match.').wait_for()
         searches.clear()
         sheet.get_by_role('button',name='Download match for Title 0').click()

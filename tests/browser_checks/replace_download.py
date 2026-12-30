@@ -1,5 +1,5 @@
 def check_replace_download(page):
-    """Failed and stalled downloads say why and can be replaced in one click."""
+    """Failed and stalled downloads say why and can be replaced. A stalled one asks first."""
     from urllib.parse import parse_qs, urlsplit
 
     base = 'http://127.0.0.1:43337/?qa=replace'
@@ -105,6 +105,7 @@ def check_replace_download(page):
         # Nothing else qualifies: the row stays, says so and offers a manual choice.
         why = 'Release blocked and removed from Attic. The indexers offer no other release.'
         row('Silver Coast').locator('.activity-swap').click()
+        page.get_by_role('dialog').get_by_role('button', name='Block and try another').click()
         page.get_by_text('Looking for another…').wait_for()
         state['queue'] = [moving]
         state['failures'] = [dict(stalled, status='failed', stalled=False, severity='error',

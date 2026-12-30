@@ -31,6 +31,11 @@ impl Subject {
             episode,
         }
     }
+    fn item(self) -> Uuid {
+        match self {
+            Self::Movie(id) | Self::Album(id) | Self::Book(id) | Self::Episode { id, .. } => id,
+        }
+    }
     fn of(claim: &Claim) -> Option<Self> {
         claim
             .movie_id
@@ -137,6 +142,7 @@ async fn find_and_send(pool: &PgPool, user: &User, subject: Subject) -> Result<N
         let req = Request {
             automation: None,
             unattended: true,
+            skip_paused: false,
             download_client_id: None,
             quality_profile_id: None,
             confirm_token,
@@ -171,12 +177,30 @@ async fn find_and_send(pool: &PgPool, user: &User, subject: Subject) -> Result<N
     })
 }
 
+const NO_INDEXER: &str = "No indexer is set up.";
+const SILENT: &str = "No indexer answered.";
+
+/// Nothing was sent, and why. Ends with what the person can do in Activity.
+fn unsent(why: &str) -> String {
+    let step = match why {
+        NO_INDEXER => "Add one, then look again.",
+        SILENT => "Check your indexers, then look again.",
+        _ => "You can look again.",
+    };
+    let why = why.trim_end_matches('.');
+    if why.contains(". ") {
+        format!("Nothing was sent: {why}. {step}")
+    } else {
+        format!("{why}, so nothing was sent. {step}")
+    }
+}
+
 fn nothing(found: &Value) -> Next {
     let silent = found["skippedIndexers"].as_array().map_or(0, Vec::len) as u64;
     match found["sources"].as_u64() {
-        Some(0) => return Next::Unavailable("No indexer is set up.".into()),
+        Some(0) => return Next::Unavailable(NO_INDEXER.into()),
         Some(sources) if sources == silent => {
-            return Next::Unavailable("No indexer answered.".into());
+            return Next::Unavailable(SILENT.into());
         }
         _ => {}
     }
@@ -222,6 +246,14 @@ pub async fn replace_download(
     automatic: bool,
 ) -> Result<Value, Error> {
     let mut claim = recovery::claim(pool, id).await?;
+    // The same order as in a scheduled check: claim first, then look for a pause.
+    if automatic && let Some(item) = Subject::of(&claim).map(Subject::item) {
+        let paused = automation::pause::active(pool, item).await;
+        if !matches!(paused, Ok(false)) {
+            recovery::release(pool, id).await;
+            return paused.map(|_| json!({"outcome":"paused"}));
+        }
+    }
     let result = attempt(pool, user, &mut claim, automatic).await;
     if let Err((_, Json(body))) = &result {
         // Nobody sees the error of an automatic attempt, so leave it on the row.
@@ -290,11 +322,12 @@ async fn attempt(
                 }
             ),
         ),
-        Next::None(why) => ("none", format!("{blocked} {why}")),
-        Next::Unavailable(why) => (
-            "unavailable",
-            format!("{blocked} No replacement yet: {why}"),
+        Next::None(why) if subject.is_none() => ("none", format!("{blocked} {why}")),
+        Next::None(why) => (
+            "none",
+            format!("{blocked} {why} You can choose a release yourself or look again later."),
         ),
+        Next::Unavailable(why) => ("unavailable", format!("{blocked} {}", unsent(why))),
         Next::Unconfirmed(why) => (
             "unconfirmed",
             format!("{blocked} The replacement is uncertain: {why}"),

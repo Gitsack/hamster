@@ -380,6 +380,7 @@ WHERE NOT d.archived AND NOT coalesce(d.nzb_info ? 'replacing',false)
     AND d.error_message ~* '^stalled|crc|par2|repair|unpack|extract|damaged|corrupt|password|encrypt|not-complete|cannot be completed|incomplete|missing articles|not on your server|out of retention|no valid duration|no (video|audio|book) files'
     AND d.error_message !~* 'disk|space|write error|permission|denied|read-only|script|filesystem|could not move|timed out|timeout|connection|fetch'
     AND d.error_message !~* $4))
+  AND NOT EXISTS (SELECT 1 FROM app_settings p WHERE p.key='retryPause:'||coalesce(d.episode_id,d.movie_id,d.album_id,d.book_id))
   -- Upgrades have their own schedule, and a present file needs no rescue.
   AND NOT EXISTS (SELECT 1 FROM movie_files WHERE movie_id=d.movie_id)
   AND NOT EXISTS (SELECT 1 FROM episode_files WHERE episode_id=d.episode_id)

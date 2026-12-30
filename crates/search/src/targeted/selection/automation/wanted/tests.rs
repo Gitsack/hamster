@@ -66,7 +66,7 @@ async fn missing_page_searches_are_capped_recorded_and_never_send_in_manual_mode
 
     // The page offers 27 titles. A run takes 25 with a profile, oldest first.
     let mut conn = pool.acquire().await?;
-    let run = select(&mut conn, &ids).await.unwrap();
+    let run = select(&mut conn, &ids).await.unwrap().0;
     assert_eq!(run, ids[..25]);
     drop(conn);
     // Titles that were checked move to the back of the next run.
@@ -75,7 +75,7 @@ async fn missing_page_searches_are_capped_recorded_and_never_send_in_manual_mode
         .execute(&pool)
         .await?;
     let mut conn = pool.acquire().await?;
-    assert_eq!(select(&mut conn, &ids).await.unwrap()[0], ids[25]);
+    assert_eq!(select(&mut conn, &ids).await.unwrap().0[0], ids[25]);
     drop(conn);
 
     // Without automation rules a single search finds a match, records it and waits.
@@ -83,7 +83,9 @@ async fn missing_page_searches_are_capped_recorded_and_never_send_in_manual_mode
     assert_eq!(match_["found"], true, "{match_}");
     assert_eq!(downloads().await?, 0);
     let token = serde_json::from_value(match_["confirmToken"].clone()).unwrap();
-    let sent = dispatch_checked(&pool, user.clone(), token).await.unwrap();
+    let sent = dispatch_checked(&pool, user.clone(), token, false)
+        .await
+        .unwrap();
     assert_eq!(sent.0["grabbed"], true);
     assert_eq!(downloads().await?, 1);
     let phase = |id: Uuid| {
@@ -109,6 +111,7 @@ async fn missing_page_searches_are_capped_recorded_and_never_send_in_manual_mode
         done: 0,
         found: 0,
         sent: 0,
+        paused: 0,
         current: None,
         message: None,
     });
@@ -188,6 +191,82 @@ async fn missing_page_searches_are_capped_recorded_and_never_send_in_manual_mode
     let automatic = phase(ids[6]).await?;
     assert_eq!(downloads().await?, 2, "{automatic}");
     assert_eq!(automatic["phase"], "queued");
+
+    // Paused titles are left out and counted, whether paused before or during the run.
+    sqlx::query("INSERT INTO app_settings(key,value,created_at) SELECT 'retryPause:'||i,'{}',now() FROM unnest($1::uuid[]) i")
+        .bind(&ids[7..9])
+        .execute(&pool)
+        .await?;
+    let mut conn = pool.acquire().await?;
+    let (items, paused) = select(&mut conn, &ids[7..11]).await.unwrap();
+    assert_eq!((items.len(), paused), (2, 2));
+    assert!(!items.contains(&ids[7]) && !items.contains(&ids[8]));
+    drop(conn);
+    let (code, Json(body)) = visible(&ids[7..9]).await.unwrap_err();
+    assert_eq!(code, StatusCode::CONFLICT);
+    let text = body["error"].as_str().unwrap();
+    assert!(text.contains("Retries of 2 titles are paused"), "{text}");
+    *RUN.lock().unwrap() = Some(Run {
+        running: true,
+        total: 2,
+        done: 0,
+        found: 0,
+        sent: 0,
+        paused: 1,
+        current: None,
+        message: None,
+    });
+    run_all(
+        pool.clone(),
+        user.clone(),
+        ids[8..10].to_vec(),
+        Duration::ZERO,
+    )
+    .await;
+    let state = progress().await.unwrap().0;
+    assert_eq!(
+        (&state["total"], &state["done"]),
+        (&json!(1), &json!(1)),
+        "{state}"
+    );
+    assert_eq!(
+        (&state["paused"], &state["sent"]),
+        (&json!(2), &json!(1)),
+        "{state}"
+    );
+    // Searching one of them by itself still finds a match.
+    assert_eq!(single(ids[7]).await.unwrap().0["found"], true);
+    // So does a library selection, unless it is asked to leave paused titles out.
+    let pick = async |skip_paused| {
+        let route = Route {
+            id: ids[8],
+            episode: None,
+            number: None,
+            requested: false,
+        };
+        let req = Request {
+            automation: None,
+            unattended: false,
+            skip_paused,
+            download_client_id: None,
+            quality_profile_id: None,
+            confirm_token: None,
+        };
+        super::run(
+            pool.clone(),
+            user.clone(),
+            Section::Movies,
+            route,
+            req,
+            false,
+        )
+        .await
+        .unwrap()
+        .1
+        .0
+    };
+    assert_eq!(pick(true).await["paused"], true);
+    assert_eq!(pick(false).await["found"], true);
     task.abort();
     Ok(())
 }

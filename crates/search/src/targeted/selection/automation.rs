@@ -3,6 +3,9 @@
 use super::*;
 use hamster_jobs::recovery::{self, STORAGE};
 use serde::Serialize;
+pub(super) mod pause;
+#[cfg(test)]
+mod pause_tests;
 #[cfg(test)]
 mod storage_tests;
 mod wanted;
@@ -30,6 +33,7 @@ pub(crate) fn router() -> Router<PgPool> {
         .route("/automation/preview", post(preview))
         .route("/automation/confirm", post(confirm))
         .route("/automation/reset", post(reset))
+        .merge(pause::router())
         .merge(wanted::router())
 }
 
@@ -654,6 +658,7 @@ async fn inspect(pool: &PgPool, trigger: Trigger, item: Option<Uuid>) -> Respons
         download_client_id: None,
         confirm_token: None,
         unattended: false,
+        skip_paused: false,
         automation: Some(check.clone()),
     };
     let result = run(
@@ -692,7 +697,7 @@ async fn inspect(pool: &PgPool, trigger: Trigger, item: Option<Uuid>) -> Respons
     if unattended && data["found"] == true {
         let token = serde_json::from_value(data["confirmToken"].clone()).map_err(|_| stale())?;
         if hamster_jobs::monitor_status()["paused"] != true {
-            return dispatch_checked(pool, user, token).await;
+            return dispatch_checked(pool, user, token, true).await;
         }
     }
     Ok(Json(data))
@@ -709,10 +714,10 @@ async fn confirm(
     Extension(user): Extension<User>,
     Json(req): Json<Confirm>,
 ) -> Response {
-    dispatch_checked(&pool, user, req.confirm_token).await
+    dispatch_checked(&pool, user, req.confirm_token, false).await
 }
 
-async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
+async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid, unattended: bool) -> Response {
     let (check, client, title) = CACHE
         .lock()
         .map_err(|_| stale())?
@@ -739,11 +744,19 @@ async fn dispatch_checked(pool: &PgPool, user: User, token: Uuid) -> Response {
     .await
     .map_err(db)?
     .ok_or_else(stale)?;
+    // Looked up after 'sending' is stored. A pause is stored before it looks for 'sending',
+    // so one of the two always sees the other.
+    if unattended && pause::active(pool, check.item_id()).await? {
+        let data = json!({"found":false,"paused":true,"message":pause::SKIPPED});
+        check.save(pool, "skipped", &data).await?;
+        return Ok(Json(data));
+    }
     let req = Request {
         quality_profile_id: None,
         download_client_id: None,
         confirm_token: Some(token),
         unattended: false,
+        skip_paused: false,
         automation: Some(check.clone()),
     };
     let section = check.section()?;
@@ -786,6 +799,9 @@ pub async fn run_automation(pool: PgPool) {
         tokio::time::sleep(Duration::from_secs(60)).await;
         if pool.is_closed() {
             return;
+        }
+        if let Err(e) = pause::sweep(&pool).await {
+            eprintln!("Hamster could not clear old retry pauses ({e})");
         }
         if hamster_jobs::monitor_status()["paused"] == true {
             continue;
@@ -971,7 +987,11 @@ async fn scheduler_respects_consent_history_and_upgrade_cutoff() -> Result<(), s
     )
     .await
     .unwrap();
-    assert!(dispatch_checked(&pool, user.clone(), token).await.is_err());
+    assert!(
+        dispatch_checked(&pool, user.clone(), token, false)
+            .await
+            .is_err()
+    );
     let age = || {
         sqlx::query("UPDATE app_settings SET updated_at=now()-interval '2 days' WHERE key LIKE 'searchAttempt:%'").execute(&pool)
     };

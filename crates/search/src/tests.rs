@@ -329,6 +329,7 @@ async fn targeted_routes_bind_tickets_and_require_manual_confirmation() -> Resul
         "quality_profiles",
         "custom_formats",
         "quality_profile_custom_formats",
+        "app_settings",
     ] {
         sqlx::query(&format!(
             "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING ALL)"

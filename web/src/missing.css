@@ -50,6 +50,7 @@
   margin-block: 6px 14px;
 }
 .wanted-hint a,
+.wanted-run a,
 .wanted-link {
   color: var(--accent);
 }

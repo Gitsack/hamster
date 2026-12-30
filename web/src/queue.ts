@@ -16,6 +16,8 @@ export type Entry = {
   stallHint?: string
   replacing?: boolean
   recovery?: { outcome: string; message: string }
+  /** Set where Hamster retries the title by itself, or would if that were not paused. */
+  retries?: { paused: boolean; at?: string; by?: string; running?: string | null }
   severity?: string
   errorMessage?: string
   sourceTitle?: string
@@ -55,15 +57,18 @@ export type Entry = {
   updatedAt?: string
 }
 
+export function episodeCode(media: Entry['media']) {
+  return media?.seasonNumber != null && media.episodeNumber != null
+    ? 'S' +
+        String(media.seasonNumber).padStart(2, '0') +
+        'E' +
+        String(media.episodeNumber).padStart(2, '0')
+    : null
+}
+
 export function mediaTarget(media: Entry['media']) {
   if (media?.tvShowId) {
-    const code =
-      media.seasonNumber != null && media.episodeNumber != null
-        ? 'S' +
-          String(media.seasonNumber).padStart(2, '0') +
-          'E' +
-          String(media.episodeNumber).padStart(2, '0')
-        : null
+    const code = episodeCode(media)
     return {
       href: '#/tvshows/' + media.tvShowId,
       title: [media.tvShowTitle, code, media.episodeTitle].filter(Boolean).join(' · '),
@@ -168,6 +173,49 @@ export function replaceLabel(row: Entry) {
   if (!linked) return 'Block release'
   // 'kept' means an automatic attempt changed nothing yet.
   return row.recovery && row.recovery.outcome !== 'kept' ? 'Look again' : 'Block and try another'
+}
+
+/** What a retry pause applies to: one episode, never its show. */
+export function retryItem(row: Entry) {
+  const media = row.media
+  return row.episodeId || media?.movieId || media?.albumId || media?.bookId
+}
+
+/** Beside a show's name a pause could be taken for the whole show. This does not promise a
+    download, because that depends on the library and on whether the show is followed. */
+export const otherEpisodes = 'Other and future episodes are not affected.'
+
+/** Opens Automation at its list of paused titles. */
+export const pausedRetriesPath = '#/tools/automation?view=paused'
+
+/** Follows what became of a replacement. The server does not mention pauses in its message. */
+export function afterReplacing(outcome: string, paused: boolean) {
+  if (!paused) return ''
+  return outcome === 'grabbed'
+    ? ' Automatic retries stay paused.'
+    : ' Hamster will not try again by itself while retries are paused.'
+}
+
+/** The job may be stalled, so this must not claim that it makes progress. */
+export function untouched(client: string) {
+  return 'This does not change its download in ' + client + '.'
+}
+
+export type PauseReply = { sending?: boolean; running?: string | null }
+/** Says what stopped, and what did not. */
+export function pausedMessage(title: string, episode: boolean, reply: PauseReply) {
+  return [
+    'Automatic retries paused for ' + title + '.',
+    reply.sending
+      ? 'One release was already being sent and can still arrive.'
+      : reply.running && untouched(reply.running),
+    episode ? otherEpisodes : 'Other titles continue.',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+export function resumedMessage(title: string) {
+  return 'Automatic retries resumed for ' + title + '. The next one can start within minutes.'
 }
 
 export function duration(seconds: number) {

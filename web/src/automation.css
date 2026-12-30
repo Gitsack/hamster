@@ -152,3 +152,49 @@
     flex-wrap: wrap;
   }
 }
+.automation-paused {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+.automation-paused h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.automation-paused h2 svg {
+  color: var(--amber);
+}
+.automation-paused h2 span {
+  font-size: 13px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.automation-paused .automation-decision {
+  padding-bottom: 14px;
+}
+.automation-paused .automation-decision + .automation-decision {
+  margin-top: -10px;
+}
+.automation-paused {
+  scroll-margin-top: 78px;
+}
+.automation-paused:focus,
+.automation-paused [tabindex='-1']:focus {
+  outline: none;
+}
+/* Fingers get 44px to hit. The title's hit area grows into the lines around it. */
+@media (pointer: coarse) {
+  .automation-paused .automation-decision button {
+    min-height: 44px;
+  }
+  .automation-paused .automation-decision a {
+    display: inline-block;
+    position: relative;
+  }
+  .automation-paused .automation-decision a::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, (100% - 44px) / 2);
+  }
+}

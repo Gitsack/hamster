@@ -40,6 +40,7 @@ SELECT json_build_object('total',(SELECT count(*) FROM matches),
         'downloading',EXISTS(SELECT FROM downloads d
             WHERE coalesce(d.episode_id,d.movie_id,d.album_id,d.book_id)=p.item_id
             AND d.status IN ('queued','downloading','paused','importing')),
+        'paused',EXISTS(SELECT FROM app_settings x WHERE x.key='retryPause:'||p.item_id),
         -- Written by the search crate for scheduled and manual checks alike.
         'search',CASE WHEN a.key IS NOT NULL THEN (a.value-'attempt')||jsonb_build_object('checkedAt',a.updated_at)
             WHEN p.last_search_at IS NOT NULL THEN jsonb_build_object('checkedAt',p.last_search_at) END

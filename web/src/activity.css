@@ -802,6 +802,11 @@ a.activity-note:hover {
 .activity-fix button {
   font-size: 13px;
 }
+.activity-fix small {
+  color: var(--dim);
+  font-size: 12px;
+  line-height: 1.4;
+}
 /* Tinted, not solid: a list of failures repeats this button on every row. */
 .activity-panel .activity-swap {
   color: var(--accent);
@@ -831,5 +836,76 @@ a.activity-note:hover {
   .activity-fix button {
     min-height: 40px;
     padding-inline: 10px;
+  }
+}
+
+/* A paused title says so on every failure it has, below the row's other columns. */
+.activity-retries {
+  display: flex;
+  align-items: center;
+  gap: 4px 8px;
+  grid-column: 2/-1;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--dim);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.activity-retries > svg {
+  width: 14px;
+  height: 14px;
+  color: var(--amber);
+}
+.activity-retries p {
+  flex: 1;
+  min-width: 0;
+}
+.activity-retries strong {
+  font-size: inherit;
+  color: var(--ink);
+}
+.activity-retries button {
+  flex-shrink: 0;
+  height: 32px;
+  font-size: 12px;
+}
+@container (max-width:620px) {
+  .activity-retries {
+    align-items: start;
+    flex-wrap: wrap;
+  }
+  .activity-retries > svg {
+    margin-top: 2px;
+  }
+  .activity-retries p {
+    flex-basis: calc(100% - 30px);
+  }
+  .activity-retries button {
+    min-height: 40px;
+    margin-left: 22px;
+  }
+}
+.activity-pauses {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-inline: 8px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.activity-pauses svg {
+  width: 14px;
+  height: 14px;
+}
+@media (pointer: coarse) {
+  .activity-retries button,
+  .activity-pauses {
+    min-height: 44px;
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   RefreshCw,
@@ -29,6 +29,7 @@ import {
   FolderSearch,
   Download,
   Repeat2,
+  TimerOff,
 } from 'lucide-react'
 import type { Api } from './api'
 import { useActivityCounts, type Counts } from './DownloadSummary'
@@ -41,14 +42,24 @@ import {
   canReplace,
   duration,
   replaceLabel,
+  episodeCode,
   mediaTarget,
   filterTransfers,
   historyFilter,
   historyScope,
   transferCover,
   runBatch,
+  afterReplacing,
+  retryItem,
+  otherEpisodes,
+  pausedMessage,
+  resumedMessage,
+  pausedRetriesPath,
+  untouched,
+  type PauseReply,
 } from './queue'
 import { ReleaseDialog } from './ReleaseDialog'
+import { StopDownload } from './StopDownload'
 import { useSetup } from './SetupChecklist'
 import { OpenReports, reportsPath, useOpenReports } from './ReportProblem'
 import type { User, Target } from './types'
@@ -209,6 +220,7 @@ export function EntryRow({
   search,
   replace,
   replacing,
+  retries,
 }: {
   row: Entry
   admin: boolean
@@ -221,7 +233,10 @@ export function EntryRow({
   search: (item: { target?: Target; title: string }) => void
   replace?: (row: Entry) => void
   replacing?: boolean
+  /** Pauses or resumes automatic retries of the row's title. */
+  retries?: (row: Entry, title: string, pause: boolean) => void
 }) {
+  const scopeId = useId()
   const media = mediaTarget(row.media)
   const source = row.title || row.sourceTitle
   const title = media?.title || source || 'Library event'
@@ -367,6 +382,21 @@ export function EntryRow({
                 Choose a release
               </button>
             )}
+            {retries && row.retries?.paused === false && (
+              <button
+                className="activity-find"
+                disabled={busy || looking}
+                aria-label={'Pause retries · ' + title}
+                aria-describedby={row.episodeId ? scopeId : undefined}
+                onClick={() => retries(row, title, true)}
+              >
+                <TimerOff />
+                Pause retries
+              </button>
+            )}
+            {retries && row.retries?.paused === false && row.episodeId && (
+              <small id={scopeId}>{otherEpisodes}</small>
+            )}
           </div>
         )}
         {admin && importIssue && (
@@ -443,6 +473,32 @@ export function EntryRow({
           </button>
         )}
       </div>
+      {retries && manage && row.retries?.paused && (
+        <div className="activity-retries">
+          <TimerOff />
+          <p>
+            <strong>Automatic retries stay paused until you resume.</strong>{' '}
+            {/* Sending one by hand does not end the pause. Name what this row offers for it. */}
+            {failed
+              ? 'You can still choose a release.'
+              : 'You can still block this one and try another. That stops it in ' +
+                (row.retries.running || 'the download client') +
+                ', even if no other release is found.'}{' '}
+            Paused{row.episodeId && episodeCode(row.media) && ' for ' + episodeCode(row.media)} by{' '}
+            {row.retries.by}, {formatDate(row.retries.at, 'relative')}.
+            {row.episodeId && ' ' + otherEpisodes}
+            {/* Beside the sentence on blocking, this would sound as if that left it alone too. */}
+            {failed && row.retries.running && ' ' + untouched(row.retries.running)}
+          </p>
+          <button
+            disabled={busy}
+            aria-label={'Resume retries · ' + title}
+            onClick={() => retries(row, title, false)}
+          >
+            Resume retries
+          </button>
+        </div>
+      )}
     </article>
   )
 }
@@ -591,6 +647,12 @@ export default function Activity({ request, writable, user }: Props) {
     location.hash = route + (next.size ? '?' + next : '')
   }
   const [busy, setBusy] = useState(false)
+  // Two presses can both arrive before `busy` reaches the buttons.
+  const working = useRef(false)
+  /** The stalled download someone is asked about. */
+  const [stopping, setStopping] = useState<Entry>()
+  /** What the result offers to look for again. */
+  const [again, setAgain] = useState<Entry>()
   const [notice, setNotice] = useState('')
   const [pendingSearch, setPendingSearch] = useState(false)
   useEffect(() => setPendingSearch(false), [term, tab])
@@ -598,6 +660,8 @@ export default function Activity({ request, writable, user }: Props) {
   const outcome = useRef<HTMLDivElement>(null)
   const [undo, setUndo] = useState<{ ids: string[]; restore: boolean } | { batch: string }>()
   const [result, setResult] = useState('')
+  // The result leaves a pause behind that is now only listed in Automation.
+  const [stillPaused, setStillPaused] = useState(false)
   const [progress, setProgress] = useState('')
   const stop = useRef(false)
   const [search, setSearch] = useState<{ target?: Target; title: string }>()
@@ -606,6 +670,7 @@ export default function Activity({ request, writable, user }: Props) {
     setUndo(undefined)
     setResult('')
     setSearch(undefined)
+    setStopping(undefined)
     return () => {
       stop.current = true
     }
@@ -662,11 +727,14 @@ export default function Activity({ request, writable, user }: Props) {
     if (meta && meta.lastPage < page) update('page', String(Math.max(meta.lastPage, 1)))
   }, [meta, page])
   async function run(work: () => Promise<void>) {
-    if (busy) return
+    if (working.current) return
+    working.current = true
     setBusy(true)
+    setAgain(undefined)
     setNotice('')
     setUndo(undefined)
     setResult('')
+    setStillPaused(false)
     try {
       await work()
     } catch (e) {
@@ -678,6 +746,7 @@ export default function Activity({ request, writable, user }: Props) {
           cache.invalidateQueries({ queryKey: [key, user.id] })
         )
       )
+      working.current = false
       setBusy(false)
     }
   }
@@ -686,8 +755,14 @@ export default function Activity({ request, writable, user }: Props) {
       if (endpoint) await request(endpoint, body, undefined, method)
     })
   }
-  function replace(row: Entry) {
-    if (!manage || busy) return
+  /** The row as it is now. A download that left the lists is no longer stalled. */
+  function latest(row: Entry): Entry {
+    const listed = [...(rows.data?.data ?? []), ...(attention.data?.data ?? [])]
+    return listed.find((r) => r.id === row.id) ?? { ...row, stalled: false }
+  }
+  function replace(row: Entry, asked = false) {
+    if (!manage || working.current) return
+    if (row.stalled && !asked) return setStopping(row)
     if (
       row.recovery?.outcome === 'unconfirmed' &&
       !confirm(
@@ -697,18 +772,38 @@ export default function Activity({ request, writable, user }: Props) {
       return
     setReplacing(row.id)
     void run(async () => {
-      const { message } = await request<{ message: string }>(
+      const reply = await request<{ message: string; outcome: string }>(
         'queue/' + row.id + '/replace',
         undefined,
         undefined,
         'POST'
       )
-      setResult(message)
+      setResult(reply.message + afterReplacing(reply.outcome, !!row.retries?.paused))
+      // By now it failed, so it is not asked about again.
+      if (reply.outcome === 'unavailable')
+        setAgain({ ...row, status: 'failed', stalled: false, recovery: undefined })
     }).finally(() => {
       setReplacing('')
       // The row may be gone, so take the reader and the keyboard to what happened.
       requestAnimationFrame(() => outcome.current?.focus())
     })
+  }
+  function retries(row: Entry, title: string, pause: boolean) {
+    const id = retryItem(row)
+    if (!manage || !id) return
+    void run(async () => {
+      const reply = await request<PauseReply>(
+        'automation/pauses/' + id,
+        undefined,
+        undefined,
+        pause ? 'PUT' : 'DELETE'
+      )
+      void cache.invalidateQueries({ queryKey: ['retry-pauses', user.id] })
+      setResult(pause ? pausedMessage(title, !!row.episodeId, reply) : resumedMessage(title))
+    }).finally(() =>
+      // The pressed button is replaced by its counterpart.
+      requestAnimationFrame(() => outcome.current?.focus())
+    )
   }
   function batch(jobs: Entry[], action: 'pause' | 'resume') {
     const verb = action === 'pause' ? 'Pause' : 'Resume'
@@ -740,6 +835,8 @@ export default function Activity({ request, writable, user }: Props) {
     )
       return
     const group = undoing || restore ? 'all' : overview ? 'attention' : severity
+    const shown = [...(rows.data?.data ?? []), ...(attention.data?.data ?? [])]
+    const paused = !restore && shown.some((row) => ids.includes(row.id) && row.retries?.paused)
     void run(async () => {
       const { count } = await request<{ count: number }>('queue/clear-failed?severity=' + group, {
         ids,
@@ -751,8 +848,13 @@ export default function Activity({ request, writable, user }: Props) {
         verb +
           count +
           (ids.length === 1 ? ' failure.' : ' of ' + ids.length + ' failures.') +
-          (count < ids.length ? ' The queue changed. Check the refreshed list.' : '')
+          (count < ids.length ? ' The queue changed. Check the refreshed list.' : '') +
+          (paused ? ' Automatic retries stay paused.' : '')
       )
+      setStillPaused(paused)
+    }).finally(() => {
+      // The row is gone. Lead the keyboard to where its retries can be resumed.
+      if (paused) requestAnimationFrame(() => outcome.current?.focus())
     })
   }
   // One request for every match, not just this page. Routine only: failures that
@@ -802,7 +904,7 @@ export default function Activity({ request, writable, user }: Props) {
   const render = (row: Entry) => (
     <EntryRow
       key={row.id}
-      {...{ row, manage, busy, archived, change, archive, replace }}
+      {...{ row, manage, busy, archived, change, archive, replace, retries }}
       replacing={replacing === row.id}
       admin={user.isAdmin}
       scoped={!!scope || (history && !!term && !mediaTarget(row.media))}
@@ -1033,6 +1135,21 @@ export default function Activity({ request, writable, user }: Props) {
             </button>
           ) : (
             <div className="transfer-actions">
+              {result && again && manage && (
+                <button
+                  className="activity-again"
+                  disabled={busy}
+                  aria-label={'Look again · ' + (mediaTarget(again.media)?.title || again.title)}
+                  onClick={() => replace(latest(again))}
+                >
+                  Look again
+                </button>
+              )}
+              {result && stillPaused && (
+                <a className="activity-pauses" href={pausedRetriesPath}>
+                  Paused retries <ArrowRight />
+                </a>
+              )}
               {undo && manage && (
                 <button
                   disabled={busy}
@@ -1280,6 +1397,16 @@ export default function Activity({ request, writable, user }: Props) {
             </button>
           )}
         </div>
+      )}
+      {stopping && (
+        <StopDownload
+          row={latest(stopping)}
+          stop={() => {
+            setStopping(undefined)
+            replace(latest(stopping), true)
+          }}
+          close={() => setStopping(undefined)}
+        />
       )}
       {search && (
         <ReleaseDialog

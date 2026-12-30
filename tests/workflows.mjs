@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import { copyFile, utimes, readFile } from 'node:fs/promises'
 
-export async function checkWorkflows(api, db, env, viewer, root, clip) {
+export async function checkWorkflows(api, db, env, viewer, root, clip, restart) {
   const member = (path, body, method, expected) => api(path, body, method, expected, viewer.token)
   let sends = 0
   const mock = createServer((req, res) => {
@@ -71,6 +71,43 @@ export async function checkWorkflows(api, db, env, viewer, root, clip) {
     // The Missing page searches in manual mode, but never sends without a confirmation.
     await member('missing/search', { itemId: id }, 'POST', 403)
     await member('missing/cutoff?sections=movies&q=&offset=0&sort=', undefined, 'GET', 403)
+    // Pausing retries of one title is for administrators and outlives a restart.
+    const pause = 'automation/pauses/' + id
+    const pauses = async () => (await api('automation/pauses')).map((row) => row.itemId)
+    await member('automation/pauses', undefined, 'GET', 403)
+    await member(pause, undefined, 'PUT', 403)
+    await member(pause, undefined, 'DELETE', 403)
+    assert.deepEqual(await pauses(), [])
+    await db.query(
+      "INSERT INTO downloads(title,status,error_message,movie_id,created_at,completed_at) VALUES('River.2024.1080p.OLD','failed','Repair failed',$1,now(),now())",
+      [id]
+    )
+    assert.deepEqual(await api(pause, undefined, 'PUT'), {
+      paused: true,
+      sending: false,
+      running: null,
+    })
+    await restart()
+    const [failure] = (await api('queue/history?status=failed')).data
+    assert.equal(failure.retries.paused, true)
+    assert.equal((await member('queue/history?status=failed')).data[0].retries, undefined)
+    // Archiving hides the failure. The pause stays, and can still be found and ended.
+    const archive = { ids: [failure.id], restore: false }
+    assert.equal((await api('queue/clear-failed?severity=all', archive)).count, 1)
+    assert.deepEqual(await pauses(), [id])
+    const missing = 'missing?sections=movies&q=River&offset=0&sort='
+    assert.equal((await api(missing)).items[0].paused, true)
+    assert.equal((await member(missing)).items[0].paused, null)
+    const skipped = await api('movies/' + id + '/search', { skipPaused: true })
+    assert.deepEqual([skipped.found, skipped.paused], [false, true])
+    await api('missing/search-all', { itemIds: [id] }, 'POST', 409)
+    // One title searched by hand is still checked.
+    assert.equal((await api('movies/' + id + '/search', {})).found, true)
+    assert.equal(sends, 0)
+    assert.deepEqual(await api(pause, undefined, 'DELETE'), { paused: false })
+    await restart()
+    assert.deepEqual(await pauses(), [])
+    await db.query('DELETE FROM downloads WHERE id=$1', [failure.id])
     const wanted = await api('missing/search', { itemId: id })
     assert.equal(wanted.found, true, JSON.stringify(wanted))
     assert.equal(sends, 0)

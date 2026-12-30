@@ -540,6 +540,7 @@ async fn missing_titles_stay_grouped_and_ordered() -> Result<(), sqlx::Error> {
             '{\"attempt\":\"private\",\"phase\":\"skipped\",\"skipped\":{}}',now(),now() FROM albums WHERE title='Aurora';
         INSERT INTO app_settings(key,value,created_at,updated_at) SELECT 'searchAttempt:'||id,
             '{\"phase\":\"checking\"}',now(),now()-interval '1 hour' FROM albums WHERE title='Zenith';
+        INSERT INTO app_settings(key,value,created_at) SELECT 'retryPause:'||id,'{}',now() FROM albums WHERE title='Aurora';
     ")
     .execute(&pool)
     .await?;
@@ -583,6 +584,10 @@ async fn missing_titles_stay_grouped_and_ordered() -> Result<(), sqlx::Error> {
     assert_eq!(rows[4]["downloading"], false);
     // Search records, the older episode timestamp, and an abandoned check.
     assert_eq!(rows[0]["search"]["phase"], "skipped");
+    assert_eq!(
+        (&rows[0]["paused"], &rows[1]["paused"]),
+        (&json!(true), &json!(false))
+    );
     assert!(rows[0]["search"]["checkedAt"].is_string());
     assert!(!first.to_string().contains("private"));
     assert_eq!(rows[1]["search"], Value::Null);
@@ -599,7 +604,7 @@ async fn missing_titles_stay_grouped_and_ordered() -> Result<(), sqlx::Error> {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row["search"].is_null())
+            .all(|row| row["search"].is_null() && row["paused"].is_null())
     );
     Ok(())
 }

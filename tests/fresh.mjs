@@ -474,7 +474,7 @@ try {
   await fixtures.connect()
   try {
     const viewer = await api('login', { email: memberEmail, password })
-    await checkWorkflows(api, fixtures, env, viewer, root.id, original)
+    await checkWorkflows(api, fixtures, env, viewer, root.id, original, restart)
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkRequests(api, base, fixtures, viewer, password)
