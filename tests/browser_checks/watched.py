@@ -2,6 +2,37 @@ from playwright.sync_api import expect
 
 from browser_helpers import check_width
 
+# Why the text is not readable in full: cut off by a box around it, or covered. Null when it is.
+HIDDEN = """(e, text) => {
+    const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT)
+    let node, at = -1
+    while ((node = walker.nextNode()) && (at = node.data.indexOf(text)) < 0);
+    if (!node) return 'missing'
+    node.parentElement.scrollIntoView({ block: 'center' })
+    // That also scrolls boxes nobody can scroll by hand, so put those back.
+    for (let box = node.parentElement; box; box = box.parentElement)
+        if (getComputedStyle(box).overflowY === 'hidden') box.scrollTo(0, 0)
+    const range = document.createRange()
+    range.setStart(node, at)
+    range.setEnd(node, at + text.length)
+    const lines = [...range.getClientRects()]
+    if (!lines.length) return 'not shown'
+    for (const line of lines) {
+        if (line.left < 0 || line.right > innerWidth) return 'off the screen'
+        for (let box = node.parentElement; box; box = box.parentElement) {
+            if (getComputedStyle(box).overflow === 'visible') continue
+            const edge = box.getBoundingClientRect()
+            if (line.left < edge.left - 1 || line.right > edge.right + 1 || line.top < edge.top - 2 || line.bottom > edge.bottom + 2)
+                return 'cut off by ' + (box.className || box.tagName)
+        }
+        for (const part of [0.02, 0.5, 0.98]) {
+            const top = document.elementFromPoint(line.left + line.width * part, (line.top + line.bottom) / 2)
+            if (!node.parentElement.contains(top)) return 'covered by ' + (top?.className || top?.tagName)
+        }
+    }
+    return null
+}"""
+
 def check_watched(page):
     from urllib.parse import urlsplit
 
@@ -118,9 +149,9 @@ def check_watched(page):
             seen['episode'].clear()
             page.goto(base+'?qa=today-'+str(size['width'])+'#/tvshows/'+show)
             why='not on disk and may not have aired yet.'
-            def told(action,text):
+            def told(action,text,season=1):
                 # The same words on screen and for a screen reader, before the button is used.
-                expect(button('Mark Season 1 '+action)).to_have_accessible_description(text)
+                expect(button(f'Mark Season {season} {action}')).to_have_accessible_description(text)
                 assert guide.get_by_text(text,exact=True).is_visible()
                 check_width(page)
             told('watched','Mark watched skips S01E05, S01E06: '+why)
@@ -155,6 +186,29 @@ def check_watched(page):
             assert writes[-1]['ids']==['e1','e2','e3','e4','e6'],writes
             check_width(page)
             series['seasons'][0]['episodes']=episodes
+
+            if size['width']>390:
+                continue
+            # The narrowest phone, long names, three-digit numbers and more skipped episodes than the note names.
+            page.set_viewport_size(dict(width=320,height=844))
+            usual=dict(series)
+            series.update(title='The Extraordinarily Long Winter Beside the Harbor',seasons=[dict(seasonNumber=12,episodes=[
+                dict(id=f'e{n}',episodeNumber=n,title=f'Lanterns and the Incomprehensibilities of Leaving Before Morning {n}',
+                     hasFile=n<103,episodeFileId=f'f{n}' if n<103 else None,airDate='2026-01-01',daysUntil=n-103)
+                for n in range(101,109)])])
+            seen['episode']={'e101','e102','e103'}
+            page.goto(base+'?qa=narrow#/tvshows/'+show)
+            def readable(action,text):
+                told(action,text,12)
+                numbers=[(f'S12E{n}',guide.locator('.episode-label').filter(has_text=f'S12E{n}')) for n in range(101,109)]
+                for part,place in [(text,guide.locator('.watched-note')),*numbers]:
+                    hidden=place.evaluate(HIDDEN,part)
+                    assert not hidden,(part,hidden)
+            readable('unwatched','Mark unwatched also clears S12E103. Still unwatched: S12E104, S12E105, S12E106 and 2 more, '+why)
+            button('Mark Season 12 unwatched').click()
+            readable('watched','Mark watched skips S12E103, S12E104, S12E105 and 3 more: '+why)
+            assert writes[-1]==dict(kind='episode',ids=['e101','e102','e103'],watched=False),writes
+            series.update(usual)
     finally:
         page.unroute('**/api/v1/**',mock)
         page.set_viewport_size(original)
