@@ -64,23 +64,82 @@ async function forget(only?: string) {
 const alone = async <T>(change: () => Promise<T>): Promise<T> =>
   await navigator.locks.request('hamster-push', change)
 
+const ownership = 'hamster-push-owner'
+
 /**
- * Notes for sw.js whose messages may be shown here. Needs no server, so nothing arrives for an
- * earlier account while its subscription still exists. With `leaving`, only ends that account:
- * another tab may have signed in the next one. A session that expires changes nothing.
+ * sw.js shows titles only to the account noted as `/owner`. The note needs no server, so nothing
+ * arrives for an earlier account while its subscription still exists. `/held` is the account
+ * that lost the note because its session was refused. A session that expires changes nothing.
  */
-export async function setOwner(next?: string, leaving?: string) {
+async function withNote<T>(
+  change: (read: (name: string) => Promise<string | undefined>, store: Cache) => Promise<T>
+): Promise<T | undefined> {
   if (!('caches' in window) || !('serviceWorker' in navigator)) return
-  await navigator.locks.request('hamster-push-owner', async () => {
+  return await navigator.locks.request(ownership, async () => {
     const store = await caches.open('hamster-push')
-    const before = await (await store.match('/owner'))?.text()
-    if (before === next || (leaving && before !== leaving)) return
-    // First remove it: if storing fails, messages stay neutral.
-    await store.delete('/owner')
-    if (next) await store.put('/owner', new Response(next))
-    const worker = await navigator.serviceWorker.getRegistration('/')
-    for (const shown of (await worker?.getNotifications()) ?? []) shown.close()
+    return change(async (name) => (await store.match(name))?.text(), store)
   })
+}
+
+async function closeShown() {
+  const worker = await navigator.serviceWorker.getRegistration('/')
+  for (const shown of (await worker?.getNotifications()) ?? []) shown.close()
+}
+
+/** Signing out. With `leaving`, leaves the next account alone: another tab may have signed it in. */
+export async function dropOwner(leaving?: string) {
+  await withNote(async (read, store) => {
+    if (leaving && (await read('/held')) === leaving) await store.delete('/held')
+    const owner = await read('/owner')
+    if (!owner || (leaving && owner !== leaving)) return
+    await store.delete('/owner')
+    await closeShown()
+  })
+}
+
+/**
+ * The server says that someone else may be signed in by now. Takes titles off the screen and
+ * keeps new messages neutral until a page knows who it is, however long that takes.
+ */
+export async function holdOwner(account?: string) {
+  const held = await withNote(async (read, store) => {
+    if (!account || (await read('/owner')) !== account) return false
+    // First remove it: if anything after this fails, messages stay neutral.
+    await store.delete('/owner')
+    await closeShown()
+    await store.put('/held', new Response(account))
+    return true
+  })
+  if (!held || !('BroadcastChannel' in window)) return
+  // Another tab may be sure of its session, and then gives the note back.
+  const tabs = new BroadcastChannel(ownership)
+  tabs.postMessage('held')
+  tabs.close()
+}
+
+/** Notes this account, but only when the server confirms that its session is the current one. */
+async function claim(request: Api, account: string) {
+  const owner = await withNote((read) => read('/owner'))
+  if (owner === account) return
+  await holdOwner(owner)
+  await request('me')
+  await withNote(async (read, store) => {
+    if (await read('/owner')) return
+    // Messages from the time in between only said that there is news. They are this account's.
+    if ((await read('/held')) !== account) await closeShown()
+    await store.delete('/held')
+    await store.put('/owner', new Response(account))
+  })
+}
+
+/** Notes whose browser this is, for as long as the page belongs to that account. */
+export function keepOwner(request: Api, account: string) {
+  const run = () => void claim(request, account).catch(() => {})
+  run()
+  if (!('BroadcastChannel' in window)) return
+  const tabs = new BroadcastChannel(ownership)
+  tabs.onmessage = run
+  return () => tabs.close()
 }
 
 // What the server said belongs to a session. In a tab that was left behind, the browser's

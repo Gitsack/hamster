@@ -51,6 +51,9 @@ self.addEventListener('notificationclick', (event) => {
   }
   event.waitUntil(
     (async () => {
+      // The account may have changed since the message was shown.
+      const user = new URLSearchParams(target.hash.split('?')[1]).get('for')
+      if (user && !(await belongsTo(user))) target = new URL('/', self.location.origin)
       const windows = await self.clients.matchAll({ type: 'window' })
       const open = windows.find((client) => new URL(client.url).pathname === '/')
       if (!open) return self.clients.openWindow(target.href)

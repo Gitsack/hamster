@@ -32,7 +32,7 @@ function worker(windows = [], owners = ['sam']) {
       return owner && { text: async () => owner }
     },
   }
-  vm.runInNewContext(source, { self, URL, caches })
+  vm.runInNewContext(source, { self, URL, URLSearchParams, caches })
   const send = async (type, event) => {
     let done
     handlers[type]({ ...event, waitUntil: (work) => (done = work) })
@@ -87,6 +87,13 @@ test('a click opens the title, in the window that is there if any', async () => 
   await open.send('notificationclick', click('/#/movies/1'))
   assert.deepEqual(open.seen.opened, [])
   assert.deepEqual(open.seen.actions, ['focus', 'https://hamster.test/#/movies/1'])
+})
+test('a click opens the title only while the browser is noted for that account', async () => {
+  for (const [owner, opened] of [['sam', '/#/movies/1?for=sam'], ['kim', '/'], [undefined, '/'], [new Error('No storage'), '/']]) {
+    const { seen, send } = worker([], [owner])
+    await send('notificationclick', click('/#/movies/1?for=sam'))
+    assert.deepEqual(seen.opened, ['https://hamster.test' + opened])
+  }
 })
 test('a click never leaves Hamster', async () => {
   const { seen, send } = worker()

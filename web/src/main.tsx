@@ -3,7 +3,7 @@ import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
 import type { Api } from './api'
-import { checkPush, setOwner, turnOffPush } from './push'
+import { checkPush, dropOwner, holdOwner, keepOwner, turnOffPush } from './push'
 import { apiError } from './apiError'
 import { createRoot } from 'react-dom/client'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -78,6 +78,7 @@ function Library() {
         if (response.status === 412 && bound) {
           // The server refused, because the cookie is another session's. Continue as that one.
           session.current = undefined
+          void holdOwner(account.current).catch(() => {})
           void requestFor()<User>('me').then(become, () => become(null))
           throw ended()
         }
@@ -108,9 +109,10 @@ function Library() {
   useEffect(() => {
     // Another person may have turned notifications on in this browser. They end here.
     if (!user) return
-    // Everyone on a trusted network shares that account, so it owns no private messages.
-    void setOwner(user.localAccess ? undefined : user.id).catch(() => {})
     void checkPush(request).catch(() => {})
+    if (!user.localAccess) return keepOwner(request, user.id)
+    // Everyone on a trusted network shares that account, so it owns no private messages.
+    void dropOwner().catch(() => {})
   }, [request, user])
   const capabilities = useQuery({
     queryKey: ['capabilities', user?.id],
@@ -204,7 +206,7 @@ function Library() {
           become(null)
           return
         }
-        await setOwner(undefined, user?.id).catch(() => {})
+        await dropOwner(user?.id).catch(() => {})
         await turnOffPush(request).catch(() => {})
         await request('logout', {})
         // Re-evaluate the network policy and discard the previous account's cache.
