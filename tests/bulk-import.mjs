@@ -504,7 +504,7 @@ export async function checkBulkImport(api, db, env, viewer) {
       for (let i = 0; ; i++) {
         const now = await api(`${at}/${id}`)
         if (now.interrupted) return now
-        assert.ok(i < 400 && now.phase === 'adding', 'Did not pause: ' + now.phase)
+        assert.ok(i < 400 && ['scanning', 'adding'].includes(now.phase), 'Did not pause: ' + now.phase)
         await sleep(50)
       }
     }
@@ -516,6 +516,18 @@ export async function checkBulkImport(api, db, env, viewer) {
           [root]
         )
       ).rows.map((r) => r.relative_path).sort()
+    // Already while the folder is read: what was found stays, and strays do not join it.
+    await db.query("UPDATE folder_checks SET phase='scanning',position=NULL WHERE id=$1", [batch.id])
+    await stray()
+    await writeFile(join(folder, 'Stray Only (2016).mkv'), 'stray')
+    await api(`${at}/${batch.id}/continue`, {})
+    assert.equal((await paused(batch.id)).offline, true)
+    await back()
+    await api(`${at}/${batch.id}/continue`, {})
+    const resumed = await settle(batch.id, 'review')
+    assert.deepEqual(resumed.files, batch.files)
+    batch = resumed
+
     await db.query('SELECT pg_advisory_lock(4242)')
     await api(`${at}/${batch.id}/add`, { revision: batch.revision })
     await waiting()

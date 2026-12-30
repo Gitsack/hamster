@@ -97,6 +97,8 @@ def check_bulk_import(page):
         assert page.evaluate('document.body.scrollWidth <= innerWidth'), page.viewport_size
 
     def press(locator, key='Enter'):
+        # Focus does not wait for a disabled button, a trial click does.
+        locator.click(trial=True)
         locator.focus()
         page.keyboard.press(key)
 
