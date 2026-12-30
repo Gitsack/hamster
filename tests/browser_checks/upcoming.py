@@ -97,8 +97,86 @@ def check_upcoming(page):
     page.get_by_role('button', name='Select', exact=True).click()
     page.get_by_role('button', name='Select all 2').click()
     find = page.get_by_role('button', name='Find matches')
-    assert find.is_disabled() and 'not released yet' in find.get_attribute('title')
+    assert find.is_disabled()
+    page.get_by_text('Nothing to find: not released yet', exact=True).wait_for()
     page.get_by_role('button', name='Done selecting').click()
     page.goto(ROOT + '?qa=upcoming-actions#/tools/missing')
     page.get_by_text('Upcoming movies and episodes appear once they are released.').wait_for()
     page.get_by_text('No missing titles found.').wait_for()
+
+    # A disabled button has no tooltip on touch, so the reason is on the page.
+    context = page.context.browser.new_context(storage_state=page.context.storage_state(), has_touch=True,
+                                               viewport=dict(width=320, height=700))
+    try:
+        touch = context.new_page()
+        touch.set_default_timeout(15000)
+        searches = []
+        def search(route):
+            searches.append(route.request.url.split('/')[-2])
+            route.fulfill(json=dict(found=False, message='No eligible match.'))
+        touch.route('**/api/v1/movies', answer(films))
+        touch.route('**/api/v1/movies/*/search', search)
+        touch.route('**/api/v1/capabilities',
+                    lambda route: route.fulfill(json=dict(route.fetch().json(), writable=True)))
+        touch.goto(ROOT + '?qa=upcoming-touch#/movies')
+        # The session copied above remembers the last filter.
+        touch.get_by_role('group', name='Filter library').get_by_role('button', name='All').tap()
+        bar = touch.get_by_role('group', name='Bulk actions')
+        find = bar.get_by_role('button', name='Find matches')
+        reason = bar.locator('.bulk-reason')
+        tap = lambda title: touch.locator('.movie').filter(has_text=title).tap()
+        def explained(text):
+            touch.wait_for_function("text => document.querySelector('.bulk-reason')?.textContent === text", arg=text)
+            assert reason.get_attribute('role') == 'status'
+            box, frame = reason.bounding_box(), bar.bounding_box()
+            if text:
+                assert find.is_disabled()
+                assert find.get_attribute('aria-describedby') == reason.get_attribute('id')
+                button = find.bounding_box()
+                assert box['x'] >= frame['x'] and box['x'] + box['width'] <= frame['x'] + frame['width'], (box, frame)
+                if touch.viewport_size['width'] > 1000:
+                    # On the button's line, right after it.
+                    assert 0 <= box['x'] - button['x'] - button['width'] <= 16, (box, button)
+                    assert abs(box['y'] + box['height'] / 2 - button['y'] - button['height'] / 2) < 4, (box, button)
+                else:
+                    # Right below it, ending where it ends.
+                    assert 0 <= box['y'] - button['y'] - button['height'] <= 16, (box, button)
+                    assert abs(box['x'] + box['width'] - button['x'] - button['width']) <= 16, (box, button)
+                    assert reason.evaluate("e => getComputedStyle(e).textAlign") == 'end'
+            else:
+                assert find.get_attribute('aria-describedby') is None
+                assert not box or not box['height'], box
+            assert touch.evaluate('document.body.scrollWidth <= innerWidth'), touch.viewport_size
+        for width, height, theme in ((320, 700, 'light'), (390, 844, 'dark'), (1280, 845, 'light')):
+            touch.set_viewport_size(dict(width=width, height=height))
+            touch.emulate_media(color_scheme=theme)
+            touch.get_by_role('button', name='Select', exact=True).tap()
+            explained('')
+            assert find.is_disabled()
+            tap('Paper Comet')
+            tap('Second Harbor')
+            explained('Nothing to find: not released yet')
+            tap('Early Copy')
+            explained('Nothing to find: files already there or not released yet')
+            # One released film is enough, and only that one is searched.
+            tap('Quiet Signal')
+            explained('')
+            assert find.is_enabled()
+            find.tap()
+            touch.get_by_text('No eligible match.').wait_for()
+            assert searches == [films[2]['id']], searches
+            searches.clear()
+            touch.keyboard.press('Escape')
+            touch.get_by_role('dialog', name='Find matches').wait_for(state='detached')
+            tap('Quiet Signal')
+            explained('Nothing to find: files already there or not released yet')
+            for title in ('Paper Comet', 'Second Harbor'):
+                tap(title)
+            explained('Nothing to find: files already there')
+            tap('Early Copy')
+            explained('')
+            assert find.is_disabled()
+            bar.get_by_role('button', name='Done selecting').tap()
+            bar.wait_for(state='detached')
+    finally:
+        context.close()
