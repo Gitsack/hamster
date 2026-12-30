@@ -16,7 +16,7 @@ import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
 import type { Context } from './Tools'
 import { useWatchedEpisodes, WatchedToggle } from './WatchedControls'
-import { markable } from './watched'
+import { seasonMark } from './watched'
 import { airsToday } from './releaseDay'
 import { seasonsOf } from './seasons'
 import { SeasonBrowser } from './SeasonBrowser'
@@ -37,6 +37,25 @@ import {
 import './episodes.css'
 import './episode-guide.css'
 import { artworkBox, artworkUrl } from './artwork'
+
+function codes(rows: DetailRow[]) {
+  const rest = rows.length - 3
+  return rows.slice(0, 3).map(code).join(', ') + (rest > 0 ? ' and ' + rest + ' more' : '')
+}
+
+/** Names the episodes a season mark treats differently, before and after it is used. */
+function markNote({ watched, skipped, early }: ReturnType<typeof seasonMark>) {
+  const why = 'not on disk and may not have aired yet.'
+  return [
+    early.length > 0 && 'Mark unwatched also clears ' + codes(early) + '.',
+    skipped.length > 0 &&
+      (watched
+        ? 'Still unwatched: ' + codes(skipped) + ', ' + why
+        : 'Mark watched skips ' + codes(skipped) + ': ' + why),
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
 
 function Episode({
   item,
@@ -225,8 +244,7 @@ export default function Episodes({
   const focus = seasons.find((s) => s.number === selected) ?? seasons[0]
   const current = focus?.number ?? 1
   const season = focus?.episodes ?? []
-  const marks = markable(season)
-  const seasonSeen = marks.length > 0 && marks.every(seen)
+  const mark = seasonMark(season, seen)
   const words = query.toLowerCase().trim().split(/\s+/)
   const searching = !!words[0]
   const matches = (searching ? rows : season).filter((row) => {
@@ -267,16 +285,17 @@ export default function Episodes({
           context?.writable &&
           watched &&
           focus &&
-          marks.length > 0 && (
+          mark.rows.length > 0 && (
             <WatchedToggle
               key={current}
               context={context}
               kind="episode"
-              ids={marks.map((row) => row.episodeId!)}
-              sources={marks.map((row) => row.media?.src)}
-              watched={seasonSeen}
+              ids={mark.rows.map((row) => row.episodeId!)}
+              sources={mark.rows.map((row) => row.media?.src)}
+              watched={mark.watched}
               name={focus.name}
               text="season"
+              note={markNote(mark)}
             />
           )
         }

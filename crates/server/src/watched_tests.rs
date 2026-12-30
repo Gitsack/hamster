@@ -500,3 +500,89 @@ async fn details_ask_for_one_show_of_one_account() {
     assert!(one(users[0], Uuid::new_v4()).await.is_empty());
     assert_eq!(next_in(&pool, users[0], None).await.len(), 2);
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn an_episode_due_today_is_still_offered_after_a_season_mark() {
+    let (pool, users) = series().await;
+    let me = users[0];
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE seasons (LIKE public.seasons INCLUDING ALL);
+        CREATE TEMP TABLE downloads (LIKE public.downloads INCLUDING ALL);
+        INSERT INTO seasons(id,tv_show_id,season_number,created_at)
+            SELECT season_id,tv_show_id,2,now() FROM episodes WHERE season_number=2 AND episode_number=1;
+        UPDATE episodes SET season_id=(SELECT id FROM seasons),has_file=episode_number=1 WHERE season_number=2;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let show = id(&pool, "SELECT id FROM tv_shows").await;
+    let put = async |ids: Vec<Uuid>, watched| {
+        let body = Change {
+            user_id: me,
+            kind: Kind::Episode,
+            ids,
+            watched,
+        };
+        change(State(pool.clone()), as_user(me), Json(body)).await
+    };
+    // What the season button sends, by the rule of markable() in web/src/watched.ts.
+    let season = async || -> Vec<Uuid> {
+        let row: Value = sqlx::query_scalar(include_str!("../../tv/src/seasons.sql"))
+            .bind(show)
+            .bind(2)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let episodes = row["episodes"].as_array().unwrap().iter();
+        episodes
+            .filter(|e| e["hasFile"] == true || e["daysUntil"].as_i64().is_some_and(|d| d < 0))
+            .map(|e| e["id"].as_str().unwrap().parse().unwrap())
+            .collect()
+    };
+    let first = id(
+        &pool,
+        "SELECT id FROM episodes WHERE season_number=2 AND episode_number=1",
+    )
+    .await;
+    let second = id(
+        &pool,
+        "SELECT id FROM episodes WHERE season_number=2 AND episode_number=2",
+    )
+    .await;
+    // These zones are 26 hours apart, so at least one of them is never on the UTC day.
+    for zone in ["Etc/GMT+12", "UTC", "Etc/GMT-14"] {
+        // Both are due today and only the first is on disk.
+        sqlx::raw_sql(&format!(
+            "SET TIME ZONE '{zone}'; DELETE FROM user_watched;
+            DELETE FROM episode_files WHERE relative_path='s2e2';
+            UPDATE episodes SET air_date=current_date WHERE season_number=2;"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(season().await, [first], "{zone}");
+        put(season().await, true).await.unwrap();
+        assert!(offered(&pool, me).await.is_empty(), "{zone}");
+        sqlx::raw_sql(
+            "INSERT INTO episode_files(episode_id,tv_show_id,relative_path,size_bytes,created_at)
+            SELECT id,tv_show_id,'s2e2',1,now() FROM episodes WHERE season_number=2 AND episode_number=2",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(offered(&pool, me).await, ["2x2"], "{zone}");
+        // A mark on the episode itself is always kept, whatever its date.
+        put(vec![second], true).await.unwrap();
+        assert!(offered(&pool, me).await.is_empty(), "{zone}");
+        put(vec![second], false).await.unwrap();
+        assert_eq!(offered(&pool, me).await, ["2x2"], "{zone}");
+        // Past midnight on the server, its day is over and the season covers it.
+        sqlx::raw_sql("UPDATE episodes SET air_date=current_date-1 WHERE season_number=2")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(season().await, [first, second], "{zone}");
+    }
+    pool.close().await;
+}

@@ -57,15 +57,15 @@ def check_shows(tab, address, server, where):
             state = STATES[n]
             button = tab.get_by_role('button', name=f'S12E{104 + n} · {state}', exact=True)
             assert button.count(), (*where, n, state)
-        assert '2 air today · 2 upcoming' in tab.locator('.season-focus small').inner_text(), where
+        assert '2 air today · 2 upcoming' in tab.locator('.season-focus div small').inner_text(), where
         for n in STATES:
             line = tab.locator('.episode-label').filter(has_text=f'S12E{104 + n} ')
             assert ('Airs today' in line.inner_text()) == (n in (0, 10)), (*where, n, line.inner_text())
         assert tab.evaluate('document.body.scrollWidth <= innerWidth'), (*where, tab.url)
-        # A season mark goes by date as well, so it includes today's episodes without a file.
+        # A season mark goes by date as well, so today's episodes count only once they have a file.
         with tab.expect_request(lambda r: r.method == 'PUT' and r.url.endswith('/user/watched')):
             tab.get_by_role('button', name='Mark Season 12 watched').click()
-        assert marked[0]['ids'] == ['e-1', 'e0', 'e10', 'e11', 'e12'], (*where, marked)
+        assert marked[0]['ids'] == ['e-1', 'e11'], (*where, marked)
     tab.goto(f'{address}#/tools/watchlist')
     for n, word in WORDS.items():
         card = tab.locator('li').filter(has=tab.get_by_text(f'{SHOW} {n}', exact=True))
