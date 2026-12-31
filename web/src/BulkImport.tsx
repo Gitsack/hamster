@@ -687,6 +687,7 @@ function ReviewPage({
             {(question) => (
               <FileQuestion
                 key={question.key}
+                request={request}
                 writable={writable}
                 question={question}
                 choose={choose}
@@ -698,6 +699,7 @@ function ReviewPage({
               {(question) => (
                 <FileQuestion
                   key={question.key}
+                  request={request}
                   writable={writable}
                   question={question}
                   listed={review.listed}
@@ -1063,12 +1065,12 @@ function TitleQuestion({
 
 /** One file with a doubt, or several files for the same movie or episode. */
 function FileQuestion({
+  request,
   writable,
   question: { title, files },
   listed,
   choose,
-}: {
-  writable: boolean
+}: Props & {
   question: Question
   listed?: Listed[]
   choose: Choose
@@ -1091,6 +1093,9 @@ function FileQuestion({
       <h4>
         {name} <span>{show ? place : 'Movie'}</span>
       </h4>
+      {title.conflict && (
+        <Conflict {...{ request, writable, title, choose }} files={files} answered={answered} />
+      )}
       {title.near ? (
         <>
           {files.length === 1 && <Paths files={files} />}
@@ -1149,7 +1154,9 @@ function FileQuestion({
                 checked={file.selected}
                 onChange={(e) => void choose.files([file.id], e.target.checked)}
               />
-              {title.choice?.sameAs ? `Add to ${known} in your library` : `Add as ${name}`}
+              {title.choice?.sameAs || (title.conflict && title.libraryTitle)
+                ? `Add to ${known} in your library`
+                : `Add as ${name}`}
             </label>
           )}
         </>
@@ -1168,6 +1175,56 @@ function FileQuestion({
         </p>
       )}
     </article>
+  )
+}
+
+/** TMDB contradicts what an administrator said. Its answer counts, but the file waits. */
+function Conflict({
+  title,
+  files,
+  answered,
+  choose,
+  ...props
+}: Props & { title: CheckTitle; files: CheckFile[]; answered: boolean; choose: Choose }) {
+  const [change, setChange] = useState(false)
+  const own = files.find((file) => file.titleId === title.id)
+  const film = title.libraryTitle
+    ? `${title.libraryTitle} in your library`
+    : `${matchName(title)}, which is not in your library yet`
+  return (
+    <>
+      <Why done={answered}>
+        <strong>TMDB contradicts your answer.</strong> You said that{' '}
+        {files.length > 1 && own ? <code>{own.path}</code> : 'this file'} is {title.conflict}. By
+        its IMDb ID, this match is {film}.
+      </Why>
+      {!answered && (
+        <ul className="intake-facts">
+          <li>Your answer is not used. Nothing was added, and no request changed.</li>
+          <li>
+            <strong>Is TMDB right?</strong> Select the file below. It is added as {film}.
+          </li>
+          <li>
+            <strong>Is the match wrong?</strong> Choose another movie for this file.
+          </li>
+          <li>
+            <strong>Not sure?</strong> Leave it open. The file stays out of your library.
+          </li>
+        </ul>
+      )}
+      <div className="import-buttons intake-start">
+        <button
+          type="button"
+          aria-expanded={change}
+          disabled={!props.writable}
+          onClick={() => setChange(!change)}
+        >
+          <Search aria-hidden />
+          Choose another movie
+        </button>
+      </div>
+      {change && <Picker {...props} title={title} choose={choose} done={() => setChange(false)} />}
+    </>
   )
 }
 
@@ -1308,7 +1365,10 @@ function Doubt({
         )}
       </div>
       {!!retry && (
-        <small>Checking again keeps your answers and changes nothing in your library.</small>
+        <small>
+          Checking again changes nothing in your library. Your answers stay, and you are told if
+          TMDB contradicts one.
+        </small>
       )}
       {!!wanted.length && (
         <>

@@ -234,6 +234,154 @@ export async function checkMaybeListed(api, db, env) {
     await undo(done)
     assert.deepEqual(await library(), wanted)
 
+    // Two names of one film. The number in one name gets its IMDb ID from TMDB, the other
+    // name does not. What TMDB confirmed counts for both, whichever file comes first.
+    for (const [tagged, plain] of [
+      ['A/Komet {tmdb-910014}.mkv', 'Z/Paper Comet 2018.mkv'],
+      ['Z/Komet {tmdb-910014}.mkv', 'A/Paper Comet 2018.mkv'],
+    ]) {
+      await place(tagged, plain)
+      const answerOnce = () => {
+        let n = 0
+        breakLookup((kind) => kind === 'id' && n++ > 0 && { status: 500 })
+      }
+      const imdb = async (found) =>
+        (
+          await db.query(
+            `SELECT f.relative_path AS path,m.title FROM folder_check_files f JOIN movies m ON m.id=f.item_id WHERE f.check_id=$1 AND f.state='added'`,
+            [found.id]
+          )
+        ).rows
+      await reset()
+      answerOnce()
+      found = await check()
+      const harbor = async () =>
+        (
+          await db.query(`SELECT id FROM movies WHERE title='Tin Harbor' AND root_folder_id=$1`, [
+            root,
+          ])
+        ).rows[0].id
+      const titleOf = (path) => found.titles.find((row) => row.id === file(found, path).titleId)
+      const answer = async (path, body, expected) => {
+        const reply = await api(
+          `imports/folders/${found.id}/titles/${titleOf(path).id}`,
+          body,
+          'PATCH',
+          expected
+        )
+        found = await api('imports/folders/' + found.id)
+        return reply
+      }
+      // A page from before, or a client that asks for it anyway.
+      const refused = await answer(plain, { sameAs: await harbor() }, 409)
+      assert.match(refused.error, /TMDB/)
+      for (const path of [tagged, plain]) {
+        assert.equal(titleOf(path).libraryTitle, 'Papierkomet', path)
+        assert.equal(titleOf(path).choice.imdbId, 'tt910014')
+        assert.equal(file(found, path).reason, 'duplicate')
+        assert.equal(file(found, path).selected, false)
+      }
+      assert.deepEqual(await library(), wanted)
+
+      // The wrong answer comes first, while TMDB is away, and TMDB contradicts it later.
+      await reset()
+      breakLookup('ids')
+      found = await check()
+      assert.equal(titleOf(tagged).state, 'waiting')
+      await answer(plain, { sameAs: await harbor() })
+      assert.equal(titleOf(plain).libraryTitle, 'Tin Harbor')
+      assert.equal(file(found, plain).selected, true)
+      const { revision: old } = found
+      breakLookup('')
+      found = await again(found)
+      const disputed = () => {
+        assert.equal(titleOf(plain).conflict, 'Tin Harbor')
+        assert.equal(titleOf(tagged).conflict, null)
+        assert.equal(titleOf(plain).libraryTitle, 'Papierkomet')
+        assert.equal(file(found, plain).reason, 'conflict_duplicate')
+        assert.equal(file(found, tagged).reason, 'duplicate')
+        assert.equal(found.totals.selected, 0)
+        assert.equal(found.totals.open, 1)
+      }
+      disputed()
+      await api(`imports/folders/${found.id}/add`, { revision: old, mounted: true }, 'POST', 409)
+      found = await select(found, [tagged, plain])
+      disputed()
+      found = await again(found)
+      disputed()
+      await answer(plain, { sameAs: await harbor() }, 409)
+      disputed()
+      assert.deepEqual(await library(), wanted)
+
+      // Recovery: confirm the film that TMDB named, with one of the files.
+      found = await select(found, [plain])
+      assert.deepEqual([found.totals.selected, found.totals.open], [1, 0])
+      done = await add(found)
+      assert.deepEqual(await imdb(done), [{ path: plain, title: 'Papierkomet' }])
+      assert.deepEqual(await library(), { Papierkomet: 'file', 'Tin Harbor': 'wanted' })
+      const { rows: saved } = await db.query(
+        `SELECT DISTINCT snapshot->>'imdb' AS imdb FROM folder_check_titles WHERE check_id=$1 AND snapshot IS NOT NULL`,
+        [done.id]
+      )
+      assert.deepEqual(saved, [{ imdb: 'tt910014' }])
+      await undo(done)
+      assert.deepEqual(await library(), wanted)
+
+      // Or the match itself was wrong, and the file is another film.
+      await reset()
+      breakLookup('ids')
+      found = await check()
+      await answer(plain, { sameAs: await harbor() })
+      breakLookup('')
+      found = await again(found)
+      disputed()
+      await answer(plain, { title: { title: 'Low Lantern', year: 2018, providerId: '910018' } })
+      assert.equal(titleOf(plain).conflict, null)
+      assert.deepEqual(states(found), { [tagged]: 'add', [plain]: 'add' })
+      done = await add(found)
+      assert.deepEqual(await library(), {
+        'Low Lantern': 'file',
+        Papierkomet: 'file',
+        'Tin Harbor': 'wanted',
+      })
+      await undo(done)
+
+      // A right answer is simply confirmed.
+      await reset()
+      breakLookup('ids')
+      found = await check()
+      await answer(plain, { sameAs: listed(found, 'Papierkomet').id })
+      breakLookup('')
+      found = await again(found)
+      assert.deepEqual(
+        found.titles.map((row) => [row.conflict, row.libraryTitle]),
+        [
+          [null, 'Papierkomet'],
+          [null, 'Papierkomet'],
+        ]
+      )
+      assert.deepEqual(states(found), { [tagged]: 'duplicate', [plain]: 'duplicate' })
+      assert.deepEqual(await library(), wanted)
+    }
+
+    // One file alone: checking again also asks about an answer given by hand.
+    await place(comet, lantern)
+    await reset()
+    breakLookup('ids')
+    found = await check()
+    found = await say(found, 'Paper Comet', { sameAs: listed(found, 'Tin Harbor').id })
+    breakLookup('')
+    found = await again(found)
+    assert.equal(title(found, 'Paper Comet').conflict, 'Tin Harbor')
+    assert.deepEqual(states(found), { [comet]: 'conflict', [lantern]: 'add' })
+    found = await say(found, 'Paper Comet', { unsure: true })
+    assert.equal(title(found, 'Paper Comet').conflict, null)
+    assert.equal(title(found, 'Paper Comet').libraryTitle, 'Papierkomet')
+    assert.equal(states(found)[comet], 'add')
+    assert.deepEqual(await library(), wanted)
+
+    await place(comet, second, lantern, blank, ferry)
+
     // Without a TMDB key matching stays as it was: by title and year, with no such question.
     breakLookup('')
     await reset()

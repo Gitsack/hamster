@@ -372,7 +372,8 @@ pub(super) async fn name_imdb(
     Ok(false)
 }
 
-/// Matched movies whose IMDb ID TMDB did not tell when it was asked.
+/// Matched movies whose IMDb ID TMDB did not tell when it was asked. An answer by hand does not
+/// count as one.
 #[derive(Deserialize)]
 struct Nameless {
     ids: Vec<Uuid>,
@@ -386,7 +387,7 @@ async fn nameless(pool: &PgPool, check: Uuid) -> Result<Vec<Nameless>, Error> {
             "SELECT jsonb_build_object('ids',jsonb_agg(id),'film',hit->>'providerId','hit',(array_agg(hit))[1])
              FROM (SELECT id,name,CASE WHEN chosen THEN choice ELSE options->0 END AS hit FROM folder_check_titles
                 WHERE check_id=$1 AND section='movies' AND NOT left_out AND (chosen OR (looked_up AND clear))) t
-             WHERE NOT hit ?| ARRAY['imdbId','imdbAsked'] AND hit->>'providerId' IS NOT NULL
+             WHERE NOT hit ?| ARRAY['imdbVerified','imdbAsked'] AND (NOT hit ? 'imdbId' OR hit ? 'sameAs') AND hit->>'providerId' IS NOT NULL
              GROUP BY hit->>'providerId' ORDER BY min(lower(name)),hit->>'providerId'",
         )
         .bind(check)
@@ -396,13 +397,15 @@ async fn nameless(pool: &PgPool, check: Uuid) -> Result<Vec<Nameless>, Error> {
     )
 }
 
-/// Asks for them once more. Matches and answers stay as they are.
+/// Asks for them once more. Matches and answers stay stored as they are. See `review::agree`
+/// for what happens if TMDB contradicts one.
 async fn name_again(pool: &PgPool, check: Uuid, films: Vec<Nameless>) -> Result<(), Error> {
     let mut films = films.into_iter().peekable();
     while films.peek().is_some() && asks_imdb(check) {
         let mut tasks = tokio::task::JoinSet::new();
         for mut film in films.by_ref().take(4) {
             let pool = pool.clone();
+            film.hit.set_imdb_id(None);
             tasks.spawn(async move {
                 let answered = name_imdb(&pool, check, &mut film.hit).await;
                 (answered, film)
@@ -417,7 +420,8 @@ async fn name_again(pool: &PgPool, check: Uuid, films: Vec<Nameless>) -> Result<
                 None => continue,
             };
             sqlx::query(
-                "UPDATE folder_check_titles SET choice=choice||$2,
+                "UPDATE folder_check_titles SET choice=choice||CASE WHEN choice ? 'sameAs' AND $2::jsonb ? 'imdbId'
+                        THEN jsonb_build_object('imdbVerified',$2::jsonb->'imdbId') ELSE $2::jsonb END,
                     options=CASE WHEN options->0->>'providerId'=$3
                         THEN jsonb_set(options,'{0}',(options->0)||$2) ELSE options END
                  WHERE id=ANY($1)",

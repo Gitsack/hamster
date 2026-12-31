@@ -177,6 +177,32 @@ def check_maybe_listed(page):
     finally:
         page.unroute('**/api/v1/**', mock)
 
+    # TMDB contradicts an answer for one of two files: it says so, selects nothing, and shows both ways out.
+    data = folder(1)
+    data['titles']['t0'].update(near=0, lookAgain=False, libraryId='l0', libraryTitle='Papierkomet')
+    data['titles']['t9'] = dict(data['titles']['t0'], id='t9', name='Komet', conflict='Tin Harbor')
+    data['files']['f0-1080p'].update(reason='duplicate')
+    data['files']['f0-480p'].update(reason='conflict_duplicate', titleId='t9')
+    mock = serve(page, data)
+    try:
+        open_review(page, 'maybe-conflict')
+        ask = page.get_by_role('article', name='Paper Comet (2018)', exact=True)
+        ask.get_by_text('TMDB contradicts your answer.').wait_for()
+        ask.get_by_text('Your answer is not used. Nothing was added, and no request changed.').wait_for()
+        assert 'is Tin Harbor' in ask.inner_text() and 'Papierkomet in your library' in ask.inner_text()
+        assert not ask.locator('[aria-pressed=true]').count()
+        fits()
+        ask.get_by_role('button', name='Choose another movie').focus()
+        page.keyboard.press('Enter')
+        ask.get_by_role('searchbox').wait_for()
+        fits()
+        ask.get_by_role('button', name='Choose another movie').click()
+        ask.get_by_role('button', name='480p').click()
+        assert data['sent'][-1][1] == dict(ids=['f0-480p'], selected=True)
+        page.locator('.intake-bar').get_by_text('2 files to add').wait_for()
+    finally:
+        page.unroute('**/api/v1/**', mock)
+
     # A few are open at once. If TMDB has no ID, there is nothing to check again.
     data = folder(2)
     for title in data['titles'].values():

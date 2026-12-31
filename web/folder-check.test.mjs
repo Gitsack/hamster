@@ -73,3 +73,17 @@ test('films that may be listed under another title', () => {
   assert.deepEqual(found.wanted.map((row) => row.id), ['l0', 'l3'])
   assert.equal(doubtful(tick(review, ['a'], true)).near, 1)
 })
+
+test('an answer that TMDB contradicts comes first and stands for its group', () => {
+  const film = (id, more) => ({ ...title(id, 'movies', 'clear'), choice: { title: 'B', year: 2001 }, ...more })
+  const two = (id, owner, reason, target) => file(id, owner, 'choice', { reason, target, selectable: true })
+  const review = openReview({
+    id: 'c',
+    titles: [film('a', { choice: { title: 'A' } }), film('b'), film('said', { conflict: 'Tin Harbor' })],
+    files: [two('1', 'a', 'upgrades', 'x'), two('2', 'b', 'duplicate', 'y'), two('3', 'said', 'conflict_duplicate', 'y')],
+    totals,
+    revision: '1',
+  })
+  const { files } = sorted(review)
+  assert.deepEqual(files.map((q) => [q.title.id, q.files.length]), [['said', 2], ['a', 1]])
+})

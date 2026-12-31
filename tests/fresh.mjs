@@ -79,7 +79,7 @@ async function api(path, body, method = body ? 'POST' : 'GET', expected = 200, s
     throw new Error(
       method + ' ' + path + ' returned ' + res.status + ' (expected ' + expected + ')'
     )
-  return res.status === 204 || !res.ok ? null : res.json()
+  return res.status === 204 ? null : res.ok ? res.json() : res.json().catch(() => null)
 }
 let server
 let created = false

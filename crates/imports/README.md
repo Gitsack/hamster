@@ -65,9 +65,11 @@ Files that are already linked, hard links to them, titles of another library fol
 
 An import list may have requested a film as “Papierkomet” that the folder has as “Paper Comet”. The IMDb ID tells that they are the same. If TMDB does not give the ID of a match, and the library has movies without a file from about the same year that it knows only by their IMDb ID, Hamster cannot tell. It never guesses: such a file is left out, and **Select all** does not select it.
 
-- **Check again** at the top of the review settles all of them at once when TMDB answers. It looks up only what is missing, stops after three failures in a row, and keeps your answers. A film that turns out to be in the library is linked to that entry, whatever its title. Prefer this for a large folder. The other files can be added meanwhile.
+- **Check again** at the top of the review settles all of them at once when TMDB answers. It looks up only what is missing, stops after three failures in a row, and keeps your answers. It also looks up films that you matched by hand. A film that turns out to be in the library is linked to that entry, whatever its title. Prefer this for a large folder. The other files can be added meanwhile.
 - **Match by hand** is optional. **Yes, it is …** links the file to that movie and fulfills its request. **No, it is another film** adds a new movie. Both can be taken back until you add the files. If the folder has several files of the film, the answer covers all of them, and you still choose one.
 - If TMDB answers but does not know the ID, checking again does not help. Match by hand or leave the file out.
+
+**What TMDB confirms counts for every file of a film.** Files with different names can have the same TMDB match, and TMDB may give the IMDb ID for only one of them. That ID then applies to all, and an answer by hand cannot replace it. If you answered before and TMDB says otherwise, the review shows **TMDB contradicts your answer**, does not use the answer and leaves the file out. Select the file if TMDB is right, or **Choose another movie** if the match itself is wrong. Nothing is linked and no request changes until you add the files.
 
 **Requests stay open and can still download.** Hamster cancels none of them, neither while the question is open nor when you answer **No**. It may download a requested movie even though its file is in the folder. The notice lists the requested movies in question. To prevent a download, open the movie and cancel its request.
 
@@ -155,7 +157,7 @@ For API clients, `POST /import-lists/{id}/sync` and `sync-all` add `held` to a r
 
 Undo itself never searches or downloads. Only a request from before the addition can lead to a download, later and if automation is on.
 
-The administrator endpoints are `GET` and `POST /imports/folders`, `GET` and `DELETE /imports/folders/{id}`, `POST …/continue`, `PATCH …/titles/{title}` with `title`, `leaveOut`, `sameAs` (the ID of a movie from `listed`) or `unsure` to take that back, `PATCH …/files`, `POST …/add` with the reviewed `revision` and `mounted` for a new folder, and `GET` and `POST …/undo`. The preview has a `revision`, and `POST …/undo` takes it back. It answers 409 and changes nothing if the addition or its titles are no longer what that preview said, if files are being added, or if the revision is missing although something was added. Sending the same confirmation again is safe. A check covers up to 20,000 new files. Add them and check again for more.
+The administrator endpoints are `GET` and `POST /imports/folders`, `GET` and `DELETE /imports/folders/{id}`, `POST …/continue`, `PATCH …/titles/{title}` with `title`, `leaveOut`, `sameAs` (the ID of a movie from `listed`) or `unsure` to take that back (409 if TMDB confirmed another film, with `conflict` on a title whose earlier answer it contradicts), `PATCH …/files`, `POST …/add` with the reviewed `revision` and `mounted` for a new folder, and `GET` and `POST …/undo`. The preview has a `revision`, and `POST …/undo` takes it back. It answers 409 and changes nothing if the addition or its titles are no longer what that preview said, if files are being added, or if the revision is missing although something was added. Sending the same confirmation again is safe. A check covers up to 20,000 new files. Add them and check again for more.
 
 ## Find existing files
 

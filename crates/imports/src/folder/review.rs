@@ -27,6 +27,9 @@ pub(super) struct Title {
     pub chosen: bool,
     pub left_out: bool,
     pub guide: Option<Value>,
+    /// The movie that someone said it is, while TMDB confirmed another one. See `agree`.
+    #[serde(skip)]
+    pub conflict: Option<String>,
 }
 
 impl Title {
@@ -118,6 +121,8 @@ pub(super) struct TitleView {
     pub near_ids: Vec<Uuid>,
     /// TMDB did not answer when it was asked for the IMDb ID. Another lookup may settle it.
     pub look_again: bool,
+    /// The movie that an administrator said this is. TMDB says otherwise.
+    pub conflict: Option<String>,
     /// Season, episode and title, for shows that are matched.
     pub guide: Vec<(i32, i32, String)>,
 }
@@ -277,6 +282,44 @@ fn near<'a>(title: &Title, library: &'a Library) -> Vec<&'a Entry> {
         .collect()
 }
 
+/// The IMDb ID of a match that TMDB confirmed. What a person said is no proof.
+fn verified(choice: &Value) -> Option<&str> {
+    choice["imdbVerified"].as_str().or_else(|| {
+        choice["imdbId"]
+            .as_str()
+            .filter(|_| choice["sameAs"].is_null())
+    })
+}
+
+/// One TMDB number is one film, whatever its files are called. Once TMDB confirmed the IMDb ID
+/// for one of them, it counts for all. An answer by hand that says otherwise is not used, but
+/// the file waits, as the match itself may be the mistake.
+pub(super) fn agree(titles: &mut [Title]) {
+    let mut films: HashMap<String, String> = HashMap::new();
+    for title in titles.iter().filter(|t| t.section == "movies") {
+        if let Some(choice) = &title.choice
+            && let Some((film, id)) = provider(choice).zip(verified(choice))
+        {
+            films.entry(film.into()).or_insert_with(|| id.into());
+        }
+    }
+    for title in titles.iter_mut().filter(|t| t.section == "movies") {
+        let Some(choice) = &mut title.choice else {
+            continue;
+        };
+        let own = verified(choice).map(str::to_owned);
+        let Some(id) = own.or_else(|| films.get(provider(choice)?).cloned()) else {
+            continue;
+        };
+        if choice["sameAs"].is_string() && choice["imdbId"] != id.as_str() {
+            let said = choice["sameAsTitle"].as_str().unwrap_or("another movie");
+            title.conflict = Some(said.into());
+        }
+        unlink(choice);
+        choice["imdbId"] = id.into();
+    }
+}
+
 /// What an administrator said a match is, unless the library no longer agrees. Then it is a
 /// question again, and the ID that came with the answer means nothing.
 pub(super) fn forget_gone(titles: &mut [Title], library: &Library) {
@@ -298,6 +341,7 @@ pub(super) fn unlink(choice: &mut Value) {
     if let Some(choice) = choice.as_object_mut()
         && choice.remove("sameAs").is_some()
     {
+        choice.remove("sameAsTitle");
         choice.remove("imdbId");
     }
 }
@@ -389,6 +433,7 @@ fn known<'a>(
                 && title.choice.as_ref().is_some_and(|c| {
                     !library.no_key && !c["imdbId"].is_string() && c["imdbAsked"] != true
                 }),
+            conflict: title.conflict.clone(),
             near: near.len(),
             near_ids: near.iter().map(|e| e.id).collect(),
             guide: list,
@@ -491,7 +536,9 @@ fn view(file: &File, title: Option<&Known>) -> FileView {
     }
     v.upgrades = title.entry.is_some_and(|e| e.upgrades);
     v.selectable = true;
-    let reason = if title.unproven {
+    let reason = if title.view.conflict.is_some() {
+        Some("conflict")
+    } else if title.unproven {
         Some("imdb_entry")
     } else if title.view.near > 0 {
         Some("maybe_listed")
@@ -513,13 +560,13 @@ fn view(file: &File, title: Option<&Known>) -> FileView {
 fn duplicate(reason: &str) -> bool {
     matches!(
         reason,
-        "duplicate" | "imdb_duplicate" | "maybe_listed_duplicate"
+        "duplicate" | "imdb_duplicate" | "maybe_listed_duplicate" | "conflict_duplicate"
     )
 }
 
 /// Nobody can answer these for many files at once.
 pub(super) fn one_by_one(reason: &str) -> bool {
-    duplicate(reason) || matches!(reason, "imdb_entry" | "maybe_listed")
+    duplicate(reason) || matches!(reason, "imdb_entry" | "maybe_listed" | "conflict")
 }
 
 pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Review {
@@ -567,6 +614,7 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
             views[*i].reason = Some(match views[*i].reason {
                 Some("imdb_entry") => "imdb_duplicate",
                 Some("maybe_listed") => "maybe_listed_duplicate",
+                Some("conflict") => "conflict_duplicate",
                 _ => "duplicate",
             });
         }
@@ -699,6 +747,7 @@ mod tests {
             choice,
             chosen: false,
             left_out: false,
+            conflict: None,
             guide: (section == "tvshows").then(|| {
                 json!({"details":{"original":null,"language":null,"genres":[],"titles":[]},"seasons":[
                     {"number":0,"title":"Specials","entries":[[1,"Bonus"]]},
@@ -1044,6 +1093,84 @@ mod tests {
         let found = review(&titles[..1], &files[..1], &library);
         assert_eq!(states(&found), [("ready", None, true)]);
         assert!(found.listed.is_empty());
+    }
+
+    #[test]
+    fn what_tmdb_confirmed_counts_for_every_file_of_a_film() {
+        let movie = |imdb: &str, name: &str| Entry {
+            id: Uuid::new_v4(),
+            section: "movies".into(),
+            tmdb_id: None,
+            imdb_id: Some(imdb.into()),
+            title: name.into(),
+            year: Some(2016),
+            elsewhere: None,
+            path: None,
+            requested: true,
+            downloading: false,
+            upgrades: false,
+        };
+        let library = Library {
+            entries: vec![movie("tt1", "Glut"), movie("tt2", "Tide")],
+            ..Default::default()
+        };
+        for order in [[0, 1], [1, 0]] {
+            let film = |id: &str, more: Value| {
+                let mut choice = hit(id, 2016);
+                let more = more.as_object().unwrap().clone();
+                choice.as_object_mut().unwrap().extend(more);
+                title("movies", Some(choice), true)
+            };
+            let tide = library.entries[1].id;
+            let said = json!({"imdbId":"tt2","sameAs":tide,"sameAsTitle":"Tide"});
+            let run = |second: Value, accepted: Option<&str>| {
+                let mut both = [
+                    Some(film("1", json!({"imdbId":"tt1"}))),
+                    Some(film("1", second)),
+                ];
+                let mut titles: Vec<_> = order.iter().map(|i| both[*i].take().unwrap()).collect();
+                agree(&mut titles);
+                forget_gone(&mut titles, &library);
+                let mut files: Vec<_> = titles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| file(t, &i.to_string(), None, &[]))
+                    .collect();
+                let at = order.iter().position(|i| *i == 1).unwrap();
+                files[at].selected = accepted.map(|_| true);
+                files[at].accepted = accepted.map(str::to_owned);
+                let found = review(&titles, &files, &library);
+                assert!(
+                    found
+                        .titles
+                        .iter()
+                        .all(|t| t.library_id == Some(library.entries[0].id))
+                );
+                (found.files[at].reason, found.totals.selected)
+            };
+            // The ID is passed on, and nobody is asked.
+            assert_eq!(run(json!({}), None), (Some("duplicate"), 0));
+            // An answer that says otherwise is not used, and what it selected is not added.
+            for accepted in [None, Some("duplicate"), Some("maybe_listed")] {
+                let found = run(said.clone(), accepted);
+                assert_eq!(found, (Some("conflict_duplicate"), 0));
+            }
+            let accepted = Some("conflict_duplicate");
+            assert_eq!(run(said.clone(), accepted), (accepted, 1));
+        }
+        // Another film with an answer of its own is not affected.
+        let mut other = hit("9", 2016);
+        other["imdbId"] = json!("tt2");
+        other["sameAs"] = json!(library.entries[1].id);
+        let mut known = hit("1", 2016);
+        known["imdbId"] = json!("tt1");
+        let mut titles = [
+            title("movies", Some(known), true),
+            title("movies", Some(other), true),
+        ];
+        agree(&mut titles);
+        assert!(titles[1].conflict.is_none());
+        assert_eq!(titles[1].choice.as_ref().unwrap()["imdbId"], "tt2");
     }
 
     #[test]

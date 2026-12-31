@@ -163,6 +163,7 @@ async fn assess(conn: &mut PgConnection, check: &Check) -> Result<Review, Error>
     for title in &mut titles {
         title.settle();
     }
+    review::agree(&mut titles);
     let files: Vec<review::File> = decode(
         sqlx::query_scalar(
             "SELECT to_jsonb(f) FROM folder_check_files f WHERE check_id=$1 ORDER BY season,episodes,relative_path COLLATE \"C\"",
@@ -575,6 +576,16 @@ async fn identify(pool: &PgPool, id: Uuid, title: Uuid, same_as: Option<Uuid>) -
     let before = assess(&mut tx, &check).await?;
     let ids = twins(&before, title);
     if let Some(movie) = same_as {
+        let own = before.titles.iter().find(|t| t.id == title);
+        if own.is_some_and(|t| {
+            let choice = t.choice.as_ref();
+            choice.is_some_and(|c| c["imdbId"].is_string() && c["sameAs"].is_null())
+        }) {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "TMDB has confirmed which film this is, so your answer was not used. Nothing was added. If the match itself is wrong, choose another movie for this file.",
+            ));
+        }
         let offered = before
             .titles
             .iter()
@@ -586,7 +597,7 @@ async fn identify(pool: &PgPool, id: Uuid, title: Uuid, same_as: Option<Uuid>) -
         // From here on it is matched like any known IMDb ID.
         let done = sqlx::query(
             "UPDATE folder_check_titles t SET left_out=false,chosen=true,
-                choice=coalesce(t.choice,t.options->0)||jsonb_build_object('imdbId',m.imdb_id,'sameAs',m.id)
+                choice=coalesce(t.choice,t.options->0)||jsonb_build_object('imdbId',m.imdb_id,'sameAs',m.id,'sameAsTitle',m.title)
              FROM movies m WHERE t.id=ANY($1) AND m.id=$2 AND $3",
         )
         .bind(&ids)
@@ -606,7 +617,7 @@ async fn identify(pool: &PgPool, id: Uuid, title: Uuid, same_as: Option<Uuid>) -
             "UPDATE folder_check_titles SET
                 chosen=NOT clear OR choice->>'providerId' IS DISTINCT FROM options->0->>'providerId',
                 choice=CASE WHEN NOT clear OR choice->>'providerId' IS DISTINCT FROM options->0->>'providerId'
-                    THEN choice-'imdbId'-'sameAs' END
+                    THEN choice-'imdbId'-'sameAs'-'sameAsTitle' END
              WHERE id=ANY($1) AND choice ? 'sameAs'",
         )
         .bind(&ids)
@@ -849,6 +860,16 @@ async fn add(
     )
     .bind(files.iter().map(|f| f.id).collect::<Vec<_>>())
     .bind(files.iter().map(|f| f.item).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    // An addition uses the match as it was reviewed. Its ID may come from another file of the film.
+    sqlx::query(
+        "UPDATE folder_check_titles t SET choice=x.choice FROM unnest($1::uuid[],$2::jsonb[]) AS x(id,choice)
+         WHERE t.id=x.id AND t.section='movies' AND (t.choice IS NOT NULL OR t.clear)",
+    )
+    .bind(found.titles.iter().map(|t| t.id).collect::<Vec<_>>())
+    .bind(found.titles.iter().map(|t| t.choice.clone()).collect::<Vec<_>>())
     .execute(&mut *tx)
     .await
     .map_err(db)?;

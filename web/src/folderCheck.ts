@@ -35,6 +35,8 @@ export type CheckTitle = {
   near?: number
   /** TMDB did not answer when it was asked for the IMDb ID. */
   lookAgain?: boolean
+  /** The movie that an administrator said this is, while TMDB confirmed another film. */
+  conflict?: string | null
   /** Season, episode and title. */
   guide: [number, number, string][]
 }
@@ -171,7 +173,11 @@ export function sorted(review: Review): Sorted {
   const groups = new Map<string, Question>()
   const add = (list: Question[], key: string, title: CheckTitle, file: CheckFile) => {
     const known = groups.get(key)
-    if (known) return known.files.push(file)
+    if (known) {
+      // Files of one film can have titles of their own. The disputed one needs the answer.
+      if (title.conflict) known.title = title
+      return known.files.push(file)
+    }
     const question = { key, title, files: [file] }
     groups.set(key, question)
     list.push(question)
@@ -198,8 +204,11 @@ export function sorted(review: Review): Sorted {
     list.sort((a, b) => name(a).localeCompare(name(b)))
   const place = ({ files: [file] }: Question) =>
     (file.season ?? 1e4) * 1e5 + (file.episodes[0] ?? 0)
+  const disputed = ({ title }: Question) => Number(!!title.conflict)
   for (const list of [found.files, found.maybe])
-    list.sort((a, b) => name(a).localeCompare(name(b)) || place(a) - place(b))
+    list.sort(
+      (a, b) => disputed(b) - disputed(a) || name(a).localeCompare(name(b)) || place(a) - place(b)
+    )
   return found
 }
 
