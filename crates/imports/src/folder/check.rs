@@ -308,6 +308,8 @@ fn asks_imdb(check: Uuid) -> bool {
 struct Answer {
     /// The first option is the match.
     clear: bool,
+    /// TMDB answered the question for its IMDb ID.
+    asked: bool,
     options: Vec<Metadata>,
     guide: Option<Value>,
 }
@@ -331,12 +333,17 @@ pub(super) async fn guide(pool: &PgPool, id: &str) -> Result<Option<Value>, Erro
 
 /// Lists from IMDb know a film only by its IMDb ID, so it is kept while TMDB can be asked. A
 /// search does not tell it. The match is good without it, so a failed lookup changes nothing.
-pub(super) async fn name_imdb(pool: &PgPool, check: Uuid, hit: &mut Metadata) -> Result<(), Error> {
+/// Says whether TMDB answered, as it may not know the ID either.
+pub(super) async fn name_imdb(
+    pool: &PgPool,
+    check: Uuid,
+    hit: &mut Metadata,
+) -> Result<bool, Error> {
     if hit.imdb_id().is_some() {
-        return Ok(());
+        return Ok(false);
     }
     let Some(id) = hit.provider_id().map(str::to_owned) else {
-        return Ok(());
+        return Ok(false);
     };
     let (known, owned): (Option<String>, bool) = sqlx::query_as(
         "SELECT coalesce((SELECT max(imdb_id) FROM movies WHERE tmdb_id=$1),
@@ -355,9 +362,72 @@ pub(super) async fn name_imdb(pool: &PgPool, check: Uuid, hit: &mut Metadata) ->
         && let Ok(id) = id.parse()
     {
         let answer = tokio::time::timeout(IMDB_TIME, video_by_id(pool, "movies", id)).await;
-        note_imdb(check, matches!(answer, Ok(Ok(_))));
+        let answered = matches!(answer, Ok(Ok(_)));
+        note_imdb(check, answered);
         if let Ok(Ok(Some(found))) = answer {
             hit.set_imdb_id(found.imdb_id().map(str::to_owned));
+        }
+        return Ok(answered);
+    }
+    Ok(false)
+}
+
+/// Matched movies whose IMDb ID TMDB did not tell when it was asked.
+#[derive(Deserialize)]
+struct Nameless {
+    ids: Vec<Uuid>,
+    film: String,
+    hit: Metadata,
+}
+
+async fn nameless(pool: &PgPool, check: Uuid) -> Result<Vec<Nameless>, Error> {
+    decode(
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object('ids',jsonb_agg(id),'film',hit->>'providerId','hit',(array_agg(hit))[1])
+             FROM (SELECT id,name,CASE WHEN chosen THEN choice ELSE options->0 END AS hit FROM folder_check_titles
+                WHERE check_id=$1 AND section='movies' AND NOT left_out AND (chosen OR (looked_up AND clear))) t
+             WHERE NOT hit ?| ARRAY['imdbId','imdbAsked'] AND hit->>'providerId' IS NOT NULL
+             GROUP BY hit->>'providerId' ORDER BY min(lower(name)),hit->>'providerId'",
+        )
+        .bind(check)
+        .fetch_all(pool)
+        .await
+        .map_err(db)?,
+    )
+}
+
+/// Asks for them once more. Matches and answers stay as they are.
+async fn name_again(pool: &PgPool, check: Uuid, films: Vec<Nameless>) -> Result<(), Error> {
+    let mut films = films.into_iter().peekable();
+    while films.peek().is_some() && asks_imdb(check) {
+        let mut tasks = tokio::task::JoinSet::new();
+        for mut film in films.by_ref().take(4) {
+            let pool = pool.clone();
+            tasks.spawn(async move {
+                let answered = name_imdb(&pool, check, &mut film.hit).await;
+                (answered, film)
+            });
+        }
+        while let Some(done) = tasks.join_next().await {
+            let (answered, film) = done.map_err(internal)?;
+            let answered = answered?;
+            let found = match film.hit.imdb_id() {
+                Some(id) => json!({"imdbId":id}),
+                None if answered => json!({"imdbAsked":true}),
+                None => continue,
+            };
+            sqlx::query(
+                "UPDATE folder_check_titles SET choice=choice||$2,
+                    options=CASE WHEN options->0->>'providerId'=$3
+                        THEN jsonb_set(options,'{0}',(options->0)||$2) ELSE options END
+                 WHERE id=ANY($1)",
+            )
+            .bind(&film.ids)
+            .bind(found)
+            .bind(&film.film)
+            .execute(pool)
+            .await
+            .map_err(db)?;
         }
     }
     Ok(())
@@ -369,6 +439,7 @@ async fn answer(pool: &PgPool, check: Uuid, open: &Open) -> Result<Answer, Error
     let media = media(&open.section);
     let mut found = Answer {
         clear: false,
+        asked: false,
         options: vec![],
         guide: None,
     };
@@ -409,7 +480,7 @@ async fn answer(pool: &PgPool, check: Uuid, open: &Open) -> Result<Answer, Error
         }
     }
     if open.section == "movies" && found.clear {
-        name_imdb(pool, check, &mut found.options[0]).await?;
+        found.asked = name_imdb(pool, check, &mut found.options[0]).await?;
     }
     if open.section == "tvshows"
         && found.clear
@@ -434,6 +505,8 @@ pub(super) async fn lookup(pool: &PgPool, check: &Check) -> Result<(), Error> {
     if key.is_none() {
         return advance(pool, check.id, "review").await;
     }
+    // Before this run adds any: those had their one lookup.
+    let nameless = nameless(pool, check.id).await?;
     // Several files can carry the same name. Ask once.
     let mut groups: Vec<Vec<Open>> = Vec::new();
     let mut index = HashMap::new();
@@ -465,12 +538,16 @@ pub(super) async fn lookup(pool: &PgPool, check: &Check) -> Result<(), Error> {
             let saved = match result {
                 Ok(found) => {
                     failures = 0;
+                    let mut options = json!(found.options);
+                    if found.asked && options[0]["imdbId"].is_null() {
+                        options[0]["imdbAsked"] = json!(true);
+                    }
                     sqlx::query(
                         "UPDATE folder_check_titles SET looked_up=true,error=NULL,clear=$2,options=$3,guide=$4 WHERE id=ANY($1)",
                     )
                     .bind(&ids)
                     .bind(found.clear)
-                    .bind(json!(found.options))
+                    .bind(options)
                     .bind(found.guide)
                     .execute(pool)
                     .await
@@ -494,6 +571,9 @@ pub(super) async fn lookup(pool: &PgPool, check: &Check) -> Result<(), Error> {
             // TMDB is away. What is left stays "not looked up yet" and can be retried.
             break;
         }
+    }
+    if failures < 4 {
+        name_again(pool, check.id, nameless).await?;
     }
     advance(pool, check.id, "review").await
 }

@@ -20,8 +20,10 @@ import { ProviderAlert } from './ProviderAlert'
 import {
   applyChange,
   count,
+  doubtful,
   episodeCode,
   fileReason,
+  nearby,
   openReview,
   outReasons,
   resolved,
@@ -34,6 +36,7 @@ import {
   type Check,
   type CheckFile,
   type CheckTitle,
+  type Listed,
   type Option,
   type Question,
   type Review,
@@ -222,6 +225,8 @@ function FolderCheck({
       state.data && busyPhases.includes(state.data.phase) && !state.data.interrupted ? 800 : false,
   })
   const phase = check.data?.phase
+  /** Missing lookups were tried again, so say if that did not help. */
+  const [retried, setRetried] = useState(false)
   /** The open undo dialog, with the reason if the server refused an older summary. */
   const [undo, setUndo] = useState<{ notice: string } | null>(null)
   useEffect(() => {
@@ -318,6 +323,11 @@ function FolderCheck({
           writable={writable}
           review={review}
           act={act}
+          retried={retried}
+          again={() => {
+            setRetried(true)
+            void act('/continue')
+          }}
           update={(change) =>
             cache.setQueryData<Review>(queryKey, (now) => now && change(now as Review))
           }
@@ -505,7 +515,10 @@ function Recovery({ check }: { check: Check }) {
 }
 
 type Choose = {
-  title: (title: CheckTitle, body: { title?: Option; leaveOut?: boolean }) => Promise<void>
+  title: (
+    title: CheckTitle,
+    body: { title?: Option; leaveOut?: boolean; sameAs?: string; unsure?: boolean }
+  ) => Promise<void>
   files: (ids: string[], selected: boolean) => Promise<void>
   number: (file: CheckFile, season: number, episode: number) => Promise<void>
 }
@@ -515,11 +528,15 @@ function ReviewPage({
   writable,
   review,
   act,
+  retried,
+  again,
   update,
   reload,
 }: Props & {
   review: Review
   act: Act
+  retried: boolean
+  again: () => void
   update: (change: (review: Review) => Review) => void
   reload: () => void
 }) {
@@ -532,7 +549,9 @@ function ReviewPage({
   const list = sorted(review)
   const { totals } = review
   const failed = review.titles.filter((title) => title.error).length
-  const questions = list.titles.length + list.files.length
+  const questions = list.titles.length + list.files.length + list.maybe.length
+  const doubt = doubtful(review)
+  const [maybe, setMaybe] = useState(list.maybe.length <= 3)
 
   function patch(path: string, body: object) {
     setError('')
@@ -596,11 +615,25 @@ function ReviewPage({
         </p>
       )}
       {review.lookup === false && <NoKey />}
-      {!!failed && (
+      {!!doubt.all && (
+        <Doubt
+          {...{ doubt, failed, retried, writable, again }}
+          match={() => {
+            setMaybe(true)
+            // It may be drawn only now.
+            requestAnimationFrame(() => {
+              const target = document.getElementById('intake-maybe')
+              target?.focus({ preventScroll: true })
+              target?.scrollIntoView({ block: 'start' })
+            })
+          }}
+        />
+      )}
+      {!!failed && !doubt.all && (
         <p className="intake-why">
           <CircleAlert aria-hidden />
           <span>{count(failed, 'title')} could not be looked up.</span>
-          <button type="button" disabled={!writable} onClick={() => void act('/continue')}>
+          <button type="button" disabled={!writable} onClick={again}>
             <RefreshCw />
             Look up again
           </button>
@@ -660,6 +693,19 @@ function ReviewPage({
               />
             )}
           </Paged>
+          {!!list.maybe.length && (
+            <Maybe items={list.maybe} open={maybe} toggle={() => setMaybe(!maybe)}>
+              {(question) => (
+                <FileQuestion
+                  key={question.key}
+                  writable={writable}
+                  question={question}
+                  listed={review.listed}
+                  choose={choose}
+                />
+              )}
+            </Maybe>
+          )}
         </Part>
       )}
       {!!list.movies.length && (
@@ -1019,10 +1065,12 @@ function TitleQuestion({
 function FileQuestion({
   writable,
   question: { title, files },
+  listed,
   choose,
 }: {
   writable: boolean
   question: Question
+  listed?: Listed[]
   choose: Choose
 }) {
   const [file] = files
@@ -1031,6 +1079,7 @@ function FileQuestion({
   const answered = files.some((f) => f.selected)
   const name = [matchName(title), code].filter(Boolean).join(' · ')
   const place = [code && seasonName(file.season), file.episodeTitle].filter(Boolean).join(' · ')
+  const known = title.libraryTitle ?? name
   const sameName = file.reason === 'imdb_entry' || file.reason === 'imdb_duplicate'
   const entry = title.libraryId && (
     <small>
@@ -1042,7 +1091,16 @@ function FileQuestion({
       <h4>
         {name} <span>{show ? place : 'Movie'}</span>
       </h4>
-      {files.length > 1 ? (
+      {title.near ? (
+        <>
+          {files.length === 1 && <Paths files={files} />}
+          <Why done={answered}>
+            {files.length > 1 && 'More than one file for this movie. '}
+            {fileReason(file, title)}
+          </Why>
+          <NearMovies {...{ writable, title, files, listed, name, choose }} />
+        </>
+      ) : files.length > 1 ? (
         <>
           <Why done={answered}>
             {show
@@ -1091,12 +1149,231 @@ function FileQuestion({
                 checked={file.selected}
                 onChange={(e) => void choose.files([file.id], e.target.checked)}
               />
-              Add as {name}
+              {title.choice?.sameAs ? `Add to ${known} in your library` : `Add as ${name}`}
             </label>
           )}
         </>
       )}
+      {title.choice?.sameAs && (
+        <p className="intake-said">
+          You said that this is {known} in your library.
+          <button
+            type="button"
+            className="intake-link"
+            disabled={!writable}
+            onClick={() => void choose.title(title, { unsure: true })}
+          >
+            Change
+          </button>
+        </p>
+      )}
     </article>
+  )
+}
+
+/** The same film under another title, or a new one? Leaving it open is fine too. */
+function NearMovies({
+  writable,
+  title,
+  files,
+  listed,
+  name,
+  choose,
+}: {
+  writable: boolean
+  title: CheckTitle
+  files: CheckFile[]
+  listed?: Listed[]
+  name: string
+  choose: Choose
+}) {
+  const [all, setAll] = useState(false)
+  const near = nearby(title, listed)
+  const shown = all || near.length <= 6 ? near : near.slice(0, 5)
+  return (
+    <fieldset className="intake-options" disabled={!writable}>
+      <legend>Is it one of these? You can leave this open.</legend>
+      {shown.map((movie) => (
+        <div className="intake-near" key={movie.id}>
+          <button
+            type="button"
+            className="intake-option"
+            disabled={!!movie.elsewhere}
+            onClick={() => void choose.title(title, { sameAs: movie.id })}
+          >
+            <span className="intake-name">
+              <span>Yes, it is {label(movie)}</span>
+              <small>
+                {movie.elsewhere
+                  ? `It belongs to the library folder ${movie.elsewhere}, so this file cannot be added to it.`
+                  : movie.downloading
+                    ? 'A download for it is running and will go on.'
+                    : movie.requested
+                      ? 'Adds the file to it and fulfills its request.'
+                      : 'Adds the file to it.'}
+              </small>
+            </span>
+          </button>
+          <a href={'#/movies/' + movie.id}>
+            Open<span className="sr"> {label(movie)} in your library</span>
+          </a>
+        </div>
+      ))}
+      {near.length > shown.length && (
+        <button type="button" className="intake-link" onClick={() => setAll(true)}>
+          Show {near.length - shown.length} more
+        </button>
+      )}
+      {files.map((file) => (
+        <button
+          type="button"
+          className="intake-option"
+          key={file.id}
+          aria-pressed={file.selected}
+          onClick={() =>
+            void (file.selected
+              ? choose.title(title, { unsure: true })
+              : choose.files([file.id], true))
+          }
+        >
+          <span className="intake-name">
+            <span>No, it is another film</span>
+            {files.length > 1 && <code>{file.path}</code>}
+            <small>
+              Adds {files.length > 1 ? 'this file' : name} as a new movie. No request is cancelled.
+            </small>
+          </span>
+          {file.selected && <CheckIcon aria-hidden />}
+        </button>
+      ))}
+    </fieldset>
+  )
+}
+
+/** What hinges on IDs that TMDB did not tell, with one way to settle all of it. */
+function Doubt({
+  doubt,
+  failed,
+  retried,
+  writable,
+  again,
+  match,
+}: {
+  doubt: ReturnType<typeof doubtful>
+  /** Titles that could not be looked up at all. */
+  failed: number
+  retried: boolean
+  writable: boolean
+  again: () => void
+  match: () => void
+}) {
+  const heading = useId()
+  const [list, setList] = useState(false)
+  const { near, all, wanted } = doubt
+  const retry = doubt.again + failed
+  return (
+    <section className="intake-doubt" aria-labelledby={heading}>
+      <h3 id={heading}>
+        {near
+          ? count(near, 'movie') + ' may already be in your library'
+          : count(all, 'movie') + ' cannot be told apart'}
+      </h3>
+      <p>
+        {near
+          ? 'Your import lists may have added the same films under other titles. '
+          : 'Your library has films with the same title and year. '}
+        {doubt.again
+          ? 'The IMDb ID would tell, but TMDB did not answer.'
+          : 'The IMDb ID would tell, but TMDB does not know it.'}{' '}
+        Hamster does not guess, so these files are left out until this is clear.
+        {!!failed && ` ${count(failed, 'more title')} could not be looked up at all.`}
+      </p>
+      {!!retry && retried && (
+        <p role="status">
+          <strong>Checked again. TMDB still did not answer for {count(retry, 'title')}.</strong> Try
+          again later. You can add the other files now.
+        </p>
+      )}
+      <div className="import-buttons intake-start">
+        {!!retry && (
+          <button type="button" className="primary" disabled={!writable} onClick={again}>
+            <RefreshCw />
+            Check again
+          </button>
+        )}
+        {!!near && (
+          <button type="button" className={retry ? 'intake-link' : ''} onClick={match}>
+            Match by hand
+          </button>
+        )}
+      </div>
+      {!!retry && (
+        <small>Checking again keeps your answers and changes nothing in your library.</small>
+      )}
+      {!!wanted.length && (
+        <>
+          <Why>
+            <strong>Requests stay open and can still download.</strong>{' '}
+            {count(wanted.length, 'movie')} that could be among these{' '}
+            {wanted.length === 1 ? 'is' : 'are'} requested. Hamster may download{' '}
+            {wanted.length === 1 ? 'it' : 'them'} at any time, even if you have the file. To prevent
+            that, open the movie and cancel its request.{' '}
+            <button
+              type="button"
+              className="intake-link"
+              aria-expanded={list}
+              onClick={() => setList(!list)}
+            >
+              {list ? 'Hide' : 'Show'} requested {wanted.length === 1 ? 'movie' : 'movies'}
+            </button>
+          </Why>
+          {list && (
+            <ul className="intake-wanted">
+              <Paged items={wanted}>
+                {(movie) => (
+                  <li key={movie.id}>
+                    <a href={'#/movies/' + movie.id}>{label(movie)}</a>
+                    {movie.downloading && <small> · downloading now</small>}
+                  </li>
+                )}
+              </Paged>
+            </ul>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+/** Many of these are better settled by checking again, so a long list starts closed. */
+function Maybe({
+  items,
+  open,
+  toggle,
+  children,
+}: {
+  items: Question[]
+  open: boolean
+  toggle: () => void
+  children: (item: Question) => ReactNode
+}) {
+  const body = useId()
+  return (
+    <div className="intake-maybe">
+      <button
+        type="button"
+        id="intake-maybe"
+        aria-expanded={open}
+        aria-controls={body}
+        onClick={toggle}
+      >
+        <strong>Maybe already in your library</strong>
+        <small>{count(items.length, 'movie')} · optional</small>
+      </button>
+      <div id={body} hidden={!open}>
+        {open && <Paged items={items}>{children}</Paged>}
+      </div>
+    </div>
   )
 }
 
@@ -1174,6 +1451,9 @@ function ChangeMatch({
   )
 }
 
+const renamed = (title: CheckTitle) =>
+  !!title.libraryTitle && title.libraryTitle !== title.choice?.title
+
 function MovieRow({
   movie: {
     title,
@@ -1201,7 +1481,8 @@ function MovieRow({
             <code>{file.path}</code>
             <small>
               {fileSize(file.size)}
-              {title.libraryId && ' · in your library without a file'}
+              {title.libraryId &&
+                ` · in your library without a file${renamed(title) ? `, as ${title.libraryTitle}` : ''}`}
               {title.state === 'chosen' && ' · your match'}
             </small>
           </span>
@@ -1398,7 +1679,7 @@ function Sum({ rows }: { rows: [string, number][] }) {
 }
 
 function Confirm({
-  review: { totals, root, path, unproven },
+  review,
   close,
   add,
 }: {
@@ -1408,6 +1689,8 @@ function Confirm({
 }) {
   const [busy, setBusy] = useState(false)
   const [mounted, setMounted] = useState(false)
+  const { totals, root, path, unproven } = review
+  const { near, wanted } = doubtful(review)
   return (
     <Dialog title={`Add ${count(totals.selected, 'file')} from ${root}?`} busy={busy} close={close}>
       <p className="intake-place">
@@ -1434,6 +1717,13 @@ function Confirm({
         <li>Follow settings and all other requests stay as they are.</li>
         <li>You can undo this later. Undo never deletes a file.</li>
       </ul>
+      {!!near && !!wanted.length && (
+        <Why>
+          {count(near, 'movie')} left out may already be requested under another title. Hamster can
+          still download the requested {wanted.length === 1 ? 'movie' : 'movies'}. Adding these
+          files cancels no request.
+        </Why>
+      )}
       {!!totals.upgrades && (
         <Why>
           {count(totals.upgrades, 'file')} you selected belong to followed titles with automatic

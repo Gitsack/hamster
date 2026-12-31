@@ -118,7 +118,7 @@ export async function checkIdLookups(api, db, env) {
     assert.deepEqual(await named(found), [])
     matched(found, early)
 
-    // All of TMDB goes away. Continue tries the rest again, with the IDs.
+    // All of TMDB goes away. Continue tries the rest again, and the IDs that are missing.
     let searches = 0
     answers((kind) => (kind === 'id' || ++searches > 4) && { status: 500 })
     found = await check()
@@ -129,8 +129,8 @@ export async function checkIdLookups(api, db, env) {
     await api(`imports/folders/${found.id}/continue`, {})
     found = await settle(found.id, 'review')
     matched(found, early)
-    assert.equal(byId.length, early.length - 4)
-    assert.deepEqual(await named(found), titles(early.slice(4)))
+    assert.equal(byId.length, early.length)
+    assert.deepEqual(await named(found), titles(early))
 
     // Discarding works while a lookup hangs, and the next check is not affected.
     answers((kind) => kind === 'id' && { hang: true })

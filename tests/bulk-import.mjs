@@ -37,6 +37,10 @@ const films = [
   film(910015, 'Paper Comet', 2018),
   film(910016, 'Velvet Anchor', 2015),
   film(910017, 'Copper Kite', 2015),
+  // For maybe-listed.mjs. TMDB has no IMDb ID of the last one.
+  film(910018, 'Low Lantern', 2018),
+  film(910020, 'Far Ferry', 1990),
+  { ...film(910019, 'Blank Reel', 2018), imdb_id: null },
   // For id-lookups.mjs.
   ...lookupTitles.map((title, n) => film(910021 + n, title, 1961 + n)),
 ]

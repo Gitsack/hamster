@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applyChange, episodeCode, openReview, sorted, tick } from './src/folderCheck.ts'
+import { applyChange, doubtful, episodeCode, nearby, openReview, sorted, tick } from './src/folderCheck.ts'
 
 const title = (id, section, state, name = id) => ({
   id, section, state, name, year: 2001, reason: null, error: null, options: [], choice: null, libraryId: null, guide: [],
@@ -49,4 +49,27 @@ test('episode numbers', () => {
   const code = (season, ...episodes) => episodeCode({ season, episodes })
   assert.deepEqual([code(1, 2), code(0, 1), code(2, 1, 2), code(2, 1, 2, 3), code(2, 1, 4), code(1), code(null, 3)],
     ['S01E02', 'S00E01', 'S02E01–E02', 'S02E01–E03', 'S02E01+E04', '', ''])
+})
+
+test('films that may be listed under another title', () => {
+  const film = (id, more) => ({ ...title(id, 'movies', 'clear'), choice: { title: id, year: 2001 }, ...more })
+  const maybe = (id, owner, more) => file(id, owner, 'choice', { reason: 'maybe_listed', selectable: true, ...more })
+  const listed = [[2000, true], [2003, true], [null, false], [2002, true]].map(([year, requested], i) => ({
+    id: 'l' + i, title: 'L' + i, year, requested, downloading: false, elsewhere: null,
+  }))
+  const review = openReview({
+    id: 'c',
+    titles: [film('open', { near: 3, lookAgain: true }), film('none', { near: 3 }), film('said', { choice: { title: 'said', sameAs: 'l0' } })],
+    files: [maybe('a', 'open'), maybe('b', 'none'), file('c', 'said', 'choice', { reason: 'duplicate', selectable: true })],
+    totals,
+    listed,
+    revision: '1',
+  })
+  assert.deepEqual(nearby(review.titles[0], listed).map((row) => row.id), ['l0', 'l2', 'l3'])
+  assert.deepEqual(nearby(review.titles[2], listed), [])
+  assert.deepEqual([sorted(review).maybe.length, sorted(review).files.length], [3, 0])
+  const found = doubtful(review)
+  assert.deepEqual([found.near, found.all, found.again], [2, 2, 1])
+  assert.deepEqual(found.wanted.map((row) => row.id), ['l0', 'l3'])
+  assert.equal(doubtful(tick(review, ['a'], true)).near, 1)
 })

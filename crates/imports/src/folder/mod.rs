@@ -204,6 +204,7 @@ async fn assess(conn: &mut PgConnection, check: &Check) -> Result<Review, Error>
         episodes: vec![],
         no_key,
     };
+    review::forget_gone(&mut titles, &library);
     let shows: Vec<_> = titles
         .iter()
         .filter(|t| t.section == "tvshows")
@@ -409,6 +410,7 @@ async fn show(
         body["titles"] = json!(found.titles);
         body["files"] = json!(found.files);
         body["totals"] = json!(found.totals);
+        body["listed"] = json!(found.listed);
         body["revision"] = json!(found.revision);
         body["unproven"] = json!(storage::unproven(&mut conn, &check).await?);
         body["lookup"] = json!(
@@ -532,7 +534,7 @@ fn difference(before: Review, after: Review) -> Value {
         .iter()
         .filter(|f| files.get(&f.id) != Some(f))
         .collect();
-    json!({"titles":titles,"files":files,"totals":after.totals,"revision":after.revision})
+    json!({"titles":titles,"files":files,"totals":after.totals,"listed":after.listed,"revision":after.revision})
 }
 
 #[derive(Deserialize)]
@@ -542,6 +544,84 @@ struct Choice {
     title: Option<Value>,
     #[serde(default)]
     leave_out: bool,
+    /// The match stays, and it is this movie of the library that only has an IMDb ID.
+    same_as: Option<Uuid>,
+    /// Whether it is one of those movies is a question again.
+    #[serde(default)]
+    unsure: bool,
+}
+
+/// Another match of this check that is the same film, from a file under another name.
+fn twins(review: &Review, title: Uuid) -> Vec<Uuid> {
+    let film = |t: &review::TitleView| {
+        let id = t.choice.as_ref().and_then(|c| c["providerId"].as_str());
+        id.map(str::to_owned)
+            .filter(|_| t.section == "movies" && matches!(t.state, "clear" | "chosen"))
+    };
+    let own = review.titles.iter().find(|t| t.id == title).and_then(film);
+    review
+        .titles
+        .iter()
+        .filter(|t| t.id == title || (own.is_some() && film(t) == own))
+        .map(|t| t.id)
+        .collect()
+}
+
+/// Whether a match is a movie that the library knows under another title. Only a person says
+/// so, and it counts for every file of that film.
+async fn identify(pool: &PgPool, id: Uuid, title: Uuid, same_as: Option<Uuid>) -> Reply {
+    let mut tx = pool.begin().await.map_err(db)?;
+    let check = reviewing(&mut tx, id).await?;
+    let before = assess(&mut tx, &check).await?;
+    let ids = twins(&before, title);
+    if let Some(movie) = same_as {
+        let offered = before
+            .titles
+            .iter()
+            .any(|t| t.id == title && t.near_ids.contains(&movie))
+            && !before
+                .listed
+                .iter()
+                .any(|m| m["id"] == json!(movie) && m["elsewhere"].is_string());
+        // From here on it is matched like any known IMDb ID.
+        let done = sqlx::query(
+            "UPDATE folder_check_titles t SET left_out=false,chosen=true,
+                choice=coalesce(t.choice,t.options->0)||jsonb_build_object('imdbId',m.imdb_id,'sameAs',m.id)
+             FROM movies m WHERE t.id=ANY($1) AND m.id=$2 AND $3",
+        )
+        .bind(&ids)
+        .bind(movie)
+        .bind(offered)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+        if done.rows_affected() == 0 {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "Your library changed in the meantime. Look at this movie again.",
+            ));
+        }
+    } else {
+        sqlx::query(
+            "UPDATE folder_check_titles SET
+                chosen=NOT clear OR choice->>'providerId' IS DISTINCT FROM options->0->>'providerId',
+                choice=CASE WHEN NOT clear OR choice->>'providerId' IS DISTINCT FROM options->0->>'providerId'
+                    THEN choice-'imdbId'-'sameAs' END
+             WHERE id=ANY($1) AND choice ? 'sameAs'",
+        )
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+    sqlx::query("UPDATE folder_check_files SET selected=NULL,accepted=NULL WHERE title_id=ANY($1)")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    let after = assess(&mut tx, &check).await?;
+    tx.commit().await.map_err(db)?;
+    Ok(Json(difference(before, after)))
 }
 
 async fn choose(
@@ -560,8 +640,12 @@ async fn choose(
     .await
     .map_err(table_missing)?
     .ok_or_else(|| fail(StatusCode::NOT_FOUND, "This title is no longer listed."))?;
+    if input.same_as.is_some() || input.unsure {
+        return identify(&pool, id, title, input.same_as).await;
+    }
     let (mut choice, mut guide) = (None, None);
     if let Some(value) = input.title.filter(|_| !input.leave_out) {
+        let mut asked = false;
         let mut hit: hamster_discovery::Metadata = serde_json::from_value(value)
             .map_err(|_| fail(StatusCode::BAD_REQUEST, "Choose one of the results."))?;
         let number = hit
@@ -576,9 +660,13 @@ async fn choose(
         } else {
             // Only what the lookup says counts, not what the request does.
             hit.set_imdb_id(None);
-            check::name_imdb(&pool, id, &mut hit).await?;
+            asked = check::name_imdb(&pool, id, &mut hit).await?;
         }
-        choice = Some(json!(hit));
+        let mut hit = json!(hit);
+        if asked && hit["imdbId"].is_null() {
+            hit["imdbAsked"] = json!(true);
+        }
+        choice = Some(hit);
     } else if let Some(show) = original.filter(|_| section == "tvshows" && !input.leave_out) {
         // Back to the match the check found itself.
         guide = check::guide(&pool, &show).await?;

@@ -110,6 +110,14 @@ pub(super) struct TitleView {
     pub options: Value,
     pub choice: Option<Value>,
     pub library_id: Option<Uuid>,
+    /// What the library calls that entry.
+    pub library_title: Option<String>,
+    /// How many movies of `Review::listed` may be the same film: those from about its year.
+    pub near: usize,
+    #[serde(skip)]
+    pub near_ids: Vec<Uuid>,
+    /// TMDB did not answer when it was asked for the IMDb ID. Another lookup may settle it.
+    pub look_again: bool,
     /// Season, episode and title, for shows that are matched.
     pub guide: Vec<(i32, i32, String)>,
 }
@@ -163,6 +171,8 @@ pub(super) struct Review {
     pub titles: Vec<TitleView>,
     pub files: Vec<FileView>,
     pub totals: Totals,
+    /// Movies without a file that the matches with `near` may be. Sent once, not per match.
+    pub listed: Vec<Value>,
     /// Changes whenever the selection, a match or the library behind it changes.
     pub revision: String,
 }
@@ -245,6 +255,53 @@ fn unproven(title: &Title, entry: &Entry) -> bool {
     entry.tmdb_id.is_none() && entry.imdb_id.is_some() && entry.imdb_id.as_deref() != imdb
 }
 
+/// Movies without a file that the library knows only by an IMDb ID, while the ID of this match
+/// is missing. Lists may call a film something else, so one of them could be this film.
+fn near<'a>(title: &Title, library: &'a Library) -> Vec<&'a Entry> {
+    let Some(choice) = title.choice.as_ref() else {
+        return Vec::new();
+    };
+    if library.no_key || title.section != "movies" || choice["imdbId"].is_string() {
+        return Vec::new();
+    }
+    let year = choice["year"].as_i64();
+    library
+        .entries
+        .iter()
+        .filter(|e| e.section == "movies" && e.tmdb_id.is_none() && e.imdb_id.is_some())
+        .filter(|e| e.path.is_none())
+        .filter(|e| {
+            let years = year.zip(e.year.map(i64::from));
+            years.is_none_or(|(a, b)| a.abs_diff(b) <= 1)
+        })
+        .collect()
+}
+
+/// What an administrator said a match is, unless the library no longer agrees. Then it is a
+/// question again, and the ID that came with the answer means nothing.
+pub(super) fn forget_gone(titles: &mut [Title], library: &Library) {
+    for title in titles {
+        let said = title.choice.as_ref().and_then(|c| c["sameAs"].as_str());
+        let Some(said) = said.map(str::to_owned) else {
+            continue;
+        };
+        if entry(title, library).is_none_or(|e| e.id.to_string() != said)
+            && let Some(choice) = &mut title.choice
+        {
+            unlink(choice);
+        }
+    }
+}
+
+/// The match without the answer that it is a certain movie of the library.
+pub(super) fn unlink(choice: &mut Value) {
+    if let Some(choice) = choice.as_object_mut()
+        && choice.remove("sameAs").is_some()
+    {
+        choice.remove("imdbId");
+    }
+}
+
 struct Known<'a> {
     view: TitleView,
     entry: Option<&'a Entry>,
@@ -259,6 +316,12 @@ fn known<'a>(
     episodes: &HashMap<Uuid, Vec<&'a Episode>>,
 ) -> Known<'a> {
     let entry = entry(title, library);
+    let near = if entry.is_none() {
+        near(title, library)
+    } else {
+        Vec::new()
+    };
+    let unproven = entry.is_some_and(|entry| unproven(title, entry));
     let mut guide = HashMap::new();
     if title.section == "tvshows" {
         if let Some(entry) = entry {
@@ -321,10 +384,17 @@ fn known<'a>(
                 )
             }),
             library_id: entry.map(|e| e.id),
+            library_title: entry.map(|e| e.title.clone()),
+            look_again: (unproven || !near.is_empty())
+                && title.choice.as_ref().is_some_and(|c| {
+                    !library.no_key && !c["imdbId"].is_string() && c["imdbAsked"] != true
+                }),
+            near: near.len(),
+            near_ids: near.iter().map(|e| e.id).collect(),
             guide: list,
         },
         entry,
-        unproven: entry.is_some_and(|entry| unproven(title, entry)),
+        unproven,
         guide,
     }
 }
@@ -423,6 +493,8 @@ fn view(file: &File, title: Option<&Known>) -> FileView {
     v.selectable = true;
     let reason = if title.unproven {
         Some("imdb_entry")
+    } else if title.view.near > 0 {
+        Some("maybe_listed")
     } else if v.downloading {
         Some("downloading")
     } else if v.upgrades {
@@ -439,12 +511,15 @@ fn view(file: &File, title: Option<&Known>) -> FileView {
 
 /// One of several files for the same movie or episode.
 fn duplicate(reason: &str) -> bool {
-    matches!(reason, "duplicate" | "imdb_duplicate")
+    matches!(
+        reason,
+        "duplicate" | "imdb_duplicate" | "maybe_listed_duplicate"
+    )
 }
 
 /// Nobody can answer these for many files at once.
 pub(super) fn one_by_one(reason: &str) -> bool {
-    duplicate(reason) || reason == "imdb_entry"
+    duplicate(reason) || matches!(reason, "imdb_entry" | "maybe_listed")
 }
 
 pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Review {
@@ -489,10 +564,10 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
     for group in targets.values().filter(|group| group.len() > 1) {
         for i in group {
             views[*i].state = "choice".into();
-            views[*i].reason = Some(if views[*i].reason == Some("imdb_entry") {
-                "imdb_duplicate"
-            } else {
-                "duplicate"
+            views[*i].reason = Some(match views[*i].reason {
+                Some("imdb_entry") => "imdb_duplicate",
+                Some("maybe_listed") => "maybe_listed_duplicate",
+                _ => "duplicate",
             });
         }
     }
@@ -500,7 +575,12 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
     for (v, file) in views.iter_mut().zip(files) {
         v.selected = v.selectable
             && match file.selected {
-                Some(true) => v.reason.is_none() || file.accepted.as_deref() == v.reason,
+                Some(true) => match (v.reason, file.accepted.as_deref()) {
+                    (None, _) => true,
+                    // Which file it is stays answered once it is clear which film it is.
+                    (Some("duplicate"), Some(accepted)) => duplicate(accepted),
+                    (reason, accepted) => accepted == reason,
+                },
                 Some(false) => false,
                 None => v.reason.is_none(),
             }
@@ -523,6 +603,15 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
     let mut fresh = HashSet::new();
     for v in views.iter().filter(|v| v.selected) {
         (v.id, &v.target, v.reason, v.item).hash(&mut hash);
+        // A film that turned up since the answer is a new question.
+        for near in v
+            .title_id
+            .and_then(|id| known.get(&id))
+            .iter()
+            .flat_map(|t| &t.view.near_ids)
+        {
+            near.hash(&mut hash);
+        }
         totals.selected += 1;
         totals.requested += usize::from(v.requested);
         totals.downloading += usize::from(v.downloading);
@@ -568,6 +657,17 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
         }
     }
     totals.open = open.len();
+    let near: HashSet<_> = known.values().flat_map(|t| &t.view.near_ids).collect();
+    let mut listed: Vec<_> = library.entries.iter().collect();
+    listed.retain(|e| near.contains(&e.id));
+    listed.sort_by(|a, b| (&a.title, a.id).cmp(&(&b.title, b.id)));
+    let listed = listed
+        .into_iter()
+        .map(|e| {
+            serde_json::json!({"id":e.id,"title":e.title,"year":e.year,"requested":e.requested,
+                "downloading":e.downloading,"elsewhere":e.elsewhere})
+        })
+        .collect();
     let titles = titles
         .iter()
         .map(|title| known[&title.id].view.clone())
@@ -576,6 +676,7 @@ pub(super) fn review(titles: &[Title], files: &[File], library: &Library) -> Rev
         titles,
         files: views,
         totals,
+        listed,
         revision: format!("{:016x}", hash.finish()),
     }
 }
@@ -863,6 +964,86 @@ mod tests {
             assert_eq!(asked(&titles, &files, &entry), (None, true, 1));
         }
         assert_eq!(asked(&[one], &own, &abroad), (None, true, 1));
+    }
+
+    #[test]
+    fn a_film_that_may_be_listed_under_another_title_is_asked_about() {
+        let listed = |imdb: &str, name: &str, year: i32| Entry {
+            id: Uuid::new_v4(),
+            section: "movies".into(),
+            tmdb_id: None,
+            imdb_id: Some(imdb.into()),
+            title: name.into(),
+            year: Some(year),
+            elsewhere: None,
+            path: None,
+            requested: true,
+            downloading: false,
+            upgrades: false,
+        };
+        let mut library = Library {
+            entries: vec![listed("tt1", "Glut", 2017), listed("tt2", "Tide", 2019)],
+            ..Default::default()
+        };
+        // Two files of one film under different names.
+        let mut titles = [
+            title("movies", Some(hit("1", 2016)), true),
+            title("movies", Some(hit("1", 2016)), true),
+        ];
+        let mut files = [
+            file(&titles[0], "a", None, &[]),
+            file(&titles[1], "b", None, &[]),
+        ];
+        let asked = ("choice", Some("maybe_listed_duplicate"), false);
+        let found = review(&titles, &files, &library);
+        assert_eq!(states(&found), [asked, asked]);
+        assert_eq!((found.totals.open, found.listed.len()), (1, 1));
+        assert!(found.titles[0].look_again);
+        assert_eq!(found.titles[0].near, 1);
+
+        // A new film. The answer covers only the movies that were there.
+        files[0].selected = Some(true);
+        files[0].accepted = Some("maybe_listed_duplicate".into());
+        files[1].selected = Some(false);
+        let found = review(&titles, &files, &library);
+        assert_eq!((found.totals.new_movies, found.totals.requested), (1, 0));
+        let before = found.revision;
+        library.entries.push(listed("tt3", "Late", 2016));
+        assert_ne!(review(&titles, &files, &library).revision, before);
+        library.entries.pop();
+
+        // Its ID arrives: the entry is certain, and the picked file stays picked.
+        for title in &mut titles {
+            title.choice.as_mut().unwrap()["imdbId"] = json!("tt1");
+        }
+        let found = review(&titles, &files, &library);
+        assert_eq!((found.totals.filled, found.totals.requested), (1, 1));
+        assert_eq!((found.totals.open, found.titles[0].near), (0, 0));
+
+        // An administrator said so, and the entry disappears. It is a question again.
+        for title in &mut titles {
+            title.choice.as_mut().unwrap()["sameAs"] = json!(library.entries[0].id.to_string());
+        }
+        forget_gone(&mut titles, &library);
+        assert_eq!(review(&titles, &files, &library).totals.filled, 1);
+        library.entries[0].id = Uuid::new_v4();
+        forget_gone(&mut titles, &library);
+        assert!(titles[0].choice.as_ref().unwrap()["imdbId"].is_null());
+
+        // TMDB answered that it has no ID. Asking again is no use, but it stays open.
+        titles[0].choice.as_mut().unwrap()["imdbAsked"] = json!(true);
+        let found = review(&titles[..1], &files[..1], &library);
+        assert_eq!(
+            (found.titles[0].near, found.titles[0].look_again),
+            (1, false)
+        );
+
+        // Without a key nothing of this is asked.
+        library.no_key = true;
+        files[0].selected = None;
+        let found = review(&titles[..1], &files[..1], &library);
+        assert_eq!(states(&found), [("ready", None, true)]);
+        assert!(found.listed.is_empty());
     }
 
     #[test]

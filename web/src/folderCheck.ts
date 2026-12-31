@@ -5,6 +5,18 @@ export type Option = {
   providerId?: string | null
   image?: string | null
   overview?: string | null
+  /** The administrator said that it is this movie of the library. */
+  sameAs?: string
+}
+/** A movie of the library without a file, known only by its IMDb ID. */
+export type Listed = {
+  id: string
+  title: string
+  year: number | null
+  requested: boolean
+  downloading: boolean
+  /** Its library folder, if it is another one. */
+  elsewhere: string | null
 }
 export type CheckTitle = {
   id: string
@@ -17,6 +29,12 @@ export type CheckTitle = {
   options: Option[]
   choice: Option | null
   libraryId: string | null
+  /** What the library calls it. */
+  libraryTitle?: string | null
+  /** How many movies of `listed` may be the same film. */
+  near?: number
+  /** TMDB did not answer when it was asked for the IMDb ID. */
+  lookAgain?: boolean
   /** Season, episode and title. */
   guide: [number, number, string][]
 }
@@ -55,6 +73,7 @@ export type Change = {
   titles: CheckTitle[]
   files: CheckFile[]
   totals: Totals
+  listed?: Listed[]
   revision: string
 }
 export type Summary = {
@@ -139,6 +158,8 @@ export type Sorted = {
   titles: Question[]
   /** Files that need a decision: one, or several for the same movie or episode. */
   files: Question[]
+  /** Movies that may be in the library under another title. */
+  maybe: Question[]
   movies: Question[]
   shows: Question[]
   out: CheckFile[]
@@ -146,7 +167,7 @@ export type Sorted = {
 
 export function sorted(review: Review): Sorted {
   const titles = new Map(review.titles.map((title) => [title.id, title]))
-  const found: Sorted = { titles: [], files: [], movies: [], shows: [], out: [] }
+  const found: Sorted = { titles: [], files: [], maybe: [], movies: [], shows: [], out: [] }
   const groups = new Map<string, Question>()
   const add = (list: Question[], key: string, title: CheckTitle, file: CheckFile) => {
     const known = groups.get(key)
@@ -164,8 +185,10 @@ export function sorted(review: Review): Sorted {
     const askedTitle = review.asked.has(title.id)
     if (askedTitle) add(found.titles, 'title/' + title.id, title, file)
     if (!resolved(title)) continue
-    if (review.asked.has(file.id)) add(found.files, 'file/' + (file.target ?? file.id), title, file)
-    else if (title.section === 'tvshows') add(found.shows, 'show/' + title.id, title, file)
+    if (review.asked.has(file.id)) {
+      const list = title.near || title.choice?.sameAs ? found.maybe : found.files
+      add(list, 'file/' + (file.target ?? file.id), title, file)
+    } else if (title.section === 'tvshows') add(found.shows, 'show/' + title.id, title, file)
     // The answered question already shows this movie.
     else if (!askedTitle) add(found.movies, 'movie/' + file.id, title, file)
   }
@@ -175,8 +198,38 @@ export function sorted(review: Review): Sorted {
     list.sort((a, b) => name(a).localeCompare(name(b)))
   const place = ({ files: [file] }: Question) =>
     (file.season ?? 1e4) * 1e5 + (file.episodes[0] ?? 0)
-  found.files.sort((a, b) => name(a).localeCompare(name(b)) || place(a) - place(b))
+  for (const list of [found.files, found.maybe])
+    list.sort((a, b) => name(a).localeCompare(name(b)) || place(a) - place(b))
   return found
+}
+
+/** The movies that a match may be, by the rule of the server: from about the same year. */
+export function nearby(title: CheckTitle, listed: Listed[] = []) {
+  const year = title.choice?.year
+  return title.near
+    ? listed.filter((movie) => !year || !movie.year || Math.abs(movie.year - year) <= 1)
+    : []
+}
+
+/** Matches without an answer that hinge on a missing IMDb ID. */
+export function doubtful(review: Review) {
+  const { files, maybe } = sorted(review)
+  const open = ({ files }: Question) => !files.some((file) => file.selected)
+  const near = maybe.filter((question) => question.title.near && open(question))
+  const named = files.filter(
+    ({ title, files }) =>
+      title.lookAgain && files[0].reason?.startsWith('imdb_') && open({ key: '', title, files })
+  )
+  const all = [...near, ...named]
+  const movies = new Set(near.flatMap(({ title }) => nearby(title, review.listed)))
+  return {
+    /** Those that may be in the library under another title. */
+    near: near.length,
+    all: all.length,
+    /** For how many TMDB may still say it. */
+    again: all.filter(({ title }) => title.lookAgain).length,
+    wanted: [...movies].filter((movie) => movie.requested || movie.downloading),
+  }
 }
 
 const two = (n: number) => String(n).padStart(2, '0')
@@ -216,12 +269,20 @@ export function titleReason(title: CheckTitle) {
 const sameName =
   'Your library has a movie with this title and year, but knows it only by its IMDb ID. The IMDb ID of this match is missing, so it could be a different film. If they are the same, select the file. If you are not sure, leave it out and check the folder again later.'
 
+const maybeListed = (title?: CheckTitle) =>
+  'It may be in your library under another title. ' +
+  (title?.lookAgain
+    ? 'TMDB did not tell its IMDb ID, so Hamster cannot tell.'
+    : 'TMDB does not know its IMDb ID, so Hamster cannot tell. Checking again will not change that.')
+
 /** Why a file of a matched title is not selected by itself. */
-export function fileReason(file: CheckFile) {
+export function fileReason(file: CheckFile, title?: CheckTitle) {
   const texts: Record<string, string> = {
     duplicate: 'More than one file for this title. Choose one.',
     imdb_entry: sameName,
     imdb_duplicate: sameName,
+    maybe_listed: maybeListed(title),
+    maybe_listed_duplicate: maybeListed(title),
     several_episodes:
       'This file holds more than one episode. Hamster links a file to one episode. Choose which, or leave it out.',
     no_number: 'The name has no episode number.',

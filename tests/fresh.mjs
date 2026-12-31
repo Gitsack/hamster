@@ -10,6 +10,7 @@ import { checkBulkImport } from './bulk-import.mjs'
 import { checkBulkUndo } from './bulk-undo.mjs'
 import { checkListUndo } from './list-undo.mjs'
 import { checkIdLookups } from './id-lookups.mjs'
+import { checkMaybeListed } from './maybe-listed.mjs'
 import { checkKeptImports } from './kept-imports.mjs'
 import { checkUndoPreview } from './undo-preview.mjs'
 import { checkDraftUpgrade } from './draft-upgrade.mjs'
@@ -558,6 +559,7 @@ try {
     await checkBulkUndo(api, fixtures, env, { ...viewer, email: memberEmail }, token)
     await checkListUndo(api, fixtures, env, viewer, token)
     await checkIdLookups(api, fixtures, env)
+    await checkMaybeListed(api, fixtures, env)
     await checkKeptImports(api, fixtures, env)
     await checkUndoPreview(api, fixtures, env, password)
     await checkDraftUpgrade(binary, db, env, url, password)

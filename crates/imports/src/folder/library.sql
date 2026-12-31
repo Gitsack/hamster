@@ -18,7 +18,10 @@ SELECT to_jsonb(x) FROM (
         m.monitored AND coalesce(p.upgrade_allowed,false) AND 'movies' IN (SELECT section FROM upgrading) AS upgrades
     FROM movies m LEFT JOIN root_folders r ON r.id=m.root_folder_id
         LEFT JOIN quality_profiles p ON p.id=m.quality_profile_id
-    WHERE m.kind='movie' AND (m.tmdb_id=ANY($2) OR (m.tmdb_id IS NULL AND m.imdb_id=ANY($5)) OR ((m.tmdb_id IS NULL OR $4) AND m.year=ANY($3)))
+    WHERE m.kind='movie' AND (m.tmdb_id=ANY($2) OR (m.tmdb_id IS NULL AND m.imdb_id=ANY($5)) OR ((m.tmdb_id IS NULL OR $4) AND m.year=ANY($3))
+        -- Those that may be the same film under another title, see near() in review.rs.
+        OR (NOT $4 AND m.tmdb_id IS NULL AND m.imdb_id IS NOT NULL AND NOT coalesce(m.has_file,false)
+            AND (m.year IS NULL OR m.year-1=ANY($3) OR m.year+1=ANY($3))))
     UNION ALL
     SELECT s.id, 'tvshows', s.tmdb_id, NULL, s.title, s.year, coalesce(s.requested,false),
         CASE WHEN s.root_folder_id IS DISTINCT FROM $1 THEN coalesce(r.name,'no library folder') END,

@@ -188,9 +188,13 @@ async fn link(pool: &PgPool, check: &Check, file: &Queued, media: &Path) -> Resu
     ])?
     .remove(0);
     let movie = owner.section == "movies";
-    let choice = owner
+    let mut choice = owner
         .choice
         .or_else(|| owner.options.get(0).filter(|_| owner.clear).cloned());
+    if let Some(choice) = choice.as_mut().filter(|_| owner.library_id.is_none()) {
+        // The movie that this was said to be is gone, and its ID with it.
+        review::unlink(choice);
+    }
     let imdb = choice
         .as_ref()
         .and_then(|c| c["imdbId"].as_str().filter(|_| movie).map(str::to_owned));
