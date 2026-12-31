@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.5.0](https://github.com/Gitsack/hamster/compare/hamster-v2.4.0...hamster-v2.5.0) (2026-12-30)
+
+
+### Features
+
+* explain, detect and replace failed and stalled downloads ([#186](https://github.com/Gitsack/hamster/issues/186)) ([7eb48d4](https://github.com/Gitsack/hamster/commit/7eb48d429616a662f03a88b69bd9673fecb8b593))
+* let members look up and request titles beyond the library ([#190](https://github.com/Gitsack/hamster/issues/190)) ([7a38168](https://github.com/Gitsack/hamster/commit/7a381684e4594e40ac77a934f9f9c90c4b97bec1))
+* offer the next episode in Continue playing ([#188](https://github.com/Gitsack/hamster/issues/188)) ([43013d1](https://github.com/Gitsack/hamster/commit/43013d1e004875aecd0593e3d0caa3bdfb877730))
+* read EPUB books in the browser ([#187](https://github.com/Gitsack/hamster/issues/187)) ([4624d99](https://github.com/Gitsack/hamster/commit/4624d996510f70c41b6ae86fda86122e418f5ab4))
+* report a problem with a title and answer it from Activity ([#185](https://github.com/Gitsack/hamster/issues/185)) ([ec48af2](https://github.com/Gitsack/hamster/commit/ec48af2caef35d11cdc5f875ce5bec2cd3c70528))
+* resume a show from its details like the dashboard ([#192](https://github.com/Gitsack/hamster/issues/192)) ([b7a64c3](https://github.com/Gitsack/hamster/commit/b7a64c311497100aceac84955a4992a677e14232))
+* **web:** bring covers higher on phones and group library controls behind Filters ([#193](https://github.com/Gitsack/hamster/issues/193)) ([8b20905](https://github.com/Gitsack/hamster/commit/8b20905c67da9263db8829d0aa00a49b0832351b))
+* **web:** gather what needs an administrator at the top of the dashboard ([#195](https://github.com/Gitsack/hamster/issues/195)) ([d7fe366](https://github.com/Gitsack/hamster/commit/d7fe366e593531e2d3468536492fe507d6863aa2))
+
+
+### Bug Fixes
+
+* **tests:** run the Hamster toolchain as a non-root user by default ([af41532](https://github.com/Gitsack/hamster/commit/af4153298d8f9a512b7cad2654b79752f57d2030))
+
 ## [2.4.0](https://github.com/Gitsack/hamster/compare/hamster-v2.3.0...hamster-v2.4.0) (2026-12-28)
 
 
