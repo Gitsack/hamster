@@ -42,6 +42,12 @@ impl Drop for Running {
         RUNNING.lock().unwrap().remove(&self.0);
     }
 }
+/// Taken while the row of the check is locked, nobody can decide on an older state.
+fn claim(id: Uuid) -> Option<Running> {
+    let new = RUNNING.lock().unwrap().insert(id);
+    // Only then. Dropping a guard takes the lock and ends the claim of someone else.
+    new.then(|| Running(id))
+}
 fn running(id: Uuid) -> bool {
     RUNNING.lock().unwrap().contains(&id)
 }
@@ -63,6 +69,8 @@ struct Check {
     /// The storage went away. Nothing else is wrong.
     offline: bool,
     undone_at: Option<String>,
+    /// The last undo that someone confirmed.
+    confirmed: Option<undo::Confirmed>,
 }
 
 fn table_missing(e: sqlx::Error) -> Error {
@@ -306,10 +314,12 @@ async fn start(
 
 /// Continue a check, an addition or an undo from what the database says.
 fn spawn(pool: PgPool, id: Uuid) {
-    if !RUNNING.lock().unwrap().insert(id) {
-        return;
+    if let Some(guard) = claim(id) {
+        work(pool, id, guard);
     }
-    let guard = Running(id);
+}
+
+fn work(pool: PgPool, id: Uuid, guard: Running) {
     tokio::spawn(async move {
         let _guard = guard;
         loop {
@@ -442,8 +452,12 @@ async fn proceed(
             .await
             .map_err(db)?;
     }
+    // Before the lock goes, so that an undo sees that files are being added again.
+    let guard = claim(id);
     tx.commit().await.map_err(db)?;
-    spawn(pool, id);
+    if let Some(guard) = guard {
+        work(pool, id, guard);
+    }
     Ok(Json(json!({"id":id})))
 }
 
@@ -732,30 +746,43 @@ async fn undo_preview(
     access(&user)?;
     let mut tx = pool.begin().await.map_err(db)?;
     let check = load(&mut tx, id, false).await?;
-    undo::preview(&mut tx, &check).await.map(Json)
+    let seen = undo::look(&mut tx, &check).await?;
+    Ok(Json(seen.body(&check)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Undoing {
+    /// The `revision` of the preview that was confirmed. Only an addition that has not
+    /// added anything can be cancelled without one.
+    revision: Option<String>,
 }
 
 async fn undo(
     State(pool): State<PgPool>,
     Extension(user): Extension<User>,
     Param(id): Param<Uuid>,
+    input: Option<Json<Undoing>>,
 ) -> Reply {
     access(&user)?;
+    let input = input.map(|Json(input)| input).unwrap_or_default();
+    // The lock holds back everything that adds to this check until the answer is certain.
     let mut tx = pool.begin().await.map_err(db)?;
     let check = load(&mut tx, id, true).await?;
+    // Pressed twice, or sent again after a lost answer.
+    let again = input.revision.is_some()
+        && input.revision.as_ref() == check.confirmed.as_ref().map(|c| &c.revision);
     match check.phase.as_str() {
         "undoing" => return Ok(Json(json!({"id":id}))),
-        "added" => (),
-        // An interrupted addition can be undone as far as it got.
-        "adding" if !running(id) => {
-            sqlx::query(
-                "UPDATE folder_check_files SET state='found' WHERE check_id=$1 AND state='queued'",
-            )
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        "adding" | "added" if again => return Ok(Json(json!({"id":id}))),
+        "adding" if running(id) => {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "Files are being added right now, so nothing was undone.",
+            ));
         }
+        // An interrupted addition can be undone as far as it got.
+        "adding" | "added" => (),
         _ => {
             return Err(fail(
                 StatusCode::CONFLICT,
@@ -763,12 +790,38 @@ async fn undo(
             ));
         }
     }
-    sqlx::query("UPDATE folder_checks SET phase='undoing',error=NULL WHERE id=$1")
+    let seen = undo::look(&mut tx, &check).await?;
+    match &input.revision {
+        Some(revision) if *revision != seen.revision => {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "The addition or its titles changed in the meantime, so nothing was undone. Look at the new summary, then confirm again.",
+            ));
+        }
+        None if !seen.nothing_added() => {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "Files were already added, so nothing was cancelled. Look at what an undo changes, then confirm it.",
+            ));
+        }
+        _ => (),
+    }
+    sqlx::query("UPDATE folder_check_files SET state='found' WHERE check_id=$1 AND state='queued'")
         .bind(id)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+    sqlx::query("UPDATE folder_checks SET phase='undoing',error=NULL,confirmed=$2 WHERE id=$1")
+        .bind(id)
+        .bind(json!(seen.confirmed()))
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    let guard = claim(id);
     tx.commit().await.map_err(db)?;
-    spawn(pool, id);
+    // Without a claim, the worker that just finished adding goes on with the undo.
+    if let Some(guard) = guard {
+        work(pool, id, guard);
+    }
     Ok(Json(json!({"id":id})))
 }

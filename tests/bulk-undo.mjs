@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { confirmUndo } from './undo-preview.mjs'
 
 const movie = (name, year) => `${name} (${year})/${name.replaceAll(' ', '.')}.${year}.720p.mkv`
 const episode = (name, year, code) => `${name} (${year})/${name} ${code}.mkv`
@@ -144,7 +145,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
     return check
   }
   const undo = async (check, times = 1) => {
-    await Promise.all(Array.from({ length: times }, () => api(`${at}/${check.id}/undo`, {})))
+    await confirmUndo(api, check.id, times)
     await sleep(100)
     return settle(check.id, 'added')
   }
@@ -280,7 +281,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
         let answer = await hold(table, event, '', async () => {
           const pending = write(kind, file)
           await reached('the save')
-          await api(`${at}/${batch.id}/undo`, {})
+          await confirmUndo(api, batch.id)
           // Long enough to finish if nothing holds it back.
           await sleep(500)
           return { pending }
@@ -304,7 +305,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
         file = await fileOf(path)
         const files_ = kind === 'movie' ? 'movie_files' : 'episode_files'
         answer = await hold(files_, 'DELETE', `WHEN (OLD.id='${file.id}')`, async () => {
-          await api(`${at}/${batch.id}/undo`, {})
+          await confirmUndo(api, batch.id)
           await reached('the undo')
           const pending = write(kind, file)
           await sleep(300)
@@ -390,7 +391,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
         let answer = await hold('recommendation_feedback', event, '', async () => {
           const pending = write()
           await reached('the member')
-          await api(`${at}/${batch.id}/undo`, {})
+          await confirmUndo(api, batch.id)
           await sleep(500)
           return { pending }
         })
@@ -412,7 +413,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
           'DELETE',
           `WHEN (OLD.relative_path='${path}')`,
           async () => {
-            await api(`${at}/${batch.id}/undo`, {})
+            await confirmUndo(api, batch.id)
             await reached('the undo')
             const pending = write().then((answer) => ((early = true), answer))
             await sleep(300)
@@ -471,10 +472,10 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
           async () => {
             let pending
             if (!undoFirst) pending = pick(admin)()
-            else await api(`${at}/${batch.id}/undo`, {})
+            else await confirmUndo(api, batch.id)
             await reached(undoFirst ? 'the undo' : 'the administrator')
             if (undoFirst) pending = pick(admin)()
-            else await api(`${at}/${batch.id}/undo`, {})
+            else await confirmUndo(api, batch.id)
             await sleep(500)
             return { pending }
           },
@@ -530,10 +531,10 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
         async () => {
           let pending
           if (!undoFirst) pending = approve()
-          else await api(`${at}/${batch.id}/undo`, {})
+          else await confirmUndo(api, batch.id)
           await reached('the first of the two')
           if (undoFirst) pending = approve()
-          else await api(`${at}/${batch.id}/undo`, {})
+          else await confirmUndo(api, batch.id)
           await sleep(500)
           return { pending }
         },
@@ -846,7 +847,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
     const held = async (act) => {
       await db.query('SELECT pg_advisory_lock(4243)')
       try {
-        await api(`${at}/${partial.id}/undo`, {})
+        await confirmUndo(api, partial.id)
         for (let i = 0; ; i++) {
           const { n } = await one(
             "SELECT count(*)::int AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted"
@@ -909,7 +910,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
     const watch = "INSERT INTO user_watched(user_id,kind,item_id) VALUES($1,'episode',$2)"
     await db.query('BEGIN')
     await db.query(watch, [person.id, final])
-    await api(`${at}/${partial.id}/undo`, {})
+    await confirmUndo(api, partial.id)
     // Longer than PostgreSQL waits before it ends a deadlock.
     await sleep(1500)
     await db.query(watch, [person.id, first])
@@ -968,8 +969,10 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
     await pause(half, [files.calm, files.wanted])
     const paused = [await linked(), await wantedNow()]
     for (let i = 0; i < 3; i++) {
-      const { stays: kept, ...rest } = await api(`${at}/${half.id}/undo`)
-      assert.deepEqual(rest, { remove: 0, restore: 1, files: 1, wanted: 1 })
+      const { stays: kept, revision, ...rest } = await api(`${at}/${half.id}/undo`)
+      assert.match(revision, /^[0-9a-f]{16}$/)
+      const state = { waiting: half.files.length - 2, paused: true, running: false }
+      assert.deepEqual(rest, { remove: 0, restore: 1, files: 1, wanted: 1, ...state })
       assert.deepEqual(kept.map((title) => [title.title, title.reasons]), [['Marble Static', ['used']]])
     }
     assert.deepEqual([await linked(), await wantedNow()], paused)

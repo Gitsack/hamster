@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { link, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { confirmUndo } from './undo-preview.mjs'
 
 const film = (id, title, year) => ({
   id,
@@ -467,7 +468,7 @@ export async function checkBulkImport(api, db, env, viewer) {
       [['Ashen Quay', 1, ['followed']], ['Tidal Row', 5, ['used']]]
     )
     assert.deepEqual([preview.remove, preview.restore, preview.files], [4, 2, 6])
-    await Promise.all([1, 2].map(() => api(undoing, {})))
+    await confirmUndo(api, check.id, 2)
     await sleep(100)
     check = await settle(check.id, 'added')
     assert.equal(check.files.filter((file) => file.state === 'undone').length, 6)
@@ -479,7 +480,7 @@ export async function checkBulkImport(api, db, env, viewer) {
     // Without that later use, the rest can go too, and the library is what it was.
     await api('movies/' + ashen, { monitored: false }, 'PUT')
     await db.query('DELETE FROM user_watched WHERE item_id=$1', [quay])
-    await api(undoing, {})
+    await confirmUndo(api, check.id)
     await sleep(100)
     check = await settle(check.id, 'added')
     assert.ok(check.files.every((file) => file.state !== 'added'))
@@ -523,10 +524,10 @@ export async function checkBulkImport(api, db, env, viewer) {
     // The show now carries files of the later check, so the first undo leaves it alone.
     const stays = (await api(`${at}/${check.id}/undo`)).stays
     assert.deepEqual(stays.map((title) => [title.title, title.reasons]), [['Tidal Row', ['other_file']]])
-    await api(`${at}/${next.id}/undo`, {})
+    await confirmUndo(api, next.id)
     await sleep(100)
     await settle(next.id, 'added')
-    await api(`${at}/${check.id}/undo`, {})
+    await confirmUndo(api, check.id)
     await sleep(100)
     await settle(check.id, 'added')
     assert.deepEqual(strip(await library()), strip(before))
@@ -606,7 +607,7 @@ export async function checkBulkImport(api, db, env, viewer) {
     batch = await settle(batch.id, 'added')
     assert.deepEqual(batch.files.filter((f) => f.state === 'added').map((f) => f.path).sort(), chosen.toSorted())
     assert.deepEqual(await linkedNow(), [...chosen, 'Elsewhere/Old Lantern.mkv'].sort())
-    await api(`${at}/${batch.id}/undo`, {})
+    await confirmUndo(api, batch.id)
     await sleep(100)
     await settle(batch.id, 'added')
     assert.deepEqual(strip(await library()), strip(before))
@@ -670,7 +671,7 @@ export async function checkBulkImport(api, db, env, viewer) {
     assert.deepEqual((await db.query(links, [bare.id])).rows, [{ relative_path: name }])
     assert.deepEqual(await readdir(shelf), [name])
     const undoFirst = async () => {
-      await api(`${at}/${first.id}/undo`, {})
+      await confirmUndo(api, first.id)
       await sleep(100)
       first = await settle(first.id, 'added')
       await nothing()

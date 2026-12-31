@@ -82,7 +82,7 @@ def check_bulk_import(page):
             for f in files.values():
                 f.update(state='added' if f['selected'] else f['state'], selected=False)
         elif path == 'imports/folders/c1/undo' and body is None:
-            data = dict(remove=2, restore=0, files=0 if undone[0] else 5, wanted=0, stays=[dict(section='movies', id='x', title='Brass Weather',
+            data = dict(remove=2, restore=0, files=0 if undone[0] else 5, wanted=0, waiting=0, paused=False, running=False, revision='r', stays=[dict(section='movies', id='x', title='Brass Weather',
                         year=2009, files=1, reasons=['used', 'requested'])])
         elif path == 'imports/folders/c1/undo':
             data = dict(id='c1')

@@ -1,6 +1,8 @@
 //! Takes back what one check added, title by title. Only records are removed. A title
 //! that anyone used or changed since stays with its files. No code here opens a file.
 use super::*;
+use serde::Serialize;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Deserialize, Clone)]
 struct Added {
@@ -213,12 +215,57 @@ async fn reasons(
     Ok(found)
 }
 
-pub(super) async fn preview(conn: &mut PgConnection, check: &Check) -> Result<Value, Error> {
-    let titles = grouped(added(conn, check.id).await?);
-    let (mut remove, mut restore, mut files, mut wanted) = (0, 0, 0, 0);
-    let mut stays = Vec::new();
-    for title in &titles {
+/// What someone confirmed. Undo never goes beyond these titles, also when it is continued
+/// after an interruption and a title that was to stay is free by then.
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Confirmed {
+    pub revision: String,
+    titles: Vec<Uuid>,
+}
+
+/// What an undo would do right now.
+#[derive(Default)]
+pub(super) struct Seen {
+    /// Stands for the titles and files that go, the requests that open again, the titles
+    /// that stay and the files that are still waiting. Not for the reason why one stays.
+    pub revision: String,
+    goes: Vec<Uuid>,
+    stays: Vec<Value>,
+    remove: usize,
+    restore: usize,
+    files: usize,
+    wanted: usize,
+    waiting: usize,
+}
+
+impl Seen {
+    pub fn nothing_added(&self) -> bool {
+        self.goes.is_empty() && self.stays.is_empty()
+    }
+    pub fn confirmed(&self) -> Confirmed {
+        Confirmed {
+            revision: self.revision.clone(),
+            titles: self.goes.clone(),
+        }
+    }
+    pub fn body(&self, check: &Check) -> Value {
+        json!({"remove":self.remove,"restore":self.restore,"files":self.files,"wanted":self.wanted,"stays":self.stays,
+            "waiting":self.waiting,"paused":check.phase == "adding","running":check.phase == "adding" && running(check.id),
+            "revision":self.revision})
+    }
+}
+
+pub(super) async fn look(conn: &mut PgConnection, check: &Check) -> Result<Seen, Error> {
+    let mut seen = Seen::default();
+    let mut hash = DefaultHasher::new();
+    // The same titles can be there again after an undo that had to leave them.
+    check.undone_at.hash(&mut hash);
+    for title in &grouped(added(conn, check.id).await?) {
         let why = reasons(conn, check.id, title).await?;
+        (title.library_id, title.created, why.is_empty()).hash(&mut hash);
+        for file in &title.files {
+            (file.id, file.requested).hash(&mut hash);
+        }
         if !why.is_empty() {
             let (table, ..) = tables(&title.section);
             let name: Option<(String, Option<i32>)> =
@@ -232,26 +279,43 @@ pub(super) async fn preview(conn: &mut PgConnection, check: &Check) -> Result<Va
                 Some((name, year)) => (json!(name), json!(year)),
                 None => (snapshot["title"].clone(), snapshot["year"].clone()),
             };
-            stays.push(
+            seen.stays.push(
                 json!({"section":title.section,"id":title.library_id,"title":name,"year":year,
                 "files":title.files.len(),"reasons":why}),
             );
             continue;
         }
-        files += title.files.len();
+        seen.goes.push(title.library_id);
+        seen.files += title.files.len();
         if title.created {
-            remove += 1
+            seen.remove += 1
         } else {
-            restore += 1;
-            wanted += title.files.iter().filter(|f| f.requested).count();
+            seen.restore += 1;
+            seen.wanted += title.files.iter().filter(|f| f.requested).count();
         }
     }
-    Ok(json!({"remove":remove,"restore":restore,"files":files,"wanted":wanted,"stays":stays}))
+    let waiting: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM folder_check_files WHERE check_id=$1 AND state='queued' ORDER BY id",
+    )
+    .bind(check.id)
+    .fetch_all(conn)
+    .await
+    .map_err(db)?;
+    waiting.hash(&mut hash);
+    seen.waiting = waiting.len();
+    seen.revision = format!("{:016x}", hash.finish());
+    Ok(seen)
 }
 
 pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
     let titles = grouped(added(&mut *pool.acquire().await.map_err(db)?, check.id).await?);
     for title in titles {
+        // Shown as staying, so it stays even if nothing holds it any more.
+        if let Some(confirmed) = &check.confirmed
+            && !confirmed.titles.contains(&title.library_id)
+        {
+            continue;
+        }
         let mut tries = 0;
         while let Err((status, body)) = take_back(pool, check, &title).await {
             tries += 1;

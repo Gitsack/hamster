@@ -1101,6 +1101,7 @@ CREATE TABLE public.folder_checks (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     added_at timestamp with time zone,
     undone_at timestamp with time zone,
+    confirmed jsonb,
     CONSTRAINT folder_checks_pkey PRIMARY KEY (id),
     CONSTRAINT folder_checks_phase_check CHECK (phase IN ('scanning', 'matching', 'review', 'adding', 'added', 'undoing'))
 );

@@ -86,6 +86,8 @@ Open the check under **Earlier checks** and select **Undo…**. The preview says
 
 The preview gives the reason for each title that stays, and so does the page afterwards. Playback and watchlists are private, so it only says that someone played, watched or saved a title, never who or which of the three. Undo looks again right before each title goes. If someone starts or saves it meanwhile, it stays. If someone is changing it at that moment, undo waits and tries again for a few seconds, then pauses until you select **Continue**.
 
+Undo does exactly what the summary said, or nothing. If someone continued the addition, or a title started or stopped being used after you opened the summary, the confirmation is refused, the new summary appears, and it needs a confirmation of its own. While files are being added there is nothing to confirm yet. An undo that was interrupted goes on with the titles that were confirmed. A title that was to stay stays, even if nobody uses it any more by then.
+
 Undo takes turns on a title with what members do. A playback position, watched mark, saved title or request that came first is always seen by the undo, so the title stays. If the undo was first, a position or mark is not saved and the member is told: the player names the title and the place that was not saved, and a mark by hand asks to reload the page. When a mark covers several titles and one is gone, none is marked.
 
 Saved titles and requests do not need the library, so they are kept even if the undo was first. The title is then listed as saved, or the request waits for an approval like any other for a title outside the library. Nothing is searched or downloaded before that. An approval that was opened before the undo is refused, and the request stays open.
@@ -140,7 +142,7 @@ For API clients, `POST /import-lists/{id}/sync` and `sync-all` add `held` to a r
 
 Undo itself never searches or downloads. Only a request from before the addition can lead to a download, later and if automation is on.
 
-The administrator endpoints are `GET` and `POST /imports/folders`, `GET` and `DELETE /imports/folders/{id}`, `POST …/continue`, `PATCH …/titles/{title}`, `PATCH …/files`, `POST …/add` with the reviewed `revision` and `mounted` for a new folder, and `GET` and `POST …/undo`. A check covers up to 20,000 new files. Add them and check again for more.
+The administrator endpoints are `GET` and `POST /imports/folders`, `GET` and `DELETE /imports/folders/{id}`, `POST …/continue`, `PATCH …/titles/{title}`, `PATCH …/files`, `POST …/add` with the reviewed `revision` and `mounted` for a new folder, and `GET` and `POST …/undo`. The preview has a `revision`, and `POST …/undo` takes it back. It answers 409 and changes nothing if the addition or its titles are no longer what that preview said, if files are being added, or if the revision is missing although something was added. Sending the same confirmation again is safe. A check covers up to 20,000 new files. Add them and check again for more.
 
 ## Find existing files
 

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { confirmUndo } from './undo-preview.mjs'
 import { breakLookup, byId, finds } from './bulk-import.mjs'
 
 const comet = ['910014', 'Paper Comet', 2018]
@@ -58,7 +59,7 @@ export async function checkListUndo(api, db, env, viewer, admin) {
     return settle(id, 'added')
   }
   const undo = async ({ id }) => {
-    await api(`imports/folders/${id}/undo`, {})
+    await confirmUndo(api, id)
     await sleep(50)
     return settle(id, 'added')
   }

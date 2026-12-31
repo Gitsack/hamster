@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react'
 import type { Api } from './api'
+import { ApiError } from './apiError'
 import { CatalogCover } from './CatalogCover'
 import { formatDate } from './formatDate'
 import { fileSize } from './ImportRows'
@@ -221,8 +222,12 @@ function FolderCheck({
       state.data && busyPhases.includes(state.data.phase) && !state.data.interrupted ? 800 : false,
   })
   const phase = check.data?.phase
+  /** The open undo dialog, with the reason if the server refused an older summary. */
+  const [undo, setUndo] = useState<{ notice: string } | null>(null)
   useEffect(() => {
     if (phase === 'added') void cache.invalidateQueries({ queryKey: ['library'] })
+    // Someone else confirmed an undo first.
+    if (phase === 'undoing') setUndo(null)
   }, [phase, cache])
 
   async function act(action: string, body: object = {}, method?: string) {
@@ -232,6 +237,18 @@ function FolderCheck({
       if (method === 'DELETE') return open('')
     } catch (e) {
       setError(message(e))
+    }
+    await check.refetch()
+  }
+
+  /** Ends an addition that has added nothing. If it has by now, look at that first. */
+  async function cancel() {
+    setError('')
+    try {
+      await request(path + '/undo', {})
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) setUndo({ notice: message(e) })
+      else setError(message(e))
     }
     await check.refetch()
   }
@@ -273,10 +290,11 @@ function FolderCheck({
       {data && !review && (
         <Working
           key={data.phase}
-          request={request}
           check={data}
           act={act}
           again={restart}
+          undo={() => setUndo({ notice: '' })}
+          cancel={cancel}
           writable={writable}
         />
       )}
@@ -293,7 +311,27 @@ function FolderCheck({
         />
       )}
       {review?.phase === 'added' && (
-        <Result request={request} writable={writable} review={review} act={act} again={again} />
+        <Result
+          request={request}
+          writable={writable}
+          review={review}
+          again={again}
+          undo={() => setUndo({ notice: '' })}
+        />
+      )}
+      {undo && (phase === 'adding' || phase === 'added') && (
+        <Undo
+          request={request}
+          id={id}
+          first={undo.notice}
+          changed={() => void check.refetch()}
+          close={() => setUndo(null)}
+          done={async () => {
+            setError('')
+            await check.refetch()
+            setUndo(null)
+          }}
+        />
       )}
       {error && <p role="alert">{error}</p>}
     </section>
@@ -303,18 +341,21 @@ function FolderCheck({
 type Act = (action: string, body?: object, method?: string) => Promise<void>
 
 function Working({
-  request,
   check,
   act,
   again,
+  undo,
+  cancel,
   writable,
-}: Props & {
+}: {
   check: Check
   act: Act
   again: () => Promise<void>
+  undo: () => void
+  cancel: () => Promise<void>
+  writable: boolean
 }) {
   const heading = useHeading()
-  const [undo, setUndo] = useState(false)
   const { progress } = check
   const [text, done, all] = {
     scanning: ['Reading the folder', 0, 0],
@@ -398,27 +439,12 @@ function Working({
           </button>
         )}
         {check.interrupted && check.phase === 'adding' && (
-          <button
-            disabled={!writable}
-            onClick={() => (progress?.added ? setUndo(true) : void act('/undo'))}
-          >
+          <button disabled={!writable} onClick={() => (progress?.added ? undo() : void cancel())}>
             <Undo2 />
             {progress?.added ? 'Undo what was added…' : 'Cancel this addition'}
           </button>
         )}
       </div>
-      {undo && (
-        <Undo
-          request={request}
-          id={check.id}
-          waiting={progress?.queued ?? 0}
-          close={() => setUndo(false)}
-          run={async () => {
-            await act('/undo')
-            setUndo(false)
-          }}
-        />
-      )}
     </>
   )
 }
@@ -1433,11 +1459,10 @@ function Result({
   request,
   writable,
   review,
-  act,
   again,
-}: Props & { review: Review; act: Act; again: () => Promise<void> }) {
+  undo,
+}: Props & { review: Review; again: () => Promise<void>; undo: () => void }) {
   const heading = useHeading()
-  const [undo, setUndo] = useState(false)
   const [error, setError] = useState('')
   const titles = new Map(review.titles.map((title) => [title.id, title]))
   const of = (state: string) => review.files.filter((file) => file.state === state)
@@ -1486,7 +1511,7 @@ function Result({
           Check folder again
         </button>
         {!!added.length && (
-          <button disabled={!writable} onClick={() => setUndo(true)}>
+          <button disabled={!writable} onClick={undo}>
             <Undo2 />
             Undo…
           </button>
@@ -1525,17 +1550,6 @@ function Result({
           </div>
         </section>
       )}
-      {undo && (
-        <Undo
-          request={request}
-          id={review.id}
-          close={() => setUndo(false)}
-          run={async () => {
-            await act('/undo')
-            setUndo(false)
-          }}
-        />
-      )}
     </>
   )
 }
@@ -1564,6 +1578,11 @@ function useUndoPreview(request: Api, id: string, enabled = true) {
       request<UndoPreview>('imports/folders/' + id + '/undo', undefined, signal),
     staleTime: 0,
     gcTime: 0,
+    // A summary must not change by itself while someone reads it.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    // Someone continued the addition. The summary is ready when that is done.
+    refetchInterval: ({ state }) => (state.data?.running ? 1000 : false),
     enabled,
   })
 }
@@ -1573,6 +1592,12 @@ type UndoPreview = {
   restore: number
   files: number
   wanted: number
+  /** Files that a paused addition has not reached. */
+  waiting: number
+  paused: boolean
+  running: boolean
+  /** Sent back with the confirmation, so that nothing else is undone. */
+  revision: string
   stays: {
     section: string
     id: string
@@ -1586,30 +1611,59 @@ type UndoPreview = {
 function Undo({
   request,
   id,
-  waiting,
+  first,
+  changed,
   close,
-  run,
+  done,
 }: {
   request: Api
   id: string
-  /** Files that a paused addition has not reached. It ends even if every added title stays. */
-  waiting?: number
+  first: string
+  /** The page behind the dialog may be out of date. */
+  changed: () => void
   close: () => void
-  run: () => Promise<void>
+  done: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState(first)
   const preview = useUndoPreview(request, id)
   const data = preview.data
-  const paused = waiting !== undefined
+  const paused = !!data?.paused
+  const running = !!data?.running
+  const wasRunning = useRef(false)
+  useEffect(() => {
+    if (wasRunning.current && !running) changed()
+    wasRunning.current = running
+  }, [running, changed])
+
+  async function confirm(revision: string) {
+    setBusy(true)
+    setNotice('')
+    try {
+      await request('imports/folders/' + id + '/undo', { revision })
+      return await done()
+    } catch (e) {
+      // Shows the new summary, which needs a confirmation of its own.
+      if (e instanceof ApiError && e.status === 409) {
+        await preview.refetch()
+        changed()
+      }
+      setNotice(message(e))
+    }
+    setBusy(false)
+  }
+
   return (
-    <Dialog
-      title={paused ? 'Undo what was added?' : 'Undo this addition?'}
-      busy={busy}
-      close={close}
-    >
+    <Dialog title="Undo this addition?" busy={busy} close={close}>
+      {notice && <p role="alert">{notice}</p>}
       {preview.error && <p role="alert">{preview.error.message}</p>}
+      {running && (
+        <p role="status">
+          Someone continued this addition. You can undo it when it has finished or paused.
+        </p>
+      )}
       {preview.isPending && <p role="status">Looking at what changed since…</p>}
-      {data && (
+      {data && !running && (
         <>
           <Sum
             rows={[
@@ -1622,10 +1676,10 @@ function Undo({
           <ul className="intake-facts">
             <li>No file is deleted, moved or changed.</li>
             <li>Requests go back to what they were before.</li>
-            {!!waiting && (
+            {!!data.waiting && (
               <li>
-                {count(waiting, 'file')} that {waiting === 1 ? 'is' : 'are'} not added yet{' '}
-                {waiting === 1 ? 'is' : 'are'} left out.
+                {count(data.waiting, 'file')} that {data.waiting === 1 ? 'is' : 'are'} not added yet{' '}
+                {data.waiting === 1 ? 'is' : 'are'} left out.
               </li>
             )}
           </ul>
@@ -1650,10 +1704,10 @@ function Undo({
         <button
           type="button"
           className="primary"
-          disabled={busy || !data || (!data.files && !paused)}
-          onClick={() => {
-            setBusy(true)
-            void run()
+          disabled={busy || !data || running || (!data.files && !paused)}
+          onClick={(e) => {
+            // The second half of a double click must not confirm a summary that just changed.
+            if (data && e.detail < 2) void confirm(data.revision)
           }}
         >
           {busy

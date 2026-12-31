@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { confirmUndo } from './undo-preview.mjs'
 import { breakLookup, byId, lookupTitles } from './bulk-import.mjs'
 
 const films = lookupTitles.map((title, n) => ({
@@ -147,7 +148,7 @@ export async function checkIdLookups(api, db, env) {
     // Saved IDs are used without a lookup, also after the stop.
     await api(`imports/folders/${found.id}/add`, { revision: found.revision, mounted: true })
     await settle(found.id, 'added')
-    await api(`imports/folders/${found.id}/undo`, {})
+    await confirmUndo(api, found.id)
     await sleep(50)
     await settle(found.id, 'added')
     await place(late)
