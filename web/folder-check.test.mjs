@@ -74,6 +74,44 @@ test('films that may be listed under another title', () => {
   assert.equal(doubtful(tick(review, ['a'], true)).near, 1)
 })
 
+test('a movie that has its file is no reason to warn, and saying so leaves the new file out', () => {
+  const entry = { id: 'l', title: 'L', year: 2001, requested: true, downloading: false, elsewhere: null, hasFile: true }
+  const film = { ...title('a', 'movies', 'clear'), choice: { title: 'A', year: 2001 }, near: 1, lookAgain: true }
+  const open = openReview({
+    id: 'c', titles: [film], totals, listed: [entry], revision: '1',
+    files: [file('1', 'a', 'choice', { reason: 'maybe_listed', selectable: true })],
+  })
+  assert.deepEqual([doubtful(open).near, doubtful(open).wanted], [1, []])
+  const said = {
+    titles: [{ ...film, near: 0, choice: { ...film.choice, sameAs: 'l' } }],
+    files: [file('1', 'a', 'out', { reason: 'has_file' })], totals, revision: '2',
+  }
+  // It stays where it was answered. Opened again, it is among the files left out.
+  const next = applyChange(open, said)
+  assert.deepEqual([sorted(next).maybe.length, sorted(next).out.length], [1, 0])
+  const later = openReview({ ...open, ...said })
+  assert.deepEqual([sorted(later).maybe.length, sorted(later).out.length], [0, 1])
+})
+
+test('a request for a film with the same title and year can still download', () => {
+  const film = (id, more) => ({ ...title(id, 'movies', 'clear'), choice: { title: id, year: 2001 }, libraryId: 'l' + id, ...more })
+  const entry = (id, requested) => ({ id: 'l' + id, title: id, year: 2001, requested, downloading: false, elsewhere: null })
+  const doubt = (id) => file(id, id, 'choice', { reason: 'imdb_entry', selectable: true })
+  const review = openReview({
+    id: 'c',
+    titles: [film('a', { lookAgain: true }), film('b'), film('c', { lookAgain: true }), film('d')],
+    files: ['a', 'b', 'c', 'd'].map(doubt),
+    totals,
+    listed: [entry('a', true), entry('b', true), entry('c', false), entry('d', false)],
+    revision: '1',
+  })
+  const found = doubtful(review)
+  assert.deepEqual(found.wanted.map((row) => row.id), ['la', 'lb'])
+  assert.deepEqual([found.near, found.named, found.all, found.again], [0, 2, 3, 2])
+  // Once it is answered, the file fulfills the request.
+  assert.deepEqual(doubtful(tick(review, ['a', 'b'], true)).wanted, [])
+})
+
 test('an answer that TMDB contradicts comes first and stands for its group', () => {
   const film = (id, more) => ({ ...title(id, 'movies', 'clear'), choice: { title: 'B', year: 2001 }, ...more })
   const two = (id, owner, reason, target) => file(id, owner, 'choice', { reason, target, selectable: true })

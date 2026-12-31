@@ -593,7 +593,10 @@ async fn identify(pool: &PgPool, id: Uuid, title: Uuid, same_as: Option<Uuid>) -
             && !before
                 .listed
                 .iter()
-                .any(|m| m["id"] == json!(movie) && m["elsewhere"].is_string());
+                // With a file, nothing is added to it, so its folder does not matter.
+                .any(|m| {
+                    m["id"] == json!(movie) && m["elsewhere"].is_string() && m["hasFile"] != true
+                });
         // From here on it is matched like any known IMDb ID.
         let done = sqlx::query(
             "UPDATE folder_check_titles t SET left_out=false,chosen=true,

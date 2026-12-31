@@ -37,7 +37,7 @@ def serve(page, data):
         open = {f['target'] for f in files.values()} - {f['target'] for f in chosen}
         totals = dict(files=len(files), selected=len(chosen), movies=len(chosen), episodes=0, newMovies=len(chosen), newShows=0,
                       filled=0, requested=0, downloading=0, upgrades=0, open=len(open))
-        return dict(titles=list(titles.values()), files=list(files.values()), totals=totals, listed=data['listed'] if near else [],
+        return dict(titles=list(titles.values()), files=list(files.values()), totals=totals, listed=data['listed'] if near or not titles['t0']['near'] and titles['t0']['libraryId'] else [],
                     revision=str(len(data['sent'])))
 
     def settle(id, entry=None):
@@ -67,16 +67,22 @@ def serve(page, data):
             answer = dict(id='c1')
         elif path.startswith('imports/folders/c1/titles/'):
             id = path.rsplit('/', 1)[1]
+            if data.get('hold'):
+                data['held'].append(route)
+                return
             if body.get('sameAs'):
                 settle(id, next(row for row in data['listed'] if row['id'] == body['sameAs']))
                 titles[id]['choice']['sameAs'] = body['sameAs']
                 titles[id]['state'] = 'chosen'
+                if next(row for row in data['listed'] if row['id'] == body['sameAs']).get('hasFile'):
+                    for f in [f for f in files.values() if f['titleId'] == id]:
+                        f.update(state='out', reason='has_file', detail='Papierkomet (2018)/Papierkomet.mkv', selected=False, selectable=False)
             else:
                 titles[id]['choice'].pop('sameAs', None)
                 titles[id].update(near=4, lookAgain=True, libraryId=None, libraryTitle=None, state='clear')
                 own = [f for f in files.values() if f['titleId'] == id]
                 for f in own:
-                    f.update(state='choice', selected=False, reason='maybe_listed' + ('_duplicate' if len(own) > 1 else ''))
+                    f.update(state='choice', selected=False, selectable=True, detail=None, reason='maybe_listed' + ('_duplicate' if len(own) > 1 else ''))
             answer = state()
         elif path == 'imports/folders/c1/files':
             for id in body['ids']:
@@ -202,6 +208,64 @@ def check_maybe_listed(page):
         page.locator('.intake-bar').get_by_text('2 files to add').wait_for()
     finally:
         page.unroute('**/api/v1/**', mock)
+
+    # The movie has its file by now: Yes leaves the new files out and says why, and can be taken back.
+    data = folder(1)
+    data['listed'][0].update(hasFile=True, requested=False, elsewhere='Archive')
+    mock = serve(page, data)
+    try:
+        open_review(page, 'maybe-file')
+        ask = page.get_by_role('article', name='Paper Comet (2018)', exact=True)
+        ask.get_by_text('It already has a file in your library, so this file is left out.').wait_for()
+        ask.get_by_role('button', name=re.compile('^Yes, it is Papierkomet')).click()
+        ask.get_by_text('Papierkomet already has a file in your library, so these files are left out.').wait_for()
+        ask.get_by_text('Papierkomet (2018)/Papierkomet.mkv').wait_for()
+        page.locator('.intake-bar').get_by_text('1 file to add').wait_for()
+        fits()
+        # Opened again, they are among the files left out, with the same way back.
+        open_review(page, 'maybe-file-later')
+        out = page.locator('.intake-part', has=page.get_by_role('heading', name='Left out'))
+        assert out.get_by_text('You said that this is Papierkomet in your library.').count() == 2
+        fits()
+        out.get_by_role('button', name='Change').first.click()
+        ask.get_by_role('button', name=re.compile('^Yes, it is Papierkomet')).wait_for()
+        assert data['sent'][-1][1] == dict(unsure=True)
+
+        # Checking again waits until an answer is saved, or it would be refused.
+        data.update(hold=True, held=[])
+        again = page.get_by_role('button', name='Check again')
+        assert again.is_enabled()
+        ask.get_by_role('button', name=re.compile('^Yes, it is Tin Harbor')).click()
+        page.locator('.intake-bar').get_by_text('Saving').wait_for()
+        assert again.is_disabled(), 'Check again must wait for the answer'
+        data['hold'] = False
+        mock(data['held'].pop())
+        page.locator('.intake-bar').get_by_text('Saving').wait_for(state='detached')
+        assert not [path for path, _ in data['sent'] if path.endswith('/continue')]
+    finally:
+        page.unroute('**/api/v1/**', mock)
+
+    # A request for a film with the same title and year gets the same warning, in both places.
+    for again in (True, False):
+        data = folder(1)
+        data['titles']['t0'].update(near=0, lookAgain=again, libraryId='l0', libraryTitle='Paper Comet')
+        data['listed'] = [dict(data['listed'][0], title='Paper Comet')]
+        for id in ('f0-1080p', 'f0-480p'):
+            data['files'][id].update(reason='imdb_duplicate')
+        mock = serve(page, data)
+        try:
+            open_review(page, 'maybe-same-%s' % again)
+            notice = page.get_by_role('region', name='1 movie cannot be told apart')
+            notice.get_by_text('Requests stay open and can still download.').wait_for()
+            assert notice.get_by_role('button', name='Check again').count() == int(again)
+            notice.get_by_role('button', name='Show requested movie').click()
+            assert notice.get_by_role('link').all_inner_texts() == ['Paper Comet (2018)']
+            fits()
+            page.get_by_role('button', name='Review and add').click()
+            page.get_by_role('dialog').get_by_text('1 movie left out may already be requested. Hamster can still download').wait_for()
+            page.keyboard.press('Escape')
+        finally:
+            page.unroute('**/api/v1/**', mock)
 
     # A few are open at once. If TMDB has no ID, there is nothing to check again.
     data = folder(2)

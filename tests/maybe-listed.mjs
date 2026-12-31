@@ -234,6 +234,26 @@ export async function checkMaybeListed(api, db, env) {
     await undo(done)
     assert.deepEqual(await library(), wanted)
 
+    // The answer means nothing once its entry is another film. The question is back, and
+    // checking again looks this film up, too.
+    await place(comet)
+    await reset()
+    breakLookup('ids')
+    found = await check()
+    const gone = listed(found, 'Papierkomet').id
+    found = await say(found, 'Paper Comet', { sameAs: gone })
+    assert.equal(states(found)[comet], 'add')
+    await db.query(`UPDATE movies SET tmdb_id='1' WHERE id=$1`, [gone])
+    found = await api('imports/folders/' + found.id)
+    assert.equal(states(found)[comet], 'maybe_listed')
+    assert.equal(title(found, 'Paper Comet').lookAgain, true)
+    breakLookup('')
+    byId.length = 0
+    found = await again(found)
+    assert.deepEqual(byId.map(String), ['910014'], 'Looked up again')
+    assert.equal(title(found, 'Paper Comet').choice.imdbId, 'tt910014')
+    assert.equal(title(found, 'Paper Comet').near, 0)
+
     // Two names of one film. The number in one name gets its IMDb ID from TMDB, the other
     // name does not. What TMDB confirmed counts for both, whichever file comes first.
     for (const [tagged, plain] of [
@@ -380,7 +400,87 @@ export async function checkMaybeListed(api, db, env) {
     assert.equal(states(found)[comet], 'add')
     assert.deepEqual(await library(), wanted)
 
+    await place(comet)
+    // The requested film gets its file from a download while the question is open. It stays a
+    // question, also in a new check, and Yes leaves the new file out.
+    const owned = 'Papierkomet (2018)/Papierkomet.2018.mkv'
+    await reset()
+    breakLookup('ids')
+    found = await check()
+    assert.equal(states(found)[comet], 'maybe_listed')
+    await mkdir(dirname(join(folder, owned)), { recursive: true })
+    await writeFile(join(folder, owned), 'invented ' + owned)
+    await utimes(join(folder, owned), aged, aged)
+    const had = listed(found, 'Papierkomet').id
+    await db.query(
+      `INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) VALUES($1,$2,$3,now())`,
+      [had, owned, ('invented ' + owned).length]
+    )
+    await db.query('UPDATE movies SET has_file=true,requested=false WHERE id=$1', [had])
+    const kept = { Papierkomet: 'file', 'Tin Harbor': 'wanted' }
+    found = await api('imports/folders/' + found.id)
+    for (const fresh of [false, true]) {
+      if (fresh) found = await check()
+      assert.deepEqual(states(found), { [comet]: 'maybe_listed' })
+      assert.deepEqual(
+        found.listed.map((row) => [row.title, row.hasFile]),
+        [
+          ['Papierkomet', true],
+          ['Tin Harbor', false],
+        ]
+      )
+      found = await say(found, 'Paper Comet', { sameAs: had })
+      const row = file(found, comet)
+      assert.deepEqual([row.state, row.reason, row.detail], ['out', 'has_file', owned])
+      assert.deepEqual([found.totals.selected, found.totals.open], [0, 0])
+      found = await say(found, 'Paper Comet', { unsure: true })
+      assert.deepEqual(states(found), { [comet]: 'maybe_listed' }, 'Taken back')
+    }
+    // Nothing is added to it, so its folder does not matter.
+    await db.query('UPDATE movies SET root_folder_id=NULL WHERE id=$1', [had])
+    found = await say(found, 'Paper Comet', { sameAs: had })
+    assert.equal(states(found)[comet], 'has_file')
+    await db.query('UPDATE movies SET root_folder_id=$2 WHERE id=$1', [had, root])
+    found = await say(found, 'Paper Comet', { unsure: true })
+    breakLookup('')
+    found = await again(found)
+    assert.equal(states(found)[comet], 'has_file', 'TMDB says the same')
+    assert.deepEqual(await library(), kept)
+
+    // An entry with the title and year of the match is named with its request, for the warning.
+    await place(lantern)
+    await reset()
+    breakLookup('ids')
+    await db.query(
+      `INSERT INTO movies(title,year,kind,imdb_id,requested,root_folder_id,created_at) VALUES('Low Lantern',2018,'movie','tt919998',true,$1,now())`,
+      [root]
+    )
+    found = await check()
+    assert.equal(states(found)[lantern], 'imdb_entry')
+    assert.deepEqual(
+      found.listed.map((row) => [row.id, row.requested, row.hasFile]),
+      [[title(found, 'Low Lantern').libraryId, true, false]]
+    )
+
     await place(comet, second, lantern, blank, ferry)
+
+    // The key is removed during a review. What TMDB matched before stays a question.
+    await reset()
+    breakLookup('ids')
+    found = await check()
+    assert.deepEqual(states(found), open)
+    await db.query("DELETE FROM app_settings WHERE key='tmdbApiKey'")
+    byId.length = 0
+    found = await api('imports/folders/' + found.id)
+    assert.deepEqual(states(found), open)
+    found = await again(found)
+    assert.deepEqual(states(found), open)
+    assert.deepEqual(byId, [])
+    await setKey()
+    breakLookup('')
+    found = await again(found)
+    assert.equal(title(found, 'Paper Comet').libraryTitle, 'Papierkomet')
+    assert.equal(states(found)[lantern], 'add')
 
     // Without a TMDB key matching stays as it was: by title and year, with no such question.
     breakLookup('')

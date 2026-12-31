@@ -20,7 +20,7 @@ SELECT to_jsonb(x) FROM (
         LEFT JOIN quality_profiles p ON p.id=m.quality_profile_id
     WHERE m.kind='movie' AND (m.tmdb_id=ANY($2) OR (m.tmdb_id IS NULL AND m.imdb_id=ANY($5)) OR ((m.tmdb_id IS NULL OR $4) AND m.year=ANY($3))
         -- Those that may be the same film under another title, see near() in review.rs.
-        OR (NOT $4 AND m.tmdb_id IS NULL AND m.imdb_id IS NOT NULL AND NOT coalesce(m.has_file,false)
+        OR (m.tmdb_id IS NULL AND m.imdb_id IS NOT NULL
             AND (m.year IS NULL OR m.year-1=ANY($3) OR m.year+1=ANY($3))))
     UNION ALL
     SELECT s.id, 'tvshows', s.tmdb_id, NULL, s.title, s.year, coalesce(s.requested,false),

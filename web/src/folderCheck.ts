@@ -8,7 +8,7 @@ export type Option = {
   /** The administrator said that it is this movie of the library. */
   sameAs?: string
 }
-/** A movie of the library without a file, known only by its IMDb ID. */
+/** A movie of the library that is known only by its IMDb ID. */
 export type Listed = {
   id: string
   title: string
@@ -17,6 +17,7 @@ export type Listed = {
   downloading: boolean
   /** Its library folder, if it is another one. */
   elsewhere: string | null
+  hasFile?: boolean
 }
 export type CheckTitle = {
   id: string
@@ -184,12 +185,14 @@ export function sorted(review: Review): Sorted {
   }
   for (const file of review.files) {
     const title = titles.get(file.titleId ?? '')
-    if (file.state === 'out' || !title) {
+    // Said to be a movie that has its file. The answer stays in its place, like any other.
+    const full = saidFull(file, title) && review.asked.has(file.id)
+    if ((file.state === 'out' && !full) || !title) {
       found.out.push(file)
       continue
     }
     const askedTitle = review.asked.has(title.id)
-    if (askedTitle) add(found.titles, 'title/' + title.id, title, file)
+    if (askedTitle && !full) add(found.titles, 'title/' + title.id, title, file)
     if (!resolved(title)) continue
     if (review.asked.has(file.id)) {
       const list = title.near || title.choice?.sameAs ? found.maybe : found.files
@@ -220,24 +223,39 @@ export function nearby(title: CheckTitle, listed: Listed[] = []) {
     : []
 }
 
+/** The administrator said that it is a movie which already has a file. */
+export const saidFull = (file: CheckFile, title?: CheckTitle) =>
+  file.reason === 'has_file' && !!title?.choice?.sameAs
+
 /** Matches without an answer that hinge on a missing IMDb ID. */
 export function doubtful(review: Review) {
   const { files, maybe } = sorted(review)
   const open = ({ files }: Question) => !files.some((file) => file.selected)
   const near = maybe.filter((question) => question.title.near && open(question))
+  const wanted = (movie: Listed) => (movie.requested && !movie.hasFile) || movie.downloading
+  const entries = ({ title }: Question) =>
+    (review.listed ?? []).filter((movie) => movie.id === title.libraryId && wanted(movie))
   const named = files.filter(
-    ({ title, files }) =>
-      title.lookAgain && files[0].reason?.startsWith('imdb_') && open({ key: '', title, files })
+    (question) =>
+      question.files[0].reason?.startsWith('imdb_') &&
+      open(question) &&
+      (question.title.lookAgain || entries(question).length)
   )
   const all = [...near, ...named]
-  const movies = new Set(near.flatMap(({ title }) => nearby(title, review.listed)))
+  const movies = new Set([
+    ...near.flatMap(({ title }) => nearby(title, review.listed)).filter(wanted),
+    ...named.flatMap(entries),
+  ])
   return {
     /** Those that may be in the library under another title. */
     near: near.length,
     all: all.length,
     /** For how many TMDB may still say it. */
     again: all.filter(({ title }) => title.lookAgain).length,
-    wanted: [...movies].filter((movie) => movie.requested || movie.downloading),
+    /** Movies that can still download although their file may be here. */
+    wanted: [...movies],
+    /** How many of all have the title and year of one of those. */
+    named: named.filter((question) => entries(question).length).length,
   }
 }
 

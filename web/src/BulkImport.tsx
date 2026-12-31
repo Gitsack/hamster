@@ -27,6 +27,7 @@ import {
   openReview,
   outReasons,
   resolved,
+  saidFull,
   seasonName,
   sorted,
   stayReasons,
@@ -617,7 +618,9 @@ function ReviewPage({
       {review.lookup === false && <NoKey />}
       {!!doubt.all && (
         <Doubt
-          {...{ doubt, failed, retried, writable, again }}
+          {...{ doubt, failed, retried, again }}
+          // An answer that is still being saved would be refused once the check runs again.
+          writable={writable && !pending}
           match={() => {
             setMaybe(true)
             // It may be drawn only now.
@@ -633,7 +636,7 @@ function ReviewPage({
         <p className="intake-why">
           <CircleAlert aria-hidden />
           <span>{count(failed, 'title')} could not be looked up.</span>
-          <button type="button" disabled={!writable} onClick={again}>
+          <button type="button" disabled={!writable || !!pending} onClick={again}>
             <RefreshCw />
             Look up again
           </button>
@@ -757,22 +760,26 @@ function ReviewPage({
         <Part name="out" title="Left out" text="These files stay as they are.">
           <div className="intake-rows">
             <Paged items={list.out}>
-              {(file) => (
-                <div className="intake-out" key={file.id}>
-                  <strong>{outReasons[file.reason ?? ''] ?? 'Cannot be added'}</strong>
-                  <code>{file.path}</code>
-                  {file.detail && (
-                    <small>
-                      {file.reason === 'other_folder'
-                        ? 'Library folder: '
-                        : file.reason === 'same_file'
-                          ? 'Same as: '
-                          : 'In your library: '}
-                      {file.detail}
-                    </small>
-                  )}
-                </div>
-              )}
+              {(file) => {
+                const title = review.titles.find((row) => row.id === file.titleId)
+                return (
+                  <div className="intake-out" key={file.id}>
+                    <strong>{outReasons[file.reason ?? ''] ?? 'Cannot be added'}</strong>
+                    <code>{file.path}</code>
+                    {file.detail && (
+                      <small>
+                        {file.reason === 'other_folder'
+                          ? 'Library folder: '
+                          : file.reason === 'same_file'
+                            ? 'Same as: '
+                            : 'In your library: '}
+                        {file.detail}
+                      </small>
+                    )}
+                    {title && saidFull(file, title) && <Said {...{ writable, title, choose }} />}
+                  </div>
+                )
+              }}
             </Paged>
           </div>
         </Part>
@@ -1096,7 +1103,20 @@ function FileQuestion({
       {title.conflict && (
         <Conflict {...{ request, writable, title, choose }} files={files} answered={answered} />
       )}
-      {title.near ? (
+      {saidFull(file, title) ? (
+        <>
+          <Paths files={files} />
+          <Why done>
+            {known} already has a file in your library, so{' '}
+            {files.length > 1 ? 'these files are' : 'this file is'} left out.
+          </Why>
+          {file.detail && (
+            <small>
+              In your library: <code>{file.detail}</code>
+            </small>
+          )}
+        </>
+      ) : title.near ? (
         <>
           {files.length === 1 && <Paths files={files} />}
           <Why done={answered}>
@@ -1161,20 +1181,32 @@ function FileQuestion({
           )}
         </>
       )}
-      {title.choice?.sameAs && (
-        <p className="intake-said">
-          You said that this is {known} in your library.
-          <button
-            type="button"
-            className="intake-link"
-            disabled={!writable}
-            onClick={() => void choose.title(title, { unsure: true })}
-          >
-            Change
-          </button>
-        </p>
-      )}
+      {title.choice?.sameAs && <Said {...{ writable, title, choose }} />}
     </article>
+  )
+}
+
+function Said({
+  writable,
+  title,
+  choose,
+}: {
+  writable: boolean
+  title: CheckTitle
+  choose: Choose
+}) {
+  return (
+    <p className="intake-said">
+      You said that this is {title.libraryTitle ?? matchName(title)} in your library.
+      <button
+        type="button"
+        className="intake-link"
+        disabled={!writable}
+        onClick={() => void choose.title(title, { unsure: true })}
+      >
+        Change
+      </button>
+    </p>
   )
 }
 
@@ -1255,19 +1287,21 @@ function NearMovies({
           <button
             type="button"
             className="intake-option"
-            disabled={!!movie.elsewhere}
+            disabled={!!movie.elsewhere && !movie.hasFile}
             onClick={() => void choose.title(title, { sameAs: movie.id })}
           >
             <span className="intake-name">
               <span>Yes, it is {label(movie)}</span>
               <small>
-                {movie.elsewhere
-                  ? `It belongs to the library folder ${movie.elsewhere}, so this file cannot be added to it.`
-                  : movie.downloading
-                    ? 'A download for it is running and will go on.'
-                    : movie.requested
-                      ? 'Adds the file to it and fulfills its request.'
-                      : 'Adds the file to it.'}
+                {movie.hasFile
+                  ? 'It already has a file in your library, so this file is left out.'
+                  : movie.elsewhere
+                    ? `It belongs to the library folder ${movie.elsewhere}, so this file cannot be added to it.`
+                    : movie.downloading
+                      ? 'A download for it is running and will go on.'
+                      : movie.requested
+                        ? 'Adds the file to it and fulfills its request.'
+                        : 'Adds the file to it.'}
               </small>
             </span>
           </button>
@@ -1351,19 +1385,21 @@ function Doubt({
           again later. You can add the other files now.
         </p>
       )}
-      <div className="import-buttons intake-start">
-        {!!retry && (
-          <button type="button" className="primary" disabled={!writable} onClick={again}>
-            <RefreshCw />
-            Check again
-          </button>
-        )}
-        {!!near && (
-          <button type="button" className={retry ? 'intake-link' : ''} onClick={match}>
-            Match by hand
-          </button>
-        )}
-      </div>
+      {(!!retry || !!near) && (
+        <div className="import-buttons intake-start">
+          {!!retry && (
+            <button type="button" className="primary" disabled={!writable} onClick={again}>
+              <RefreshCw />
+              Check again
+            </button>
+          )}
+          {!!near && (
+            <button type="button" className={retry ? 'intake-link' : ''} onClick={match}>
+              Match by hand
+            </button>
+          )}
+        </div>
+      )}
       {!!retry && (
         <small>
           Checking again changes nothing in your library. Your answers stay, and you are told if
@@ -1750,7 +1786,7 @@ function Confirm({
   const [busy, setBusy] = useState(false)
   const [mounted, setMounted] = useState(false)
   const { totals, root, path, unproven } = review
-  const { near, wanted } = doubtful(review)
+  const { near, named, wanted } = doubtful(review)
   return (
     <Dialog title={`Add ${count(totals.selected, 'file')} from ${root}?`} busy={busy} close={close}>
       <p className="intake-place">
@@ -1777,11 +1813,11 @@ function Confirm({
         <li>Follow settings and all other requests stay as they are.</li>
         <li>You can undo this later. Undo never deletes a file.</li>
       </ul>
-      {!!near && !!wanted.length && (
+      {!!wanted.length && (
         <Why>
-          {count(near, 'movie')} left out may already be requested under another title. Hamster can
-          still download the requested {wanted.length === 1 ? 'movie' : 'movies'}. Adding these
-          files cancels no request.
+          {count(near + named, 'movie')} left out may already be requested
+          {!named && ' under another title'}. Hamster can still download the requested{' '}
+          {wanted.length === 1 ? 'movie' : 'movies'}. Adding these files cancels no request.
         </Why>
       )}
       {!!totals.upgrades && (
