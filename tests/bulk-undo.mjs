@@ -938,7 +938,56 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
       await linked(),
       before.filter((path) => path !== files.calm)
     )
-    assert.equal(heard.length, 0)
+
+    // A paused addition. Looking at its undo as often as you like changes nothing, two
+    // confirmations count once, and the file that was still waiting is never added.
+    const spare = movie('Nobody Knows', 1999)
+    await place(spare)
+    const pause = async (check, added) => {
+      const waiting = check.files.filter((file) => !added.includes(file.path)).map((f) => f.id)
+      // As a restart in the middle of an addition leaves it.
+      await db.query("UPDATE folder_check_files SET state='queued' WHERE id=ANY($1)", [waiting])
+      await db.query(
+        "UPDATE folder_checks SET phase='adding',added_at=coalesce(added_at,now()) WHERE id=$1",
+        [check.id]
+      )
+      const now = await api(`${at}/${check.id}`)
+      assert.deepEqual([now.phase, now.interrupted], ['adding', true])
+      assert.deepEqual([now.progress.added, now.progress.queued], [added.length, waiting.length])
+    }
+    await automatic(true)
+    heard.length = 0
+    let half = await settle((await api(at, { rootId: root })).id, 'review')
+    assert.deepEqual(
+      half.files.filter((file) => file.selected).map((file) => file.path).sort(),
+      [files.calm, files.wanted].sort()
+    )
+    await api(`${at}/${half.id}/add`, { revision: half.revision })
+    half = await settle(half.id, 'added')
+    await play(files.calm, 400)
+    await pause(half, [files.calm, files.wanted])
+    const paused = [await linked(), await wantedNow()]
+    for (let i = 0; i < 3; i++) {
+      const { stays: kept, ...rest } = await api(`${at}/${half.id}/undo`)
+      assert.deepEqual(rest, { remove: 0, restore: 1, files: 1, wanted: 1 })
+      assert.deepEqual(kept.map((title) => [title.title, title.reasons]), [['Marble Static', ['used']]])
+    }
+    assert.deepEqual([await linked(), await wantedNow()], paused)
+    assert.equal((await api(`${at}/${half.id}`)).phase, 'adding')
+    half = await undo(half, 2)
+    assert.deepEqual(await linked(), paused[0].filter((path) => path !== files.wanted))
+    assert.deepEqual(await wantedNow(), [...paused[1], 'Winter Cipher'].sort())
+    assert.equal(half.files.filter((file) => file.state === 'undone').length, 1)
+
+    // Nothing was added yet, so there is nothing to look at and the addition just ends.
+    let empty = await settle((await api(at, { rootId: root })).id, 'review')
+    await pause(empty, [])
+    const untouched = [await linked(), await wantedNow()]
+    empty = await undo(empty)
+    assert.deepEqual([await linked(), await wantedNow()], untouched)
+    assert.ok(!empty.files.some((file) => ['added', 'queued'].includes(file.state)))
+    assert.deepEqual(heard, [], 'Neither undo may search or download')
+    await automatic(false)
     for (const [path, body] of connections) await api(path, { ...body, enabled: false }, 'PUT')
   } finally {
     mock.close()

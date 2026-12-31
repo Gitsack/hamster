@@ -111,8 +111,7 @@ function Setup({
       {list.error && <p role="alert">{list.error.message}</p>}
       {list.data && !list.data.roots.length ? (
         <p>
-          Add a library folder for movies or TV shows in <a href="#/tools/media">Settings</a>{' '}
-          first.
+          Add a library folder for movies or TV shows in <a href="#/tools/media">Settings</a> first.
         </p>
       ) : (
         <form
@@ -272,7 +271,14 @@ function FolderCheck({
       )}
       {!data && !check.error && <p role="status">Loading…</p>}
       {data && !review && (
-        <Working key={data.phase} check={data} act={act} again={restart} writable={writable} />
+        <Working
+          key={data.phase}
+          request={request}
+          check={data}
+          act={act}
+          again={restart}
+          writable={writable}
+        />
       )}
       {review?.phase === 'review' && (
         <ReviewPage
@@ -287,13 +293,7 @@ function FolderCheck({
         />
       )}
       {review?.phase === 'added' && (
-        <Result
-          request={request}
-          writable={writable}
-          review={review}
-          act={act}
-          again={again}
-        />
+        <Result request={request} writable={writable} review={review} act={act} again={again} />
       )}
       {error && <p role="alert">{error}</p>}
     </section>
@@ -303,17 +303,18 @@ function FolderCheck({
 type Act = (action: string, body?: object, method?: string) => Promise<void>
 
 function Working({
+  request,
   check,
   act,
   again,
   writable,
-}: {
+}: Props & {
   check: Check
   act: Act
   again: () => Promise<void>
-  writable: boolean
 }) {
   const heading = useHeading()
+  const [undo, setUndo] = useState(false)
   const { progress } = check
   const [text, done, all] = {
     scanning: ['Reading the folder', 0, 0],
@@ -397,12 +398,27 @@ function Working({
           </button>
         )}
         {check.interrupted && check.phase === 'adding' && (
-          <button disabled={!writable} onClick={() => void act('/undo')}>
+          <button
+            disabled={!writable}
+            onClick={() => (progress?.added ? setUndo(true) : void act('/undo'))}
+          >
             <Undo2 />
-            {progress?.added ? 'Undo what was added' : 'Cancel this addition'}
+            {progress?.added ? 'Undo what was added…' : 'Cancel this addition'}
           </button>
         )}
       </div>
+      {undo && (
+        <Undo
+          request={request}
+          id={check.id}
+          waiting={progress?.queued ?? 0}
+          close={() => setUndo(false)}
+          run={async () => {
+            await act('/undo')
+            setUndo(false)
+          }}
+        />
+      )}
     </>
   )
 }
@@ -1570,19 +1586,27 @@ type UndoPreview = {
 function Undo({
   request,
   id,
+  waiting,
   close,
   run,
 }: {
   request: Api
   id: string
+  /** Files that a paused addition has not reached. It ends even if every added title stays. */
+  waiting?: number
   close: () => void
   run: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
   const preview = useUndoPreview(request, id)
   const data = preview.data
+  const paused = waiting !== undefined
   return (
-    <Dialog title="Undo this addition?" busy={busy} close={close}>
+    <Dialog
+      title={paused ? 'Undo what was added?' : 'Undo this addition?'}
+      busy={busy}
+      close={close}
+    >
       {preview.error && <p role="alert">{preview.error.message}</p>}
       {preview.isPending && <p role="status">Looking at what changed since…</p>}
       {data && (
@@ -1598,11 +1622,17 @@ function Undo({
           <ul className="intake-facts">
             <li>No file is deleted, moved or changed.</li>
             <li>Requests go back to what they were before.</li>
+            {!!waiting && (
+              <li>
+                {count(waiting, 'file')} that {waiting === 1 ? 'is' : 'are'} not added yet{' '}
+                {waiting === 1 ? 'is' : 'are'} left out.
+              </li>
+            )}
           </ul>
           {!!data.wanted && (
             <Why>
               {count(data.wanted, 'earlier request')} will be open again, so Hamster may download
-              {data.wanted === 1 ? ' it' : ' them'}.
+              {data.wanted === 1 ? ' it' : ' them'} automatically.
             </Why>
           )}
           {!!data.stays.length && (
@@ -1620,13 +1650,17 @@ function Undo({
         <button
           type="button"
           className="primary"
-          disabled={busy || !data?.files}
+          disabled={busy || !data || (!data.files && !paused)}
           onClick={() => {
             setBusy(true)
             void run()
           }}
         >
-          {busy ? 'Undoing…' : 'Undo ' + count(data?.files ?? 0, 'file')}
+          {busy
+            ? 'Undoing…'
+            : paused && data && !data.files
+              ? 'Stop this addition'
+              : 'Undo ' + count(data?.files ?? 0, 'file')}
         </button>
       </footer>
     </Dialog>
