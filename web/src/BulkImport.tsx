@@ -253,6 +253,19 @@ function FolderCheck({
     await check.refetch()
   }
 
+  /** An undo without a saved confirmation. It ends here, and the rest needs a new one. */
+  async function lookAgain() {
+    setError('')
+    try {
+      await request(path + '/continue', {})
+      await check.refetch()
+      setUndo({ notice: '' })
+    } catch (e) {
+      setError(message(e))
+      await check.refetch()
+    }
+  }
+
   /** A new check of the same folder. It replaces an open one. */
   async function restart() {
     setError('')
@@ -295,6 +308,7 @@ function FolderCheck({
           again={restart}
           undo={() => setUndo({ notice: '' })}
           cancel={cancel}
+          lookAgain={lookAgain}
           writable={writable}
         />
       )}
@@ -346,6 +360,7 @@ function Working({
   again,
   undo,
   cancel,
+  lookAgain,
   writable,
 }: {
   check: Check
@@ -353,6 +368,7 @@ function Working({
   again: () => Promise<void>
   undo: () => void
   cancel: () => Promise<void>
+  lookAgain: () => Promise<void>
   writable: boolean
 }) {
   const heading = useHeading()
@@ -390,7 +406,12 @@ function Working({
           ? `${done.toLocaleString()} of ${all.toLocaleString()}${check.phase === 'adding' ? ' files done' : ''}`
           : count(progress?.files ?? 0, 'file') + ' found'}
       </p>
-      {check.interrupted && check.offline ? (
+      {check.unconfirmed ? (
+        <p>
+          An older version started this undo and did not save what was confirmed. What it undid
+          stays undone. The rest stays in your library until you confirm a new summary.
+        </p>
+      ) : check.interrupted && check.offline ? (
         <Recovery check={check} />
       ) : incomplete ? (
         <ul className="intake-facts">
@@ -422,7 +443,13 @@ function Working({
         </p>
       )}
       <div className="import-buttons intake-start">
-        {check.interrupted && (
+        {check.unconfirmed && (
+          <button className="primary" disabled={!writable} onClick={() => void lookAgain()}>
+            <Undo2 />
+            Review what is left…
+          </button>
+        )}
+        {check.interrupted && !check.unconfirmed && (
           <button className="primary" disabled={!writable} onClick={() => void act('/continue')}>
             <RefreshCw />
             Continue

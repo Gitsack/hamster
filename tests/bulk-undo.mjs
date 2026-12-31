@@ -921,7 +921,7 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
     partial = await undo(partial)
     assert.equal(await idOf('tv_shows', 'Quiet Ferry'), undefined)
 
-    // Half an addition, used and then undone. An interrupted undo goes on where it stopped.
+    // Half an addition, used and then undone. An undo without a saved confirmation ends.
     const waiting = await settle((await api(at, { rootId: root })).id, 'review')
     await place(files.wanted, 'another file')
     await api(`${at}/${waiting.id}/add`, { revision: waiting.revision })
@@ -934,6 +934,8 @@ export async function checkBulkUndo(api, db, env, viewer, admin) {
     assert.equal((await api(`${at}/${last.id}`)).interrupted, true)
     await Promise.all([1, 2].map(() => api(`${at}/${last.id}/continue`, {})))
     last = await settle(last.id, 'added')
+    assert.deepEqual(await linked(), before)
+    last = await undo(last, 2)
     assert.deepEqual(await stays(last), { 'Quiet Ferry': 'used' })
     assert.deepEqual(
       await linked(),

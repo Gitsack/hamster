@@ -102,10 +102,10 @@ export async function checkUndoPreview(api, db, env, password) {
     RAISE EXCEPTION 'invented fault'; END $$`)
   await db.query(`CREATE FUNCTION hold_addition() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
     PERFORM pg_advisory_xact_lock(4245); RETURN NEW; END $$`)
-  const on = (what, path) =>
+  const on = (what, path, event = 'INSERT') =>
     db.query(
-      `CREATE TRIGGER fault BEFORE INSERT ON movie_files FOR EACH ROW
-       WHEN (NEW.relative_path LIKE '${path}') EXECUTE FUNCTION ${what}_addition()`
+      `CREATE TRIGGER fault BEFORE ${event} ON movie_files FOR EACH ROW
+       WHEN (${event === 'INSERT' ? 'NEW' : 'OLD'}.relative_path LIKE '${path}') EXECUTE FUNCTION ${what}_addition()`
     )
   const off = () => db.query('DROP TRIGGER fault ON movie_files')
   /** An addition that really stopped, before the requested film or before any. */
@@ -153,20 +153,20 @@ export async function checkUndoPreview(api, db, env, password) {
       [now.files, now.remove, now.restore, now.wanted, now.waiting, now.paused],
       [2, 1, 1, 1, 0, false]
     )
+    // It stops before the last film. What was to stay stays, although nobody uses it by then.
+    await on('break', harvest.path, 'DELETE')
     await Promise.all([confirm(id, now.revision), confirm(id, now.revision, 200, second)])
-    await settle(id)
+    const half = await until(id, (check) => check.interrupted)
+    await off()
+    assert.deepEqual([half.phase, half.unconfirmed], ['undoing', false])
+    await forget()
+    await goOn(id)
     assert.deepEqual([await linked(), await wanted()], [paths([anchor]), ['Plain Harvest']])
     // Sent again after a lost answer, it is still the same undo. An older one is refused.
-    await forget()
     await confirm(id, now.revision)
     await confirm(id, old.revision, 409)
     await sleep(100)
     assert.deepEqual(await linked(), paths([anchor]), 'A retry must not undo what stayed')
-    // A restart in the middle of the undo. What was to stay stays, although nobody uses it now.
-    await db.query("UPDATE folder_checks SET phase='undoing' WHERE id=$1", [id])
-    assert.equal((await api(`${at}/${id}`)).interrupted, true)
-    await goOn(id)
-    assert.deepEqual(await linked(), paths([anchor]), 'A continued undo must not go further')
     await reset(id)
 
     // The other one continues at this moment.

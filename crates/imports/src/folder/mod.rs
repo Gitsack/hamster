@@ -73,6 +73,13 @@ struct Check {
     confirmed: Option<undo::Confirmed>,
 }
 
+impl Check {
+    /// An undo that stopped, and nobody saved what it was confirmed for. It must not go on.
+    fn unconfirmed(&self) -> bool {
+        self.phase == "undoing" && self.confirmed.as_ref().is_none_or(|c| c.titles.is_none())
+    }
+}
+
 fn table_missing(e: sqlx::Error) -> Error {
     if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("42P01") {
         return fail(
@@ -81,6 +88,26 @@ fn table_missing(e: sqlx::Error) -> Error {
         );
     }
     db(e)
+}
+
+/// Drafts of this feature were tried on databases before it was released. Those lack columns
+/// that say what may be undone, so nothing goes on there until they are upgraded.
+fn draft() -> Error {
+    fail(
+        StatusCode::CONFLICT,
+        "This database comes from an earlier test build and needs a small upgrade before folders can be added or undone. Nothing was changed. See docs/upgrade-draft-folder-checks.md in the Hamster repository.",
+    )
+}
+
+async fn upgraded(conn: &mut PgConnection) -> Result<(), Error> {
+    let missing: bool = sqlx::query_scalar(
+        "SELECT to_regclass('public.folder_checks') IS NOT NULL AND 2<>(SELECT count(*) FROM pg_attribute
+            WHERE attrelid=to_regclass('public.folder_checks') AND attname IN ('offline','confirmed') AND NOT attisdropped)",
+    )
+    .fetch_one(conn)
+    .await
+    .map_err(db)?;
+    if missing { Err(draft()) } else { Ok(()) }
 }
 
 fn decode<T: serde::de::DeserializeOwned>(rows: Vec<Value>) -> Result<Vec<T>, Error> {
@@ -102,7 +129,7 @@ async fn load(conn: &mut PgConnection, id: Uuid, lock: bool) -> Result<Check, Er
         "SELECT to_jsonb(c) FROM folder_checks c WHERE id=$1{}",
         if lock { " FOR UPDATE" } else { "" }
     );
-    let row = sqlx::query_scalar(&sql)
+    let row: Value = sqlx::query_scalar(&sql)
         .bind(id)
         .fetch_optional(conn)
         .await
@@ -113,6 +140,12 @@ async fn load(conn: &mut PgConnection, id: Uuid, lock: bool) -> Result<Check, Er
                 "This check no longer exists. Check the folder again.",
             )
         })?;
+    if ["offline", "confirmed"]
+        .iter()
+        .any(|key| row.get(key).is_none())
+    {
+        return Err(draft());
+    }
     Ok(decode(vec![row])?.remove(0))
 }
 
@@ -196,12 +229,14 @@ fn summary(check: &Check) -> Value {
         "phase":check.phase,"registered":check.registered,"skipped":check.skipped,
         "partial":check.partial,"error":check.error,"position":check.position,
         "interrupted":busy && !running(check.id),"offline":check.offline,"undoneAt":check.undone_at,
+        "unconfirmed":check.unconfirmed() && !running(check.id),
     })
 }
 
 /// Folders that can be checked, and earlier checks.
 async fn list(State(pool): State<PgPool>, Extension(user): Extension<User>) -> Reply {
     let base = access(&user)?;
+    upgraded(&mut *pool.acquire().await.map_err(db)?).await?;
     let roots = sqlx::query_as::<_, (Uuid, String, String, Option<String>)>(
         "SELECT id,name,path,media_type FROM root_folders
          WHERE media_type IS NULL OR media_type IN ('movies','tv') ORDER BY name,id",
@@ -261,6 +296,7 @@ async fn start(
 ) -> Reply {
     let base = access(&user)?;
     let mut tx = pool.begin().await.map_err(db)?;
+    upgraded(&mut tx).await?;
     let (name, path, media) = sqlx::query_as::<_, (String, String, Option<String>)>(
         "SELECT name,path,media_type FROM root_folders
          WHERE id=$1 AND (media_type IS NULL OR media_type IN ('movies','tv')) FOR UPDATE",
@@ -432,6 +468,16 @@ async fn proceed(
     let mut tx = pool.begin().await.map_err(db)?;
     let check = load(&mut tx, id, true).await?;
     if check.phase == "added" {
+        return Ok(Json(json!({"id":id})));
+    }
+    if check.unconfirmed() && !running(id) {
+        // What was undone stays undone. The rest is an addition again, with its own summary.
+        sqlx::query("UPDATE folder_checks SET phase='added',error=NULL,offline=false WHERE id=$1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         return Ok(Json(json!({"id":id})));
     }
     if check.phase == "review" {
@@ -773,7 +819,10 @@ async fn undo(
     let again = input.revision.is_some()
         && input.revision.as_ref() == check.confirmed.as_ref().map(|c| &c.revision);
     match check.phase.as_str() {
-        "undoing" => return Ok(Json(json!({"id":id}))),
+        // Not what an older build left without a confirmation. That needs one now.
+        "undoing" if running(id) || !check.unconfirmed() => {
+            return Ok(Json(json!({"id":id})));
+        }
         "adding" | "added" if again => return Ok(Json(json!({"id":id}))),
         "adding" if running(id) => {
             return Err(fail(
@@ -782,7 +831,7 @@ async fn undo(
             ));
         }
         // An interrupted addition can be undone as far as it got.
-        "adding" | "added" => (),
+        "adding" | "added" | "undoing" => (),
         _ => {
             return Err(fail(
                 StatusCode::CONFLICT,

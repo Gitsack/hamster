@@ -220,7 +220,8 @@ async fn reasons(
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Confirmed {
     pub revision: String,
-    titles: Vec<Uuid>,
+    /// Gone once the undo is done. They say nothing about a later one.
+    pub titles: Option<Vec<Uuid>>,
 }
 
 /// What an undo would do right now.
@@ -245,7 +246,7 @@ impl Seen {
     pub fn confirmed(&self) -> Confirmed {
         Confirmed {
             revision: self.revision.clone(),
-            titles: self.goes.clone(),
+            titles: Some(self.goes.clone()),
         }
     }
     pub fn body(&self, check: &Check) -> Value {
@@ -308,12 +309,13 @@ pub(super) async fn look(conn: &mut PgConnection, check: &Check) -> Result<Seen,
 }
 
 pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
+    let Some(confirmed) = check.confirmed.as_ref().and_then(|c| c.titles.as_ref()) else {
+        return advance(pool, check.id, "added").await;
+    };
     let titles = grouped(added(&mut *pool.acquire().await.map_err(db)?, check.id).await?);
     for title in titles {
         // Shown as staying, so it stays even if nothing holds it any more.
-        if let Some(confirmed) = &check.confirmed
-            && !confirmed.titles.contains(&title.library_id)
-        {
+        if !confirmed.contains(&title.library_id) {
             continue;
         }
         let mut tries = 0;
@@ -325,11 +327,13 @@ pub(super) async fn run(pool: &PgPool, check: &Check) -> Result<(), Error> {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
-    sqlx::query("UPDATE folder_checks SET undone_at=now() WHERE id=$1")
-        .bind(check.id)
-        .execute(pool)
-        .await
-        .map_err(db)?;
+    sqlx::query(
+        "UPDATE folder_checks SET undone_at=now(),confirmed=confirmed-'titles' WHERE id=$1",
+    )
+    .bind(check.id)
+    .execute(pool)
+    .await
+    .map_err(db)?;
     advance(pool, check.id, "added").await
 }
 

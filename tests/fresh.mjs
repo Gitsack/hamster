@@ -12,6 +12,7 @@ import { checkListUndo } from './list-undo.mjs'
 import { checkIdLookups } from './id-lookups.mjs'
 import { checkKeptImports } from './kept-imports.mjs'
 import { checkUndoPreview } from './undo-preview.mjs'
+import { checkDraftUpgrade } from './draft-upgrade.mjs'
 import { checkFolderRecovery } from './folder-recovery.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -559,6 +560,7 @@ try {
     await checkIdLookups(api, fixtures, env)
     await checkKeptImports(api, fixtures, env)
     await checkUndoPreview(api, fixtures, env, password)
+    await checkDraftUpgrade(binary, db, env, url, password)
     await checkFolderRecovery(api, fixtures, env, restart)
   } finally {
     await fixtures.end()

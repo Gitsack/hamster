@@ -7,7 +7,7 @@ def check_undo_paused(page):
     kept = dict(section='movies', id='x', title='Brass Weather', year=2009, files=1, reasons=['used', 'requested'])
     progress, preview, phase, polls, sent, looked = {}, {}, ['adding'], [0], [], []
     stale = 'The addition or its titles changed in the meantime, so nothing was undone.'
-    meanwhile = []
+    meanwhile, old = [], []
 
     def start(added, **more):
         progress.update(files=6, titles=5, lookedUp=5, queued=6 - added, done=added, added=added, failed=0)
@@ -30,15 +30,19 @@ def check_undo_paused(page):
         elif path == 'imports/folders':
             data = dict(id='c1')
         elif path == 'imports/folders/c1':
-            if phase[0] == 'undoing':
+            if phase[0] == 'undoing' and not old:
                 polls[0] += 1
                 phase[0] = 'added' if polls[0] > 1 else 'undoing'
             paused = phase[0] == 'adding'
             data = dict(id='c1', root='Old collection', path='/media/old', phase=phase[0], registered=0, skipped=0, partial=False,
-                        error='The library storage is not responding.' if paused else None, interrupted=paused, offline=paused,
+                        error='The library storage is not responding.' if paused else None, interrupted=paused or bool(old), offline=paused,
+                        unconfirmed=bool(old),
                         undoneAt=None if paused else '2026-01-01T00:00:00Z', progress=progress, titles=[], files=[], revision='1',
                         lookup=True, unproven=False, totals=dict(files=0, selected=0, movies=0, episodes=0, newMovies=0, newShows=0,
                                                                filled=0, requested=0, downloading=0, upgrades=0, open=0))
+        elif path == 'imports/folders/c1/continue' and old:
+            old.clear()
+            phase[0], data = 'added', dict(id='c1')
         elif path == 'imports/folders/c1/undo' and method == 'GET':
             looked.append(path)
             data = preview
@@ -51,11 +55,11 @@ def check_undo_paused(page):
             return route.fallback()
         route.fulfill(json=data)
 
-    def paused(name):
+    def paused(name, heading='Paused'):
         page.goto(f'http://127.0.0.1:43337/?qa=undo-paused-{name}#/tools/imports')
         page.get_by_role('button', name='Add a folder', exact=True).click()
         page.get_by_role('button', name='Check folder').click()
-        page.get_by_role('heading', name='Paused: Old collection').wait_for()
+        page.get_by_role('heading', name=heading + ': Old collection').wait_for()
         sent.clear()
 
     undo = lambda revision: ('POST', 'imports/folders/c1/undo', revision)
@@ -163,5 +167,26 @@ def check_undo_paused(page):
         dialog.get_by_role('button', name='Undo 6 files').click()
         dialog.wait_for(state='detached')
         assert sent == [undo(None), undo('second')], sent
+
+        # An undo from an older build, without a saved confirmation, does not simply go on.
+        for leave in (True, False):
+            start(4, remove=1, files=1, stays=[kept], waiting=0, paused=False)
+            phase[0] = 'undoing'
+            old.append(True)
+            paused('older-kept' if leave else 'older-undone', 'Interrupted')
+            page.get_by_text('did not save what was confirmed').wait_for()
+            assert not page.get_by_role('button', name='Continue', exact=True).count()
+            for width, scheme in ((320, 'dark'), (1280, 'light')):
+                page.set_viewport_size(dict(width=width, height=844))
+                page.emulate_media(color_scheme=scheme)
+                assert page.evaluate('document.body.scrollWidth <= innerWidth'), width
+            page.get_by_role('button', name='Review what is left').click()
+            dialog.get_by_text('Brass Weather (2009)').wait_for()
+            asked = [('POST', 'imports/folders/c1/continue')]
+            assert sent == asked, sent
+            dialog.get_by_role('button', name='Keep everything' if leave else 'Undo 1 file').click()
+            dialog.wait_for(state='detached')
+            page.get_by_role('button', name='Check folder again').wait_for()
+            assert sent == (asked if leave else asked + [undo('first')]), sent
     finally:
         page.unroute('**/api/v1/**', mock)

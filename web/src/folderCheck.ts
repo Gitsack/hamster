@@ -71,6 +71,8 @@ export type Summary = {
   offline: boolean
   /** The last undo. What is still added was used or changed before it. */
   undoneAt: string | null
+  /** An undo stopped, and an older build did not save what it was confirmed for. */
+  unconfirmed?: boolean
 }
 export type Check = Summary &
   Partial<Change> & {
