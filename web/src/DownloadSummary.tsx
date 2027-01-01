@@ -102,7 +102,7 @@ export function DownloadSummary({
             </p>
           )}
           {activity.importing > 0 && (
-            <a href="#/tools/activity/importing">{activity.importing} importing</a>
+            <a href="#/tools/activity">{activity.importing} importing</a>
           )}
           {alerts && activity.failed > 0 && (
             <a className="attention" href="#/tools/activity/failed?severity=attention">
@@ -115,7 +115,7 @@ export function DownloadSummary({
             </a>
           )}
           {alerts && activity.stuckImporting > 0 && (
-            <a className="attention" href="#/tools/activity/importing">
+            <a className="attention" href="#/tools/activity">
               {activity.stuckImporting} stuck importing
             </a>
           )}

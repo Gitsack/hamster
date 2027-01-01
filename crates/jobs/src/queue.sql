@@ -15,7 +15,7 @@ SELECT (SELECT count(*) FROM filtered),coalesce(json_agg(json_build_object(
     'downloadClient',coalesce(c.name,'Unknown'),'clientType',CASE WHEN c.enabled AND d.external_id IS NOT NULL THEN c.type END,
     'startedAt',d.started_at,'createdAt',d.created_at,'completedAt',d.completed_at,'updatedAt',d.updated_at,
     'severity',d.severity,'stuck',d.stuck,'stalled',d.stalled,'idleSeconds',CASE WHEN d.stalled THEN d.nzb_info->'idle'->'seconds' END,
-    'stallHint',CASE WHEN d.stalled THEN d.nzb_info->>'hint' END,'replacing',coalesce((d.nzb_info->>'replacing')::float8>extract(epoch FROM now())-600,false),'recovery',d.nzb_info->'recovery',
+    'stallHint',CASE WHEN d.stalled THEN d.nzb_info->>'hint' END,'replacing',coalesce((d.nzb_info->>'replacing')::float8>extract(epoch FROM now())-600,false),'recovery',d.nzb_info->'recovery','import',CASE WHEN d.status='importing' THEN d.nzb_info->'import' END,
     'errorMessage',d.error_message,'outputPath',d.output_path
 ) ORDER BY CASE WHEN $3 THEN d.created_at END ASC,
     CASE WHEN NOT $3 THEN coalesce(d.completed_at,d.updated_at,d.started_at,d.created_at) END DESC,d.id),'[]'::json)
