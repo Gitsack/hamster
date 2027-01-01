@@ -3,6 +3,11 @@
 ## [2.5.1](https://github.com/Gitsack/hamster/compare/hamster-v2.5.0...hamster-v2.5.1) (2026-12-31)
 
 
+### Features
+
+* import download folders from the queue and simplify Activity ([0700f56](https://github.com/Gitsack/hamster/commit/0700f568ac07d8a7229fb581e509ecb808bd031b))
+
+
 ### Bug Fixes
 
 * **web:** make small controls easier to tap on phones ([#202](https://github.com/Gitsack/hamster/issues/202)) ([479a08c](https://github.com/Gitsack/hamster/commit/479a08cef394617f8e4e2d086e24d7f009e35609))
