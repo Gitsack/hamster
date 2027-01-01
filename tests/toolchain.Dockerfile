@@ -17,3 +17,8 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && rustup component add rustfmt clippy \
  && mkdir -m 1777 /cargo && chmod -R a+rwX /usr/local/cargo /usr/local/rustup
 ENV PATH=/opt/browser/bin:$PATH CHROMIUM_PATH=/usr/bin/chromium-headless-shell HAMSTER_BROWSER_TEST=1
+
+# scripts/test.sh passes the host UID and GID. Direct runs should also avoid
+# leaving root-owned build output in a mounted checkout.
+ENV HOME=/tmp CARGO_HOME=/cargo
+USER 1000:1000

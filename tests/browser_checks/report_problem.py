@@ -1,6 +1,7 @@
 import io
 import wave
 
+from browser_helpers import wait_shown
 from epub_helpers import BOOK, VISIBLE, EpubLibrary, reader_of
 from player_helpers import ranged, saved_queue
 
@@ -148,7 +149,7 @@ def check_report_problem(page):
         for width in (320,390,1280):
             page.set_viewport_size(dict(width=width,height=845))
             page.goto(base+'admin'+str(width)+'#/tools/activity/reports')
-            rows.first.wait_for()
+            wait_shown(rows.first)
             assert rows.count()==2
             fits()
         page.locator('.desktop-sidebar .open-reports').get_by_text('2').wait_for()

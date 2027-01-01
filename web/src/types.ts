@@ -32,6 +32,8 @@ export type User = {
   fullName: string | null
   isAdmin: boolean
   localAccess?: boolean
+  /** Names this sign-in. Requests carry it, so they never act for whoever signs in next. */
+  session?: string
 }
 export type LibraryItem = {
   tmdbId?: number | string | null
