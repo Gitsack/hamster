@@ -40,7 +40,7 @@ def check_tap_targets(page):
                          for n, key in enumerate(('movies', 'tvshows', 'albums', 'books'))},
                 recent=[dict(row, art=None, imported=now) for row in movies],
                 clients=0, indexers=0, prowlarr=False, stuck=[]),
-            'activity/counts': dict(active=5, importing=1, failed=1, stalled=1, failedRoutine=1, archived=0,
+            'activity/counts': dict(active=5, importing=2, failed=4, stalled=1, failedRoutine=1, archived=0,
                                     stuckImporting=1, unmatchedPending=2,
                                     unreachable=[dict(id='c', name='Backup', type='sabnzbd')]),
             'queue': queue,
@@ -98,7 +98,6 @@ def check_tap_targets(page):
         '#/tools/missing': '.wanted-row',
         '#/tools/activity': '.activity-manage',
         '#/tools/activity/failed': '.activity-transfer',
-        '#/tools/activity/importing': '.activity-transfer',
         '#/tools/activity/history': '.activity-transfer',
     }
     state = page.context.storage_state()
@@ -143,8 +142,8 @@ def check_tap_targets(page):
         with phone.expect_response('**/queue/d1/pause'):
             tap(row.get_by_role('button', name='Pause Harbor Lights'), 43)
         assert [w for w in writes if w[1] != 'queue/refresh'] == [('POST', 'queue/d1/pause')], writes
-        tap(phone.get_by_role('link', name='All errors'), 30)
-        phone.wait_for_function("location.hash === '#/tools/activity/failed?severity=attention'")
+        tap(phone.get_by_role('link', name='All 4 failed'), 30)
+        phone.wait_for_function("location.hash === '#/tools/activity/failed'")
         for link, below_top, target in (('> div > div a', 1, '#/tools/missing'), ('> div > a', -12, '#/tvshows')):
             phone.goto(root + f'?qa=tap-shelf-{width}-{below_top}#/')
             shelf = phone.locator('.home-shelf').nth(1).locator(link)

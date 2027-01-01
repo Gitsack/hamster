@@ -197,7 +197,7 @@ export default function PackImport({ initial, request, close, folders }: Props) 
         <h2>Match a download folder</h2>
         <button disabled={busy} onClick={close}>
           <ArrowLeft />
-          Downloads
+          Back
         </button>
       </div>
       {!review ? (

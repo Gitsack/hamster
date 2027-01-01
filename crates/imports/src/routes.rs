@@ -25,27 +25,130 @@ pub fn router() -> Router<PgPool> {
         .route("/files/scan-all-stream", post(stream))
         .route("/queue/{id}/import", post(import))
         .route("/queue/{id}/retry", post(import))
+        .route("/queue/{id}/files", get(contents))
+        .route("/queue/{id}/dismiss", post(dismiss))
+}
+
+#[derive(Deserialize, Default)]
+struct Choice {
+    /// Relative to the download root, as listed by `/queue/{id}/files`.
+    path: Option<String>,
 }
 
 async fn import(
     State(pool): State<PgPool>,
     Extension(user): Extension<User>,
     Param(id): Param<Uuid>,
+    body: axum::body::Bytes,
 ) -> Reply {
     let media = access(&user)?;
     let downloads = root("HAMSTER_DOWNLOAD_ROOT")?;
-    let copied =
-        tokio::spawn(async move { automatic::attempt(&pool, &downloads, &media, id).await })
-            .await
-            .map_err(internal)??;
-    if !copied {
-        return Err(fail(
+    let choice = if body.is_empty() {
+        Choice::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| fail(StatusCode::BAD_REQUEST, "Choose a file of this download."))?
+    };
+    let choice = choice.path.map(|path| downloads.join(path));
+    // Finish the copy if the browser disconnects.
+    let outcome = tokio::spawn(async move {
+        let result = automatic::attempt(&pool, &downloads, &media, id, choice.as_deref()).await;
+        if let Ok(automatic::Outcome::Waiting(why)) = &result {
+            automatic::explain(&pool, id, why).await;
+        }
+        result
+    })
+    .await
+    .map_err(internal)??;
+    if let automatic::Outcome::Waiting(why) = outcome {
+        return Err((
             StatusCode::CONFLICT,
-            "No safe single-file match. Wait for the transfer to settle or review the file manually.",
+            Json(json!({"error":why.message,"code":why.code})),
         ));
     }
     Ok(Json(
-        json!({"success":true,"filesImported":1,"errors":[],"message":"Imported one file."}),
+        json!({"success":true,"filesImported":1,"errors":[],"message":"Imported into your library."}),
+    ))
+}
+
+/// The files of one waiting download, for choosing by hand.
+async fn contents(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Param(id): Param<Uuid>,
+) -> Reply {
+    if !user.is_admin {
+        return Err(fail(
+            StatusCode::FORBIDDEN,
+            "Administrator access required.",
+        ));
+    }
+    let base = root("HAMSTER_DOWNLOAD_ROOT")?;
+    let row = automatic::ready(&mut *pool.acquire().await.map_err(db)?, id).await?;
+    let Some((row, kind)) = row.and_then(|row| row.kind().map(|kind| (row, kind))) else {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "This download cannot be imported file by file right now.",
+        ));
+    };
+    let output = PathBuf::from(row.output_path.trim_end_matches('/'));
+    if !output.starts_with(&base) || output == base {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "The files are outside the download folder.",
+        ));
+    }
+    let folder = output.clone();
+    let task = tokio::task::spawn_blocking(move || release::files(&folder, kind));
+    let files = tokio::time::timeout(Duration::from_secs(8), task)
+        .await
+        .map_err(|_| fail(StatusCode::GATEWAY_TIMEOUT, "Storage did not respond."))?
+        .map_err(internal)?
+        .map_err(file_error)?;
+    let main = release::main_file(&files, &output, &row.title);
+    let mut list: Vec<_> = files
+        .iter()
+        .filter_map(|file| {
+            let inner = file.path.strip_prefix(&output).ok()?.to_str()?;
+            Some(json!({
+                "path":file.path.strip_prefix(&base).ok()?.to_str()?,
+                "name":if inner.is_empty(){file.path.file_name()?.to_str()?}else{inner},
+                "size":file.bytes,
+                "suggested":main.contains(&file),
+            }))
+        })
+        .collect();
+    list.sort_by_key(|f| std::cmp::Reverse(f["size"].as_u64()));
+    list.truncate(200);
+    Ok(Json(json!({"files":list})))
+}
+
+/// Take a download off the waiting list. Files stay where they are.
+async fn dismiss(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Param(id): Param<Uuid>,
+) -> Reply {
+    access(&user)?;
+    let changed = sqlx::query(
+        "WITH gone AS (UPDATE downloads SET status='failed',error_message='Not imported. Removed from the queue by an administrator.',updated_at=now(),
+            nzb_info=(CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info ELSE '{}'::jsonb END)-'import'||'{\"archivedFailure\":true}'::jsonb
+            WHERE id=$1 AND status='importing' RETURNING *)
+         INSERT INTO history(event_type,source_title,download_id,movie_id,tv_show_id,episode_id,album_id,book_id,data,created_at)
+         SELECT 'import_failed',title,id,movie_id,tv_show_id,episode_id,album_id,book_id,jsonb_build_object('error',error_message),now() FROM gone",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .map_err(db)?;
+    if changed.rows_affected() == 0 {
+        return Err(fail(
+            StatusCode::CONFLICT,
+            "This download is no longer waiting for import.",
+        ));
+    }
+    Ok(Json(
+        json!({"message":"Removed from the queue. Its files were kept."}),
     ))
 }
 
