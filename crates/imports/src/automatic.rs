@@ -1,6 +1,7 @@
 //! Opt-in import of finished downloads. No inference from global search results.
 use super::*;
 use hamster_titles::Identity;
+use sqlx::Connection;
 
 const LOCK: i64 = 0x48616d496d707274;
 
@@ -122,6 +123,13 @@ fn settling() -> Result<Outcome, Error> {
     )
 }
 
+fn busy() -> Result<Outcome, Error> {
+    wait(
+        "busy",
+        "Another import is running. This one can start when it is done.",
+    )
+}
+
 /// Keep the reason with the download so the queue can show it.
 pub(super) async fn explain(pool: &PgPool, id: Uuid, why: &Waiting) {
     if why.code == "busy" {
@@ -226,16 +234,28 @@ pub(super) async fn attempt(
     // A file an administrator picked from this download. It skips the name check only.
     choice: Option<&Path>,
 ) -> Result<Outcome, Error> {
-    let busy = || {
-        wait(
-            "busy",
-            "Another import is running. This one can start when it is done.",
-        )
-    };
     let Ok(_permit) = COPY.try_acquire() else {
         return busy();
     };
-    let mut tx = pool.begin().await.map_err(db)?;
+    let mut conn = pool.acquire().await.map_err(db)?;
+    let tx = conn.begin().await.map_err(db)?;
+    let outcome = locked(pool, tx, downloads, media, id, choice).await;
+    // Dropping a transaction only queues its rollback. Finish it here, or the next import
+    // can still find the locks of this one.
+    if let Err(error) = conn.ping().await {
+        let _ = db(error);
+    }
+    outcome
+}
+
+async fn locked(
+    pool: &PgPool,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    downloads: &Path,
+    media: &Path,
+    id: Uuid,
+    choice: Option<&Path>,
+) -> Result<Outcome, Error> {
     let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
         .bind(LOCK)
         .fetch_one(&mut *tx)
@@ -721,7 +741,11 @@ async fn client_folders() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(code(&run(jobs[2], Some(foreign)).await), "exists");
+    // Each attempt releases its locks before it returns, so the next one never finds them.
+    for _ in 0..50 {
+        let outcome = run(jobs[2], Some(foreign.clone())).await;
+        assert_eq!(code(&outcome), "exists");
+    }
     assert_eq!(code(&run(jobs[0], None).await), "gone");
 
     sqlx::query("DELETE FROM downloads WHERE id=ANY($1)")
