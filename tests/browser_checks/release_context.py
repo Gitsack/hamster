@@ -101,6 +101,7 @@ def check_release_context(page):
         page.set_viewport_size(dict(width=width, height=height))
         page.emulate_media(color_scheme=theme)
         page.goto(BASE + f'?qa=release-context-{width}-{height}#/tools/activity/failed')
+        page.get_by_role('button', name='Details for ' + LONG).click()
         page.get_by_role('button', name='Choose a release · ' + LONG).click()
         expect(text('S01E02'), name('S01E02', 'SINGLE'))
         tab_to_confirm()
@@ -135,6 +136,7 @@ def check_release_context(page):
         assert not sends.count()
         page.keyboard.press('Escape')
 
+        page.get_by_role('button', name='Details for River', exact=True).click()
         page.get_by_role('button', name='Choose a release · River', exact=True).click()
         expect('Sends Web 1080p · …H264-FILM to Attic', 'River.2024.1080p.WEB-DL.H264-FILM')
         page.keyboard.press('Escape')

@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from browser_helpers import wait_shown
+
 FIXTURE = Path(__file__).parent / 'epub' / 'book'
 BOOK = '00000000-0000-0000-0000-0000000000e1'
 FILE = '00000000-0000-0000-0000-0000000000f1'
@@ -90,7 +92,7 @@ VISIBLE = r"""() => {
 
 def reader_of(page):
     reader = page.locator('dialog.reader')
-    reader.locator('.reader-text[aria-busy=false]').wait_for()
+    wait_shown(reader.locator('.reader-text[aria-busy=false]'))
     return reader
 
 def chapter(page, name):

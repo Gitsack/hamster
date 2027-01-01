@@ -66,15 +66,16 @@ def check_release_episode(page):
         page.set_viewport_size(dict(width=width, height=844))
         page.goto(BASE + f'?qa=release-episode-{width}#/tools/activity/failed')
         choose = page.get_by_role('button', name='Choose a release · Harbor Lights · S01E02 · Return', exact=True)
+        for title in ('Harbor Lights · S01E02 · Return', 'Silver Coast'):
+            page.get_by_role('button', name='Details for ' + title, exact=True).click()
         choose.wait_for()
         # Voice control matches what is shown, so every name starts with it.
-        for button in (choose, page.get_by_role('button', name='Find releases · Silver Coast', exact=True)):
-            # On a phone the second one is only an icon.
+        for button in (choose, page.get_by_role('button', name='Choose a release · Silver Coast', exact=True)):
             shown = button.inner_text().strip()
-            assert shown or width == 390, width
+            assert shown, width
             assert button.get_attribute('aria-label').startswith(shown), shown
         assert choose.inner_text() == 'Choose a release'
-        page.locator('.activity-transfer').filter(has_text='Harbor Lights').locator('.activity-swap').focus()
+        page.get_by_role('button', name='Details for Harbor Lights · S01E02 · Return', exact=True).focus()
         page.keyboard.press('Tab')
         assert choose.evaluate('e => e === document.activeElement && e.matches(":focus-visible")')
         page.keyboard.press('Enter')

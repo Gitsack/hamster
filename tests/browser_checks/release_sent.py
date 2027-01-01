@@ -100,6 +100,7 @@ def check_release_sent(page):
         page.set_viewport_size(dict(width=width, height=height))
         page.emulate_media(color_scheme=theme)
         page.goto(BASE + f'?qa=release-sent-{width}#/tools/activity/failed')
+        page.get_by_role('button', name='Details for Harbor Lights · S01E02 · Back', exact=True).click()
         for tab in (best, listed):
             def start():
                 sent.clear()
