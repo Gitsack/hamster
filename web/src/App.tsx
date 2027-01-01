@@ -7,6 +7,8 @@ import { toggleRange } from './selection'
 import { DownloadIndicator } from './DownloadSummary'
 import { CoverAction } from './CoverAction'
 import { formatDate } from './formatDate'
+import { LoadFailure, useLoadFailure } from './LoadFailure'
+import { ApiError } from './apiError'
 import { CatalogCover } from './CatalogCover'
 import { useSort } from './useSort'
 import { usePhone } from './usePhone'
@@ -327,7 +329,7 @@ function Login({ login, error }: Pick<Props, 'login' | 'error'>) {
           Password
           <input name="password" type="password" autoComplete="current-password" required />
         </label>
-        {(failure || error) && <p role="alert">{failure || error}</p>}
+        {(failure || error) && <p role="alert">{failure || error?.message}</p>}
         <button className="primary" disabled={busy}>
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
@@ -1613,6 +1615,7 @@ export default function App({
   login,
   logout,
   error,
+  loading,
   refresh,
   detail,
   roots,
@@ -1655,7 +1658,10 @@ export default function App({
     setScanning(false)
     setFailure('')
   }, [user?.id, section, selectedId])
+  const loadFailure = useLoadFailure(section, error, loading, refresh)
+  const refused = loadFailure?.error instanceof ApiError && loadFailure.error.status === 403
   if (!user) return <Login login={login} error={error} />
+  const noun = section === 'tvshows' ? 'TV shows' : sections[section].label.toLowerCase()
   function openNavigation() {
     const panel = drawer.current!
     panel.showModal()
@@ -1772,11 +1778,6 @@ export default function App({
           </header>
           <main className="wrap">
             {failure && <p role="alert">{failure}</p>}
-            {error && (
-              <p role="alert">
-                {error} <button onClick={refresh}>Retry</button>
-              </p>
-            )}
             {(!page || page === 'Missing' || page === 'Tracks') && (
               <LibraryTabs section={section} enabled={enabled} page={page} />
             )}
@@ -1789,18 +1790,29 @@ export default function App({
               />
             ) : page && context ? (
               <ToolPage key={page} page={page} context={context} />
+            ) : loadFailure && !movies?.length ? (
+              // An earlier empty answer proves nothing now, so do not call the library empty.
+              <div className="library-collection">
+                <div className="toolbar">
+                  <Heading section={section} />
+                </div>
+                <LoadFailure noun={noun} {...loadFailure} />
+              </div>
             ) : movies ? (
-              <Collection
-                key={section}
-                movies={movies}
-                section={section}
-                navigate={navigate}
-                views={views.current}
-                onItems={setItems}
-                context={context}
-              />
+              <>
+                {loadFailure && <LoadFailure noun={noun} stale {...loadFailure} />}
+                <Collection
+                  key={section}
+                  movies={movies}
+                  section={section}
+                  navigate={navigate}
+                  views={views.current}
+                  onItems={setItems}
+                  context={context}
+                />
+              </>
             ) : (
-              !error && <p role="status">Loading library…</p>
+              <p role="status">Loading library…</p>
             )}
           </main>
         </div>
@@ -1829,7 +1841,8 @@ export default function App({
           close={() => navigate(section)}
         >
           <Details
-            key={selectedId}
+            // A refusal of the library also reloads open details instead of keeping them.
+            key={selectedId + refused}
             request={api}
             context={context}
             id={selectedId}

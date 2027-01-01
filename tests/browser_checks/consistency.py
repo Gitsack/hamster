@@ -1,5 +1,7 @@
 from urllib.parse import urlparse
 
+from browser_helpers import wait_shown
+
 # The gone and failed titles deliberately answer 404 and 503.
 EXPECTED_ERRORS = [('http://127.0.0.1:43337/api/v1/movies/' + id, status) for id, status in (
     ('00000000-0000-0000-0000-00000000dead', 404), ('00000000-0000-0000-0000-0000000000c2', 503))]
@@ -66,7 +68,7 @@ def check_consistency(page):
         # Browse screens share one left edge, and settings screens another.
         def left(route,selector):
             page.goto(base+'#/'+route)
-            page.locator(selector).first.wait_for()
+            wait_shown(page.locator(selector).first)
             return round(page.locator(selector).first.bounding_box()['x'])
         page.set_viewport_size(dict(width=1920,height=1000))
         browse={left(*at) for at in (('movies','.library-collection'),('tools/discover','.discover'),

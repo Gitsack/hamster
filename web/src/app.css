@@ -3,6 +3,8 @@
   --sans: 'Inter Variable', system-ui, sans-serif;
   --primary: light-dark(#5338df, #978aff);
   --primary-text: light-dark(white, #0e0828);
+  /* Inset for an ::after that grows a small control to a 44px hit area. */
+  --tap: min(0px, (100% - 44px) / 2);
   color-scheme: light dark;
   --bg: light-dark(#fff, #101012);
   --panel: light-dark(#fafafc, #17171a);

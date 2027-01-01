@@ -105,7 +105,9 @@ export type Props = {
   navigate: (section: Section, id?: string) => void
   user: User | null
   movies?: LibraryItem[]
-  error?: string
+  error: Error | null
+  /** The library list is being fetched, for the first time or again. */
+  loading: boolean
   login: (email: string, password: string) => Promise<void>
   logout: () => Promise<void>
   refresh: () => void

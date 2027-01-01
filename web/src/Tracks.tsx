@@ -9,6 +9,7 @@ import { MediaActions } from './Player'
 import type { DetailRow, Section, User } from './types'
 import './tracks.css'
 import { useSort } from './useSort'
+import { LoadFailure, useLoadFailure } from './LoadFailure'
 
 type Props = {
   request: Api
@@ -100,7 +101,15 @@ export default function Tracks({ request, user, open, writable }: Props) {
         undefined,
         signal
       ),
+    networkMode: 'always',
+    refetchOnReconnect: true,
   })
+  const failure = useLoadFailure(
+    JSON.stringify([q, offset, order.sort]),
+    local.error,
+    local.isFetching,
+    () => void local.refetch()
+  )
   return (
     <div className="library-collection">
       <div className="toolbar">
@@ -119,10 +128,10 @@ export default function Tracks({ request, user, open, writable }: Props) {
         </div>
       </div>
       <div className="song-search">
-        {local.isPending && <p role="status">Finding tracks…</p>}
+        {local.isPending && !failure && <p role="status">Finding tracks…</p>}
         {order.error && <p role="alert">{order.error}</p>}
-        {local.error && <p role="alert">{local.error.message}</p>}
-        {local.data?.length === 0 && (
+        {failure && <LoadFailure noun="tracks" stale={!!local.data?.length} {...failure} />}
+        {local.data?.length === 0 && !failure && (
           <p role="status">
             {!q ? 'No tracks yet. Import music to listen here.' : 'No matching tracks.'}
           </p>
