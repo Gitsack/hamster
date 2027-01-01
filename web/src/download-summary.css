@@ -114,3 +114,24 @@
     margin-right: 2px;
   }
 }
+@media (pointer: coarse) {
+  .download-trigger,
+  .download-summary > div a {
+    position: relative;
+  }
+  :is(.download-trigger, .download-summary > div a)::after {
+    content: '';
+    position: absolute;
+    inset: var(--tap);
+  }
+  /* Stacked links meet halfway in the gap. */
+  .download-summary > a:not(.download-line) {
+    position: relative;
+    margin-block: 7.5px;
+  }
+  .download-summary > a:not(.download-line)::after {
+    content: '';
+    position: absolute;
+    inset: -12.5px 0;
+  }
+}

@@ -25,7 +25,7 @@ test('routine failures, archived ones and unmatched files are neither', () => {
   assert.equal(tally(undefined).problems, 0)
 })
 
-test('the listed problems add up to the total and each has its own view', () => {
+test('the listed problems add up to the total', () => {
   const counts = {
     ...none,
     active: 2,
@@ -33,7 +33,7 @@ test('the listed problems add up to the total and each has its own view', () => 
     importing: 1,
     stuckImporting: 1,
     failed: 3,
-    unreachable: [{ name: 'Backup client', type: 'sabnzbd' }],
+    unreachable: [{ id: 'backup', name: 'Backup client', type: 'sabnzbd' }],
   }
   const rows = downloadProblems(counts)
   assert.equal(
@@ -41,6 +41,5 @@ test('the listed problems add up to the total and each has its own view', () => 
     tally(counts).problems
   )
   assert.equal(tally(counts).moving, 0)
-  assert.equal(new Set(rows.map((row) => row.href)).size, rows.length)
   assert.equal(rows.at(-1).detail, 'Backup client')
 })

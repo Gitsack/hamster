@@ -85,10 +85,14 @@ def check_download_counts(page):
             probe.remove(); return same }""")
 
     problems = [
-        ('3 failed downloads', '#/tools/activity/failed?severity=attention', 3),
-        ('1 stalled download', '#/tools/activity?severity=attention', 1),
-        ('1 stuck import', '#/tools/activity/importing?severity=attention', 1),
+        ('3 failed downloads', '#/tools/activity/failed?severity=attention', ['Lost Signal', 'Private Eyes', 'Skyline']),
+        ('1 stalled download', '#/tools/activity', ['Silver Coast']),
+        ('1 stuck import', '#/tools/activity', ['Basalt']),
     ]
+
+    def group(name):
+        return page.locator('.activity-group').filter(has=page.get_by_role('heading', name=name))
+
     page.route('**/api/v1/**', mock)
     try:
         for admin in (True, False):
@@ -110,13 +114,19 @@ def check_download_counts(page):
                     page.get_by_role('heading', name='Needs attention 5').wait_for()
                     assert not trigger.count()
                     queue = page.locator('.activity-nav a').first
+                    # The Failed tab beside it counts the other three.
                     assert queue.locator('> span').evaluate_all(
-                        "es => es.map(e => [e.firstChild.data, !!e.dataset.alert])") == [['4', False], ['5', True]]
+                        "es => es.map(e => [e.firstChild.data, !!e.dataset.alert])") == [['4', False], ['2', True]]
+                    # Each of the four moving and five others is listed once.
+                    group('Needs attention 5').get_by_text('Skyline', exact=True).wait_for()
+                    group('Ready to import 1').get_by_text('Old Mill', exact=True).wait_for()
+                    assert group('Needs attention 5').locator('.activity-transfer').count() == 5
+                    assert group('Downloading 3').locator('.activity-transfer').count() == 3
                     assert page.evaluate('document.body.scrollWidth <= innerWidth'), width
                     assert page.locator('.ws-body').evaluate('e => e.scrollWidth <= e.clientWidth + 1'), width
 
-            # The keyboard opens the flyout, reaches every problem and lands on a list of that many.
-            for label, href, count in problems:
+            # The keyboard opens the flyout, reaches every problem and lands where its rows are.
+            for label, href, titles in problems:
                 opened('movies', '.download-trigger')
                 trigger.focus()
                 page.keyboard.press('Enter')
@@ -133,8 +143,11 @@ def check_download_counts(page):
                 assert link.evaluate("e => e.matches(':focus-visible') && getComputedStyle(e).outlineStyle !== 'none'")
                 page.keyboard.press('Enter')
                 page.wait_for_function('href => location.hash === href', arg=href)
-                page.locator('.activity-transfer').first.wait_for()
-                page.wait_for_function("n => document.querySelectorAll('.activity-transfer').length === n", arg=count)
+                listed = page.locator('.activity-list') if 'failed' in href else group('Needs attention 5')
+                for title in titles:
+                    listed.get_by_text(title, exact=True).wait_for()
+                if 'failed' in href:
+                    assert page.locator('.activity-transfer').count() == len(titles)
             opened('movies', '.download-trigger')
             trigger.focus()
             page.keyboard.press('Enter')
@@ -143,11 +156,10 @@ def check_download_counts(page):
             assert not flyout.is_visible() and trigger.evaluate('e => e === document.activeElement')
             trigger.click()
             flyout.get_by_role('link', name='1 importing', exact=True).click()
-            page.get_by_text('Old Mill', exact=True).wait_for()
-            assert page.locator('.activity-transfer').count() == 1
+            group('Ready to import 1').get_by_text('Old Mill', exact=True).wait_for()
 
             # The Failed badge counts what its link lists.
-            tab = page.locator('.activity-switch').get_by_role('link', name='Failed')
+            tab = page.locator('.activity-nav').get_by_role('link', name='Failed')
             assert tab.inner_text().split() == ['Failed', '3'], tab.inner_text()
             tab.click()
             page.wait_for_function("document.querySelectorAll('.activity-transfer').length === 3")
@@ -222,19 +234,16 @@ def check_download_counts(page):
             page.get_by_text('Unreachable at last sync · ' + names, exact=True).wait_for()
             assert page.evaluate('document.body.scrollWidth <= innerWidth'), width
 
-        # Nothing, or only routine failures: no figure at all, and the filtered views say so.
+        # Nothing, or only routine failures: no figure at all.
         state.update(clients=[], rows=mixed[9:])
         opened('movies', '.movie')
         assert not trigger.count()
         opened('', '.home-shelf')
         assert not trigger.count() and not panel.count()
-        opened('tools/activity?severity=attention', '.activity-clear')
-        page.get_by_text('No stalled downloads', exact=True).wait_for()
-        assert not page.locator('.activity-nav a').first.locator('span').count()
-        page.get_by_role('link', name='Show all transfers').click()
+        opened('tools/activity', '.activity-clear')
         page.get_by_text('No active downloads', exact=True).wait_for()
-        opened('tools/activity/importing?severity=attention', '.activity-clear')
-        page.get_by_text('No stuck imports', exact=True).wait_for()
+        assert not page.locator('.activity-nav a').first.locator('span').count()
+        assert not page.get_by_role('heading', name='Needs attention').count()
     finally:
         page.unroute('**/api/v1/**', mock)
         page.emulate_media(color_scheme=None)

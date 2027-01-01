@@ -693,31 +693,31 @@ async fn members_see_only_their_requests_without_internals() {
         }
     }
 
-    // Each import count opens a list of exactly that many rows, for whoever may see them.
+    // The count and the rows agree on which imports need someone. The importer's reason decides
+    // at once. Members are not told the reason, so for them only time counts.
     sqlx::raw_sql(
-        "INSERT INTO downloads(title,status,movie_id,created_at,updated_at)
-         SELECT 'Private.Eyes.Fresh-GRP','importing',movie_id,now(),now()
-         FROM downloads WHERE title='Private.Eyes.Stuck-GRP'",
+        r#"INSERT INTO downloads(title,status,movie_id,nzb_info,created_at,updated_at)
+         SELECT 'Private.Eyes.'||name,'importing',movie_id,info::jsonb,now(),now()-age::interval
+         FROM downloads, (VALUES ('Fresh-GRP',NULL,'0'),
+           ('Choose-GRP','{"import":{"code":"choose","message":"Several files"}}','0'),
+           ('Settling-GRP','{"import":{"code":"settling","message":"Just finished"}}','1 hour')) v(name,info,age)
+         WHERE title='Private.Eyes.Stuck-GRP'"#,
     )
     .execute(&pool)
     .await
     .unwrap();
-    for (user, stuck, moving) in [(3, 1, 1), (2, 1, 1), (1, 0, 0)] {
+    for (user, stuck, moving) in [(3, 2, 2), (2, 2, 2), (1, 0, 0)] {
         let stats = get(user, "/activity/counts").await;
         assert_eq!(stats["stuckImporting"], stuck, "user {user}");
         assert_eq!(stats["importing"], stuck + moving, "user {user}");
-        for (severity, count) in [
-            ("attention", stuck),
-            ("routine", moving),
-            ("all", stuck + moving),
-        ] {
-            let path = format!("/queue/history?status=importing&severity={severity}");
-            let list = get(user, &path).await;
-            assert_eq!(list["meta"]["total"], count, "user {user} {severity}");
-            for row in list["data"].as_array().unwrap() {
-                assert!(severity == "all" || row["stuck"] == (severity == "attention"));
-            }
-        }
+        let list = get(user, "/queue/history?status=importing").await;
+        let rows = list["data"].as_array().unwrap();
+        assert_eq!(rows.len(), stuck + moving, "user {user}");
+        assert_eq!(
+            rows.iter().filter(|row| row["stuck"] == true).count(),
+            stuck,
+            "user {user}"
+        );
     }
 }
 

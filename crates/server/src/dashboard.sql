@@ -53,7 +53,9 @@ SELECT json_build_object(
     'prowlarr',EXISTS(SELECT FROM prowlarr_configs WHERE sync_enabled),
     'stuck',coalesce((SELECT json_agg(title) FROM (
         SELECT title FROM downloads WHERE status='importing'
-        AND coalesce(greatest(completed_at,updated_at),'-infinity') < now()-interval '10 minutes'
+        -- Same rule as in jobs/src/classified.sql.
+        AND coalesce(nzb_info#>>'{import,code}'<>'settling',
+            coalesce(greatest(completed_at,updated_at),'-infinity') < now()-interval '10 minutes')
         ORDER BY updated_at LIMIT 3
     ) d),'[]')
 )

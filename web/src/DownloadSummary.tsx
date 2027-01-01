@@ -5,7 +5,7 @@ import type { Api } from './api'
 import type { User } from './types'
 import type { Context } from './Tools'
 import { CatalogCover } from './CatalogCover'
-import { downloadProblems, movingImportsPath, tally, type Counts } from './activityCounts'
+import { downloadProblems, tally, type Counts } from './activityCounts'
 import { mediaTarget, transferCover, type Entry } from './queue'
 import './download-summary.css'
 
@@ -92,7 +92,7 @@ export function DownloadSummary({
               <button onClick={() => void queue.refetch()}>Retry</button>
             </p>
           )}
-          {imports > 0 && <a href={movingImportsPath}>{imports} importing</a>}
+          {imports > 0 && <a href="#/tools/activity">{imports} importing</a>}
           {alerts &&
             downloadProblems(activity).map(
               ({ id, count, one, many, href, detail }) =>

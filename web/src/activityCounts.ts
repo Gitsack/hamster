@@ -29,10 +29,8 @@ export function tally(counts?: Counts) {
 }
 
 const activity = '#/tools/activity'
-/** Imports still copying, without the stuck ones. */
-export const movingImportsPath = activity + '/importing?severity=routine'
 
-/** Every download problem once, linked to a view that lists exactly those. */
+/** Every download problem once, linked to where it is listed. The queue shows them first. */
 export function downloadProblems(counts?: Counts) {
   const unreachable = counts?.unreachable ?? []
   return [
@@ -48,14 +46,14 @@ export function downloadProblems(counts?: Counts) {
       count: counts?.stalled ?? 0,
       one: 'stalled download',
       many: 'stalled downloads',
-      href: activity + '?severity=attention',
+      href: activity,
     },
     {
       id: 'stuck' as const,
       count: counts?.stuckImporting ?? 0,
       one: 'stuck import',
       many: 'stuck imports',
-      href: activity + '/importing?severity=attention',
+      href: activity,
     },
     {
       id: 'unreachable' as const,

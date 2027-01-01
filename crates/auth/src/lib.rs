@@ -47,6 +47,35 @@ struct Credentials {
 
 type Key = [u8; 32];
 
+/// Names a session without giving it away. A page sends it back with each request, because
+/// its cookie may belong to someone else by then: another tab can sign out and in.
+#[derive(Clone)]
+struct SessionName(String);
+const SESSION: &str = "x-hamster-session";
+
+impl SessionName {
+    fn new(key: &Key) -> Self {
+        let digest = Sha256::new_with_prefix(b"hamster session name")
+            .chain_update(key)
+            .finalize();
+        Self(URL_SAFE_NO_PAD.encode(&digest[..16]))
+    }
+    /// The account of a trusted network has no session of its own. An administrator can choose
+    /// another one at any time, so the name says whose it is.
+    fn local(user: Uuid) -> Self {
+        Self(format!("local:{user}"))
+    }
+    /// Refuses a request that was meant for another session. Clients may leave the name out.
+    fn expect(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+        match headers.get(SESSION) {
+            Some(name) if name.as_bytes() != self.0.as_bytes() => {
+                Err(StatusCode::PRECONDITION_FAILED)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 // Each verification requires about 16 MiB. Keep permits until blocking work finishes,
 // including when the client disconnects.
 static VERIFIERS: Semaphore = Semaphore::const_new(2);
@@ -156,12 +185,13 @@ async fn login(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .ok_or(StatusCode::UNAUTHORIZED)?;
     let token = sessions.create(&pool, id, &phc).await?;
-    let user = User {
+    let mut user = json!(User {
         id,
         full_name,
         email,
         is_admin,
-    };
+    });
+    user["session"] = json!(SessionName::new(&Sha256::digest(&token).into()).0);
     Ok((
         [
             (header::CACHE_CONTROL, "no-store".to_owned()),
@@ -200,7 +230,13 @@ async fn logout(
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     let key = key(&headers)?;
+    SessionName::new(&key).expect(&headers)?;
     sessions.revoke(&pool, key).await?;
+    if headers.contains_key(SESSION) {
+        // This answer may arrive after someone else signed in, and would take their cookie.
+        // The one that stays behind here is worthless.
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
     Ok((
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, cookie("", 0))],
@@ -221,8 +257,12 @@ async fn require_session(req: Request, next: Next) -> Result<Response, StatusCod
 async fn me(
     Extension(user): Extension<User>,
     local: Option<Extension<LocalAccess>>,
+    session: Option<Extension<SessionName>>,
 ) -> Json<serde_json::Value> {
     let mut data = json!(user);
+    if let Some(Extension(session)) = session {
+        data["session"] = json!(session.0);
+    }
     if local.is_some() {
         data["localAccess"] = json!(true);
     }
@@ -254,11 +294,16 @@ pub async fn require_user(
     let bearer = headers.contains_key(header::AUTHORIZATION);
     if bearer || cookie_present {
         let result = match key(headers) {
-            Ok(key) => sessions.authenticate(&pool, key).await,
+            Ok(key) => sessions
+                .authenticate(&pool, key)
+                .await
+                .map(|user| (user, SessionName::new(&key))),
             Err(status) => Err(status),
         };
         match result {
-            Ok(user) => {
+            Ok((user, session)) => {
+                session.expect(headers)?;
+                req.extensions_mut().insert(session);
                 req.extensions_mut().insert(user);
                 return Ok(next.run(req).await);
             }
@@ -270,6 +315,8 @@ pub async fn require_user(
     }
     local::check(&req)?;
     let user = local::account(&pool).await?;
+    let session = SessionName::local(user.id);
+    session.expect(req.headers())?;
     let path = req.uri().path();
     if path == "/user/password"
         || (!req.method().is_safe() && (path == "/users" || path.starts_with("/users/")))
@@ -277,6 +324,7 @@ pub async fn require_user(
         return Err(StatusCode::FORBIDDEN);
     }
     req.extensions_mut().insert(LocalAccess);
+    req.extensions_mut().insert(session);
     req.extensions_mut().insert(user);
     let mut response = next.run(req).await;
     if cookie_present {
@@ -307,6 +355,24 @@ mod tests {
         assert!(parse_hash(&PHC.replace("16384", "99999999")).is_none());
         assert!(parse_hash(&PHC[..PHC.len() - 2]).is_none());
         assert!(parse_hash("$scrypt$n=16384,r=8,p=1$bad$!").is_none());
+    }
+
+    #[test]
+    fn a_request_names_its_own_session_or_none() {
+        let (mine, other) = (SessionName::new(&[1; 32]), SessionName::new(&[2; 32]));
+        let mut headers = HeaderMap::new();
+        assert_eq!(mine.expect(&headers), Ok(()));
+        headers.insert(SESSION, mine.0.parse().unwrap());
+        assert_eq!(mine.expect(&headers), Ok(()));
+        let (sam, kim) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        for wrong in [other, SessionName::local(sam)] {
+            assert_eq!(wrong.expect(&headers), Err(StatusCode::PRECONDITION_FAILED));
+        }
+        headers.insert(SESSION, SessionName::local(sam).0.parse().unwrap());
+        assert_eq!(SessionName::local(sam).expect(&headers), Ok(()));
+        for wrong in [mine, SessionName::local(kim)] {
+            assert_eq!(wrong.expect(&headers), Err(StatusCode::PRECONDITION_FAILED));
+        }
     }
 
     #[test]

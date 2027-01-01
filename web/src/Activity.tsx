@@ -1,52 +1,34 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  RefreshCw,
-  Flag,
-  History,
-  ListVideo,
-  FolderInput,
   Archive,
   ArchiveRestore,
-  CircleCheck,
-  CircleAlert,
-  Clock3,
-  Trash2,
-  Search,
-  ArrowDownToLine,
-  FilePen,
-  PackageCheck,
-  WifiOff,
   ArrowRight,
-  ChevronRight,
-  SlidersHorizontal,
-  Server,
-  type LucideIcon,
+  CircleAlert,
+  Flag,
+  FolderInput,
+  History,
+  Inbox,
+  ListVideo,
   Pause,
   Play,
+  RefreshCw,
+  Search,
+  WifiOff,
   X,
-  Inbox,
-  FolderSearch,
-  Download,
-  Repeat2,
 } from 'lucide-react'
 import type { Api } from './api'
+import { EntryRow, dayLabel, historyPath } from './ActivityRow'
+import { Maintenance } from './ActivityChecks'
 import { tally, type Counts } from './activityCounts'
 import { useActivityCounts } from './DownloadSummary'
-import { formatDate } from './formatDate'
-import { CatalogCover } from './CatalogCover'
 import {
   type Entry,
   batchTargets,
-  canControl,
-  canReplace,
-  duration,
-  replaceLabel,
-  mediaTarget,
   filterTransfers,
-  historyFilter,
   historyScope,
-  transferCover,
+  importStep,
+  mediaTarget,
   runBatch,
 } from './queue'
 import { ReleaseDialog } from './ReleaseDialog'
@@ -57,8 +39,7 @@ import './activity.css'
 
 type Props = { user: User; request: Api; writable: boolean }
 type Page = { data: Entry[]; meta?: { lastPage: number; currentPage: number; total: number } }
-type Tab = 'Queue' | 'Importing' | 'Failed' | 'Completed' | 'History'
-const tabs: Tab[] = ['Queue', 'Importing', 'Failed', 'Completed', 'History']
+type Tab = 'Queue' | 'Failed' | 'History'
 
 export const eventFilters = [
   { id: 'all', label: 'All events', events: '' },
@@ -71,17 +52,10 @@ export const eventFilters = [
   { id: 'deleted', label: 'Deleted', events: 'deleted' },
   { id: 'renamed', label: 'Renamed', events: 'renamed' },
 ]
+/** Filters offered as tabs. The rest stay reachable by link and light up their parent. */
+const mainFilters = ['all', 'grabbed', 'downloaded', 'imported', 'failures', 'deleted', 'renamed']
 const activityPath = '#/tools/activity'
-export const historyPath = activityPath + '/history'
-const queueViews = ['Queue', 'Importing', 'Failed', 'Completed'] as const
-function queueHref(view: (typeof queueViews)[number]) {
-  return view === 'Queue' ? activityPath : activityPath + '/' + view.toLowerCase()
-}
-
-export function ImportNavigation({ request, user }: Pick<Props, 'request' | 'user'>) {
-  const counts = useActivityCounts(request, user)
-  return <ActivityNavigation tab="Imports" user={user} counts={counts.data} request={request} />
-}
+const failedPath = activityPath + '/failed'
 
 export function ActivityNavigation({
   request,
@@ -91,377 +65,114 @@ export function ActivityNavigation({
 }: {
   request: Api
   user: User
-  tab: 'Queue' | 'Imports' | 'History' | 'Reports'
+  tab: 'Queue' | 'Failed' | 'Imports' | 'History' | 'Reports'
   counts?: Counts
 }) {
-  const review = location.hash.startsWith('#/tools/review')
   const reports = useOpenReports(request, user)
+  // The Failed tab counts its own, so the Queue tab shows only what else needs someone.
   const { moving, problems } = tally(counts)
+  const stuck = problems - (counts?.failed ?? 0)
+  const current = (name: typeof tab) => (tab === name ? 'page' : undefined)
+  return (
+    <nav className="section-tabs activity-nav" aria-label="Activity">
+      <a href={activityPath} aria-current={current('Queue')}>
+        <ListVideo />
+        Queue
+        {moving > 0 && (
+          <span>
+            {moving}
+            <span className="sr"> in progress</span>
+          </span>
+        )}
+        {stuck > 0 && (
+          <span data-alert="true">
+            {stuck}
+            <span className="sr"> need attention</span>
+          </span>
+        )}
+      </a>
+      <a href={failedPath} aria-current={current('Failed')}>
+        <CircleAlert />
+        Failed
+        {!!counts?.failed && <span data-alert="true">{counts.failed.toLocaleString()}</span>}
+      </a>
+      <a href={historyPath} aria-current={current('History')}>
+        <History />
+        History
+      </a>
+      {user.isAdmin && (
+        <a href="#/tools/imports" aria-current={current('Imports')}>
+          <FolderInput />
+          Import
+          {!!counts?.unmatchedPending && <span>{counts.unmatchedPending.toLocaleString()}</span>}
+        </a>
+      )}
+      <a href={reportsPath} aria-current={current('Reports')}>
+        <Flag />
+        {user.isAdmin ? 'Reports' : 'My reports'}
+        <OpenReports count={reports} />
+      </a>
+    </nav>
+  )
+}
+
+/** Three places a file can come from. Waiting downloads are handled in the queue itself. */
+export function ImportNavigation({ request, user }: Pick<Props, 'request' | 'user'>) {
+  const counts = useActivityCounts(request, user)
+  const review = location.hash.startsWith('#/tools/review')
+  const library = location.hash.startsWith('#/tools/imports/library')
+  const unmatched = counts.data?.unmatchedPending
   return (
     <>
-      <nav className="section-tabs activity-nav" aria-label="Activity">
-        <a href={activityPath} aria-current={tab === 'Queue' ? 'page' : undefined}>
-          <ListVideo />
-          Queue
-          {moving > 0 && (
-            <span>
-              {moving}
-              <span className="sr"> in progress</span>
-            </span>
-          )}
-          {problems > 0 && (
-            <span data-alert>
-              {problems}
-              <span className="sr"> need attention</span>
-            </span>
-          )}
+      <ActivityNavigation tab="Imports" user={user} counts={counts.data} request={request} />
+      <nav className="subtabs activity-switch" aria-label="Import source">
+        <a href="#/tools/imports" aria-current={!review && !library ? 'page' : undefined}>
+          Download folder
         </a>
-        {user.isAdmin && (
-          <a href="#/tools/imports" aria-current={tab === 'Imports' ? 'page' : undefined}>
-            <FolderInput />
-            Imports
-            {!!counts?.unmatchedPending && <span>{counts.unmatchedPending}</span>}
-          </a>
-        )}
-        <a href={historyPath} aria-current={tab === 'History' ? 'page' : undefined}>
-          <History />
-          History
+        <a href="#/tools/imports/library" aria-current={library ? 'page' : undefined}>
+          Library folders
         </a>
-        <a href={reportsPath} aria-current={tab === 'Reports' ? 'page' : undefined}>
-          <Flag />
-          {user.isAdmin ? 'Reports' : 'My reports'}
-          <OpenReports count={reports} />
+        <a href="#/tools/review" aria-current={review ? 'page' : undefined}>
+          Unmatched files
+          {!!unmatched && <span>{unmatched.toLocaleString()}</span>}
         </a>
       </nav>
-      {tab === 'Imports' && user.isAdmin && (
-        <nav className="subtabs activity-switch" aria-label="Import tools">
-          <a href="#/tools/imports" aria-current={!review ? 'page' : undefined}>
-            Import files
-          </a>
-          <a href="#/tools/review" aria-current={review ? 'page' : undefined}>
-            Review
-          </a>
-        </nav>
-      )}
     </>
   )
 }
 
-function eta(s?: number) {
-  if (!s || s < 0) return null
-  if (s < 60) return s + 's'
-  if (s < 3600) return Math.floor(s / 60) + 'm'
-  return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'
-}
-
-function historyDetail(row: Entry) {
-  const data = row.data
-  if (row.eventType === 'grabbed' && typeof data?.indexer === 'string') return data.indexer
-  if (row.eventType === 'import_completed' && typeof data?.filesImported === 'number')
-    return data.filesImported + (data.filesImported === 1 ? ' file' : ' files')
-}
-
-function size(value?: string) {
-  if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return ''
-  const n = Number(value)
-  if (n < 1024) return n + ' B'
-  if (n < 1024 ** 2) return Math.round(n / 1024) + ' KB'
-  return n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : (n / 1024 ** 2).toFixed(1) + ' MB'
-}
 function path(tab: Tab, page: number, severity: string) {
   if (tab === 'Queue') return 'queue'
-  const base = tab === 'History' ? 'history?' : 'queue/history?status=' + tab.toLowerCase() + '&'
-  const filtered = tab === 'Failed' || tab === 'Importing'
-  return base + 'limit=40&page=' + page + (filtered ? '&severity=' + severity : '')
+  const base = tab === 'History' ? 'history?' : 'queue/history?status=failed&severity=' + severity + '&'
+  return base + 'limit=40&page=' + page
 }
-const states: Record<string, [string, LucideIcon, string]> = {
-  grabbed: ['Grabbed', ArrowDownToLine, 'accent'],
-  queued: ['Queued', Clock3, 'dim'],
-  downloading: ['Downloading', Download, 'transfer'],
-  paused: ['Paused', Pause, 'amber'],
-  importing: ['Importing', FolderInput, 'import'],
-  completed: ['Completed', CircleCheck, 'green'],
-  download_completed: ['Downloaded', CircleCheck, 'green'],
-  import_completed: ['Imported', PackageCheck, 'green'],
-  failed: ['Failed', CircleAlert, 'red'],
-  download_failed: ['Download failed', CircleAlert, 'red'],
-  import_failed: ['Import failed', CircleAlert, 'red'],
-  deleted: ['Deleted', Trash2, 'dim'],
-  renamed: ['Renamed', FilePen, 'dim'],
-  stalled: ['Stalled', Clock3, 'amber'],
-  retry: ['Not replaced', CircleAlert, 'amber'],
-  stuck: ['Import stalled', Clock3, 'amber'],
-  info: ['In library', CircleCheck, 'dim'],
-  warning: ['Skipped', ArrowRight, 'amber'],
-}
-export function dayLabel(value?: string) {
-  if (!value) return 'Earlier'
-  const day = new Date(value),
-    now = new Date()
-  if (day.toDateString() === now.toDateString()) return 'Today'
-  now.setDate(now.getDate() - 1)
-  if (day.toDateString() === now.toDateString()) return 'Yesterday'
-  return day.toLocaleDateString(undefined, {
-    weekday: 'long',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  })
-}
-export function EntryRow({
-  row,
-  admin,
-  scoped,
-  manage,
-  busy,
-  archived,
-  change,
-  archive,
-  search,
-  replace,
-  replacing,
+
+/** Long lists start short. Everything else is one press away. */
+function Short({
+  rows,
+  render,
+  noun,
 }: {
-  row: Entry
-  admin: boolean
-  scoped: boolean
-  manage: boolean
-  busy: boolean
-  archived: boolean
-  change: (endpoint: string, method?: string) => Promise<void>
-  archive: (ids: string[]) => void
-  search: (item: { target?: Target; title: string }) => void
-  replace?: (row: Entry) => void
-  replacing?: boolean
+  rows: Entry[]
+  render: (row: Entry) => ReactNode
+  noun: string
 }) {
-  const media = mediaTarget(row.media)
-  const source = row.title || row.sourceTitle
-  const title = media?.title || source || 'Library event'
-  const status = row.eventType || row.status || ''
-  const paused = status === 'paused'
-  const active = paused || status === 'downloading' || status === 'queued'
-  const canChange = manage && canControl(row)
-  const failed = status === 'failed' || status.endsWith('_failed')
-  const key = row.stuck
-    ? 'stuck'
-    : row.stalled
-      ? 'stalled'
-      : row.data?.retry
-        ? 'retry'
-    : status === 'failed' && (row.severity === 'info' || row.severity === 'warning')
-      ? row.severity
-      : status
-  const [label, Icon, tone] = states[key] ?? [status.replaceAll('_', ' '), Clock3, 'dim']
-  const fixable = !!replace && manage && !archived && canReplace(row)
-  const looking = replacing || row.replacing
-  const find = () => search({ title: media?.query || title, target: media?.target })
-  const error =
-    (row.stalled
-      ? admin
-        ? ['No progress for ' + duration(row.idleSeconds ?? 0) + '.', row.stallHint]
-            .filter(Boolean)
-            .join(' ')
-        : 'This download is not moving. An administrator can try another release.'
-      : row.errorMessage) ||
-    (failed && typeof row.data?.error === 'string' ? row.data.error : null) ||
-    (row.stuck
-      ? 'No progress for over ten minutes.'
-      : failed
-        ? admin
-          ? 'No failure reason was recorded.'
-          : 'This download failed. An administrator can try another release.'
-        : null)
-  const date = active
-    ? row.startedAt || row.createdAt
-    : row.completedAt || row.updatedAt || row.createdAt
-  const pct = Math.min(100, Math.max(0, Number(row.progress) || 0))
-  const left = !paused && eta(row.eta)
-  const detail = historyDetail(row)
-  // Members never see release names.
-  const release = admin && source && source !== title ? source : undefined
-  // History repeats a title for every grab, so its release name is always visible.
-  const inspect = release && !row.eventType
-  const related = !scoped && historyFilter(row)
-  const importIssue = row.stuck || status === 'import_failed'
-  const output = admin && (failed || status === 'importing') && row.outputPath
-  const stamp = date && (
-    <time dateTime={date} title={formatDate(date, 'long')}>
-      {row.eventType
-        ? new Date(date).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-        : (active ? (row.startedAt ? 'Started ' : 'Queued ') : '') + formatDate(date, 'relative')}
-    </time>
-  )
+  const [all, setAll] = useState(false)
   return (
-    <article className="activity-transfer" data-tone={tone} data-active={active}>
-      {media ? (
-        <a className="activity-art" href={media.href} aria-label={'Open ' + title} tabIndex={-1}>
-          <CatalogCover section={media.target.section} src={transferCover(row)} />
-        </a>
-      ) : (
-        <div className="activity-art" aria-hidden="true">
-          <Download />
-        </div>
+    <>
+      {(all ? rows : rows.slice(0, 6)).map(render)}
+      {rows.length > 6 && !all && (
+        <button className="activity-rest" onClick={() => setAll(true)}>
+          Show all {rows.length} {noun}
+        </button>
       )}
-      <div className="activity-main">
-        <strong>{media ? <a href={media.href}>{title}</a> : title}</strong>
-        {release && row.eventType && <p className="activity-release">{release}</p>}
-        <div className="activity-meta">
-          {stamp}
-          {row.downloadClient && (
-            <span>
-              <Server />
-              {row.downloadClient}
-            </span>
-          )}
-          {row.quality && <b>{row.quality}</b>}
-          {detail && <span>{detail}</span>}
-          {row.size != null && <span>{size(row.size)}</span>}
-          {related && (
-            <a
-              className="activity-related"
-              href={historyPath + '?' + related}
-              aria-label={'View history for ' + title}
-            >
-              <History /> {related.startsWith('q=') ? 'Find in history' : 'History'}
-            </a>
-          )}
-          {(inspect || output) && (
-            <details>
-              <summary title={source}>
-                <ChevronRight />
-                {inspect ? 'Source' : 'Output path'}
-              </summary>
-              {inspect && <p>{source}</p>}
-              {output && <p>{output}</p>}
-            </details>
-          )}
-        </div>
-        {error &&
-          (error.length > 130 ? (
-            <details className="activity-error">
-              <summary>{error.slice(0, 120)}…</summary>
-              <p>{error}</p>
-            </details>
-          ) : (
-            <p className="activity-error">{error}</p>
-          ))}
-        {row.data?.replaces && (
-          <p className="activity-outcome">
-            {row.data.automatic ? 'Automatic retry. ' : ''}Replaces {row.data.replaces}:{' '}
-            {row.data.reason}
-          </p>
-        )}
-        {row.data?.retry && row.data.automatic && (
-          <p className="activity-outcome">Automatic retry</p>
-        )}
-        {fixable && !looking && row.recovery?.message && (
-          <p className="activity-outcome">{row.recovery.message}</p>
-        )}
-        {fixable && (
-          <div className="activity-fix">
-            <button
-              className="activity-swap"
-              disabled={busy || looking}
-              aria-label={replaceLabel(row) + ' · ' + title}
-              onClick={() => replace(row)}
-            >
-              <Repeat2 />
-              {looking ? 'Looking for another…' : replaceLabel(row)}
-            </button>
-            {/* A stalled download still holds its place in the queue. */}
-            {failed && (
-              <button
-                className="activity-find"
-                disabled={busy || looking}
-                aria-label={'Search again for ' + title}
-                onClick={find}
-              >
-                Choose a release
-              </button>
-            )}
-          </div>
-        )}
-        {admin && importIssue && (
-          <a className="activity-recovery" href="#/tools/imports">
-            <FolderInput /> Inspect downloaded files <ArrowRight />
-          </a>
-        )}
-      </div>
-      {active && (
-        <div className="activity-meter">
-          <progress value={pct} max={100} aria-label={'Download progress for ' + title} />
-          <b>{Math.round(pct)}%</b>
-          {row.remaining != null && <span>{size(row.remaining)} left</span>}
-          {left && (
-            <span>
-              <Clock3 />
-              {left}
-            </span>
-          )}
-        </div>
-      )}
-      <span className="activity-state">
-        <Icon />
-        {label}
-      </span>
-      <div className="activity-actions">
-        {canChange && (
-          <>
-            <button
-              className="icon"
-              disabled={busy}
-              title={paused ? 'Resume' : 'Pause'}
-              aria-label={(paused ? 'Resume ' : 'Pause ') + title}
-              onClick={() => change('queue/' + row.id + (paused ? '/resume' : '/pause'))}
-            >
-              {paused ? <Play /> : <Pause />}
-            </button>
-            {row.clientType !== 'nzbget' && (
-              <button
-                className="icon"
-                disabled={busy}
-                title="Cancel download"
-                aria-label={'Cancel ' + title}
-                onClick={() => {
-                  if (confirm('Cancel “' + title + '” and keep its files?'))
-                    void change('queue/' + row.id, 'DELETE')
-                }}
-              >
-                <X />
-              </button>
-            )}
-          </>
-        )}
-        {manage && failed && !fixable && !archived && (media?.title || source) && (
-          <button
-            className="icon activity-replace"
-            title="Find another release"
-            aria-label={'Search again for ' + title}
-            onClick={find}
-          >
-            <Search />
-            <span>Find releases</span>
-          </button>
-        )}
-        {manage && status === 'failed' && (
-          <button
-            className="icon"
-            title={archived ? 'Restore' : 'Archive'}
-            aria-label={(archived ? 'Restore ' : 'Archive ') + title}
-            disabled={busy}
-            onClick={() => archive([row.id])}
-          >
-            {archived ? <ArchiveRestore /> : <Archive />}
-          </button>
-        )}
-      </div>
-    </article>
+    </>
   )
 }
 
 function Transfers({
   entries,
   selected,
-  stalledOnly,
   manage,
   busy,
   admin,
@@ -471,7 +182,6 @@ function Transfers({
   admin: boolean
   entries: Entry[]
   selected: string | null
-  stalledOnly: boolean
   manage: boolean
   busy: boolean
   batch: (rows: Entry[], action: 'pause' | 'resume') => void
@@ -490,7 +200,7 @@ function Transfers({
     <section className="activity-group">
       <div className="activity-heading">
         <h2>
-          {selected ? 'Selected transfer' : stalledOnly ? 'Stalled downloads' : 'Transfers'}
+          {selected ? 'Selected transfer' : 'Downloading'}
           {!selected && (
             <span aria-live="polite">
               {filtered && visible.length + ' of '}
@@ -498,7 +208,7 @@ function Transfers({
             </span>
           )}
         </h2>
-        {selected || stalledOnly ? (
+        {selected ? (
           <a href={activityPath}>
             <X /> Show all transfers
           </a>
@@ -517,7 +227,7 @@ function Transfers({
           </div>
         )}
       </div>
-      {!selected && (entries.length > 1 || filtered || order) && (
+      {!selected && (entries.length > 5 || filtered || order) && (
         <div className="transfer-filters">
           <div className="activity-query">
             <Search />
@@ -583,18 +293,23 @@ function Transfers({
 export default function Activity({ request, writable, user }: Props) {
   const setup = useSetup(request, user)
   const [route, params] = location.hash.split('?')
-  const tab = tabs.find((tab) => route.endsWith('/' + tab.toLowerCase())) ?? 'Queue'
+  // Links from before the sub-pages were merged still land in the right place.
+  const completed = route.endsWith('/completed')
+  const tab: Tab = route.endsWith('/failed')
+    ? 'Failed'
+    : completed || route.endsWith('/history')
+      ? 'History'
+      : 'Queue'
   const history = tab === 'History',
     overview = tab === 'Queue'
   const query = new URLSearchParams(params)
   const scope = history ? historyScope(query) : undefined
   const selected = overview ? query.get('download') : null
-  const filter = eventFilters.find((f) => f.id === query.get('event')) ?? eventFilters[0]
+  const fullQueue = overview && !selected
+  const filter = eventFilters.find((f) => f.id === (query.get('event') ?? (completed ? 'imported' : ''))) ?? eventFilters[0]
   const severity =
-    ['all', 'attention', 'routine', 'archived'].find((s) => s === query.get('severity')) ?? 'all'
-  // On the queue itself, what needs attention is a stalled transfer.
-  const stalledOnly = overview && !selected && severity === 'attention'
-  const fullQueue = overview && !selected && !stalledOnly
+    ['all', 'attention', 'routine', 'archived'].find((s) => s === query.get('severity')) ??
+    'attention'
   const archived = severity === 'archived' && tab === 'Failed'
   const term = history || tab === 'Failed' ? query.get('q')?.trim().slice(0, 120) || '' : ''
   const page = Math.max(1, Math.min(100000, Number.parseInt(query.get('page') ?? '', 10) || 1))
@@ -603,13 +318,14 @@ export default function Activity({ request, writable, user }: Props) {
     if (key !== 'page') next.delete('page')
     if (value) next.set(key, value)
     else next.delete(key)
-    location.hash = route + (next.size ? '?' + next : '')
+    location.hash = (history ? historyPath : route) + (next.size ? '?' + next : '')
   }
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [pendingSearch, setPendingSearch] = useState(false)
   useEffect(() => setPendingSearch(false), [term, tab])
   const [replacing, setReplacing] = useState('')
+  const [copying, setCopying] = useState('')
   const outcome = useRef<HTMLDivElement>(null)
   const [undo, setUndo] = useState<{ ids: string[]; restore: boolean } | { batch: string }>()
   const [result, setResult] = useState('')
@@ -649,7 +365,7 @@ export default function Activity({ request, writable, user }: Props) {
       return Array.isArray(data) ? { data } : data
     },
     refetchOnMount: overview ? 'always' : true,
-    refetchInterval: overview || tab === 'Importing' ? 10000 : false,
+    refetchInterval: overview ? 10000 : false,
   })
   const attention = useQuery({
     queryKey: ['activity', user.id, 'attention'],
@@ -688,13 +404,16 @@ export default function Activity({ request, writable, user }: Props) {
       setNotice(e instanceof Error ? e.message : 'Could not update the queue.')
     } finally {
       setProgress('')
-      await Promise.all(
-        ['activity', 'activityCounts', 'activity-summary', 'dashboard-queue'].map((key) =>
-          cache.invalidateQueries({ queryKey: [key, user.id] })
-        )
-      )
+      await refreshLists()
       setBusy(false)
     }
+  }
+  function refreshLists() {
+    return Promise.all(
+      ['activity', 'activityCounts', 'activity-summary', 'dashboard-queue'].map((key) =>
+        cache.invalidateQueries({ queryKey: [key, user.id] })
+      )
+    )
   }
   function change(endpoint?: string, method = 'POST', body?: object) {
     return run(async () => {
@@ -723,6 +442,58 @@ export default function Activity({ request, writable, user }: Props) {
       setReplacing('')
       // The row may be gone, so take the reader and the keyboard to what happened.
       requestAnimationFrame(() => outcome.current?.focus())
+    })
+  }
+  const nameOf = (row: Entry) => mediaTarget(row.media)?.title || row.title || 'the download'
+  /** Copies one after the other. The server accepts a single import at a time. */
+  async function importRows(jobs: Entry[], file?: string) {
+    if (!manage || copying || !jobs.length) return
+    setNotice('')
+    setResult('')
+    setUndo(undefined)
+    stop.current = false
+    let done = 0
+    let problem = ''
+    for (const [index, row] of jobs.entries()) {
+      if (stop.current) break
+      setCopying(row.id)
+      if (jobs.length > 1) setProgress('Importing ' + (index + 1) + ' of ' + jobs.length)
+      try {
+        await request('queue/' + row.id + '/import', file ? { path: file } : {}, undefined, 'POST')
+        done++
+      } catch (e) {
+        problem = e instanceof Error ? e.message : 'The import failed.'
+      }
+      await refreshLists()
+    }
+    setCopying('')
+    setProgress('')
+    void cache.invalidateQueries({ queryKey: ['library'] })
+    if (jobs.length === 1) {
+      if (done) setResult('Imported ' + nameOf(jobs[0]) + '.')
+      else setNotice(nameOf(jobs[0]) + ' was not imported. ' + problem)
+    } else
+      setResult(
+        'Imported ' +
+          done +
+          ' of ' +
+          jobs.length +
+          '.' +
+          (problem ? ' The others say what they need.' : '')
+      )
+    requestAnimationFrame(() => outcome.current?.focus())
+  }
+  function dismiss(row: Entry) {
+    if (!manage) return
+    if (!confirm('Remove “' + nameOf(row) + '” from the queue? The downloaded files are kept.')) return
+    void run(async () => {
+      const { message } = await request<{ message: string }>(
+        'queue/' + row.id + '/dismiss',
+        undefined,
+        undefined,
+        'POST'
+      )
+      setResult(message)
     })
   }
   function batch(jobs: Entry[], action: 'pause' | 'resume') {
@@ -822,10 +593,10 @@ export default function Activity({ request, writable, user }: Props) {
       admin={user.isAdmin}
       scoped={!!scope || (history && !!term && !mediaTarget(row.media))}
       search={setSearch}
+      imports={{ request, running: copying, start: (row, file) => void importRows([row], file), dismiss }}
     />
   )
-  const loaded = rows.data?.data ?? []
-  const entries = stalledOnly ? loaded.filter((row) => row.stalled) : loaded
+  const entries = rows.data?.data ?? []
   const searchForm = (
     <form
       className="activity-query"
@@ -870,16 +641,15 @@ export default function Activity({ request, writable, user }: Props) {
       : undefined
   const focusTitle = scope?.key === 'tvShowId' ? entries[0]?.media?.tvShowTitle : focus?.title
   const imports = fullQueue && stats?.importing ? (importing.data?.data ?? []) : []
-  const stuck = imports.filter((i) => i.stuck)
+  const blocked = imports.filter((row) => importStep(row).blocked)
+  const moving = imports.filter((row) => !importStep(row).blocked)
   // Stalled transfers move up to what needs attention instead of showing twice.
   const stalled = fullQueue ? entries.filter((row) => row.stalled) : []
   const transfers = stalled.length ? entries.filter((row) => !row.stalled) : entries
-  const moving = imports.filter((i) => !i.stuck)
   const issues =
-    (stats?.failed ?? 0) +
-    stalled.length +
-    (stats?.stuckImporting ?? 0) +
-    (stats?.unreachable?.length ?? 0)
+    (stats?.failed ?? 0) + stalled.length + blocked.length + (stats?.unreachable?.length ?? 0)
+  // Everything one press can try. Rows that wait for a decision are left out.
+  const ready = imports.filter((row) => importStep(row).action === 'import')
   const groups = new Map<string, Entry[]>()
   if (history)
     for (const entry of entries) {
@@ -887,20 +657,6 @@ export default function Activity({ request, writable, user }: Props) {
       if (!groups.has(day)) groups.set(day, [])
       groups.get(day)!.push(entry)
     }
-  const queueIcons = {
-    Queue: Download,
-    Importing: FolderInput,
-    Failed: CircleAlert,
-    Completed: CircleCheck,
-  }
-  const queueBadges = {
-    // The Queue tab above already counts what this page lists.
-    Queue: undefined,
-    Importing: stats?.importing,
-    // Only failures that need a decision. Routine ones stay one select away.
-    Failed: stats?.failed,
-    Completed: undefined,
-  }
   const error =
     rows.error?.message ||
     counts.error?.message ||
@@ -910,11 +666,7 @@ export default function Activity({ request, writable, user }: Props) {
   function emptyLabel() {
     if (history)
       return filter.id === 'all' && !term && !scope ? 'No events yet' : 'No matching events'
-    if (stalledOnly) return 'No stalled downloads'
     if (overview) return 'No active downloads'
-    if (tab === 'Importing')
-      return severity === 'attention' ? 'No stuck imports' : 'No imports running'
-    if (tab === 'Completed') return 'No completed downloads'
     if (term) return 'No matching failures'
     if (archived) return 'No archived failures'
     if (severity === 'attention') return 'No failures need attention'
@@ -922,46 +674,35 @@ export default function Activity({ request, writable, user }: Props) {
     return 'No failed downloads'
   }
   const refreshLabel = manage && !history ? 'Sync clients' : 'Refresh'
-  const summaryItems = [
-    ['grabbed', 'Grabbed', totals?.grabbed ?? 0, ArrowDownToLine],
-    ['downloaded', 'Downloaded', totals?.download_completed ?? 0, Download],
-    ['imported', 'Imported', totals?.import_completed ?? 0, PackageCheck],
-    ['failures', 'Failed', failures, CircleAlert],
-  ] as const
+  const count = (key: string, label: string) => (totals?.[key] ?? 0).toLocaleString() + ' ' + label
+  const importAll = manage && ready.length > 1 && (
+    <button disabled={!!copying} onClick={() => void importRows(ready)}>
+      <FolderInput /> Import all {ready.length}
+    </button>
+  )
+  const lit = mainFilters.includes(filter.id) ? filter.id : 'failures'
   return (
     <section className="activity-panel">
       <div className="activity-controls">
-        <ActivityNavigation
-          tab={history ? 'History' : 'Queue'}
-          user={user}
-          counts={stats}
-          request={request}
-        />
-        <div className="activity-sync">
-          {!history && rows.dataUpdatedAt > 0 && (
-            <small>
-              Updated{' '}
-              {new Date(rows.dataUpdatedAt).toLocaleTimeString(undefined, {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-              })}
-            </small>
-          )}
-          <button
-            disabled={busy}
-            aria-label={refreshLabel}
-            title={refreshLabel}
-            onClick={() => change(manage && !history ? 'queue/refresh' : undefined)}
-          >
-            <RefreshCw className={busy ? 'activity-spin' : ''} />
-            <span>{refreshLabel}</span>
-          </button>
-        </div>
+        <ActivityNavigation tab={tab} user={user} counts={stats} request={request} />
+        <button
+          className="icon activity-sync"
+          disabled={busy}
+          aria-label={refreshLabel}
+          title={
+            refreshLabel +
+            (rows.dataUpdatedAt
+              ? ' · updated ' + new Date(rows.dataUpdatedAt).toLocaleTimeString()
+              : '')
+          }
+          onClick={() => change(manage && !history ? 'queue/refresh' : undefined)}
+        >
+          <RefreshCw className={busy ? 'activity-spin' : ''} />
+        </button>
       </div>
-      {history ? (
+      {history && (
         <>
-          {scope ? (
+          {scope && (
             <div className="activity-heading activity-scope">
               <h2>
                 {scope.label} history
@@ -971,73 +712,34 @@ export default function Activity({ request, writable, user }: Props) {
                 <X /> Show all history
               </a>
             </div>
-          ) : (
-            <section className="activity-rollup">
-              <h2>Last 7 days</h2>
-              {summary.error ? (
-                <p role="alert">Couldn’t load the seven-day summary.</p>
-              ) : (
-                <div>
-                  {summaryItems.map(([id, label, count, Icon]) => (
-                    <a
-                      key={id}
-                      href={
-                        historyPath +
-                        '?event=' +
-                        id +
-                        (term ? '&q=' + encodeURIComponent(term) : '')
-                      }
-                      aria-current={filter.id === id ? 'true' : undefined}
-                      data-event={id}
-                      title={'View all ' + label.toLowerCase() + ' events'}
-                    >
-                      <Icon />
-                      <strong>{totals ? count.toLocaleString() : '—'}</strong>
-                      <span>{label}</span>
-                    </a>
-                  ))}
-                </div>
-              )}
-            </section>
           )}
           <div className="activity-controls">
+            <div className="subtabs activity-switch" role="group" aria-label="Filter events">
+              {eventFilters
+                .filter((f) => mainFilters.includes(f.id))
+                .map((f) => (
+                  <button
+                    key={f.id}
+                    aria-pressed={lit === f.id}
+                    onClick={() => update('event', f.id === 'all' ? '' : f.id)}
+                  >
+                    {f.id === 'all' ? 'All' : f.id === 'failures' ? 'Failed' : f.label}
+                  </button>
+                ))}
+            </div>
             {searchForm}
-            <select
-              aria-label="Filter events"
-              value={filter.id}
-              onChange={(e) => update('event', e.target.value)}
-            >
-              {eventFilters.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
           </div>
+          {!scope && totals && (
+            <p className="activity-week">
+              Last 7 days:{' '}
+              {[
+                count('grabbed', 'grabbed'),
+                count('import_completed', 'imported'),
+                failures.toLocaleString() + ' failed',
+              ].join(', ')}
+            </p>
+          )}
         </>
-      ) : (
-        <nav className="subtabs activity-switch" aria-label="Queue view">
-          {queueViews.map((view) => {
-            const Icon = queueIcons[view]
-            return (
-              <a
-                key={view}
-                // The badge leaves out routine failures, so its link does too.
-                href={
-                  queueHref(view) +
-                  (view === 'Failed' && stats?.failed ? '?severity=attention' : '')
-                }
-                aria-current={tab === view ? 'page' : undefined}
-              >
-                <Icon />
-                {view === 'Queue' ? 'Overview' : view}
-                {!!queueBadges[view] && (
-                  <span data-alert={view === 'Failed' && !!stats?.failed}>{queueBadges[view]}</span>
-                )}
-              </a>
-            )
-          })}
-        </nav>
       )}
       {error && (
         <p role="alert">
@@ -1084,92 +786,57 @@ export default function Activity({ request, writable, user }: Props) {
           )}
         </div>
       )}
-      {fullQueue && (
-        <>
-          {stats && issues > 0 && (
-            <section className="activity-group">
-              <div className="activity-heading">
-                <h2>
-                  <CircleAlert />
-                  Needs attention <span>{issues}</span>
-                </h2>
-                {stats.failed > 0 && (
-                  <a href={queueHref('Failed') + '?severity=attention'}>
-                    All errors <ArrowRight />
-                  </a>
-                )}
+      {fullQueue && issues > 0 && (
+        <section className="activity-group">
+          <div className="activity-heading">
+            <h2>
+              Needs attention <span>{issues}</span>
+            </h2>
+            {blocked.some((row) => ready.includes(row)) && importAll}
+            {!!stats && stats.failed > 3 && (
+              <a href={failedPath}>
+                All {stats.failed.toLocaleString()} failed <ArrowRight />
+              </a>
+            )}
+          </div>
+          <div className="activity-list">
+            {stats?.unreachable?.map((c) => (
+              <div key={c.id} className="activity-note" data-tone="red">
+                <WifiOff />
+                <div>
+                  <strong>{c.name} unreachable</strong>
+                  <p>Downloads on this client can’t be checked right now.</p>
+                </div>
+                {user.isAdmin && <a href="#/tools/download-clients">Settings</a>}
               </div>
-              <div className="activity-list">
-                {stats.unreachable?.map((c) => (
-                  <div key={c.id} className="activity-note" data-tone="red">
-                    <WifiOff />
-                    <div>
-                      <strong>{c.name} unreachable</strong>
-                      <p>{c.type}</p>
-                    </div>
-                    {user.isAdmin && <a href="#/tools/download-clients">Settings</a>}
-                  </div>
-                ))}
-                {!!stats.failed && attention.data?.data.map(render)}
-                {stalled.map(render)}
-                {stuck.slice(0, 3).map(render)}
-                {stats.stuckImporting > 3 || stats.stuckImporting > stuck.length ? (
-                  <a
-                    className="activity-note"
-                    href={queueHref('Importing') + '?severity=attention'}
-                  >
-                    {stats.stuckImporting} stuck{' '}
-                    {stats.stuckImporting === 1 ? 'import' : 'imports'} <ArrowRight />
-                  </a>
-                ) : null}
-                {attention.isFetching && !attention.data && <p role="status">Checking errors…</p>}
-              </div>
-            </section>
-          )}
-          {user.isAdmin && !!stats?.unmatchedPending && (
-            <a className="activity-note" href="#/tools/review">
-              <FolderSearch />
-              {stats.unmatchedPending} unmatched {stats.unmatchedPending === 1 ? 'file' : 'files'}{' '}
-              to review <ArrowRight />
-            </a>
-          )}
-        </>
-      )}
-      {overview && rows.data && (!!transfers.length || !!selected) && (
-        <Transfers
-          key={selected ?? String(stalledOnly)}
-          entries={transfers}
-          {...{ selected, manage, busy, batch, render, stalledOnly }}
-          admin={user.isAdmin}
-        />
+            ))}
+            {!!stats?.failed && attention.data?.data.map(render)}
+            {stalled.map(render)}
+            <Short rows={blocked} render={render} noun="waiting imports" />
+            {attention.isFetching && !attention.data && <p role="status">Checking errors…</p>}
+          </div>
+        </section>
       )}
       {fullQueue && !!moving.length && (
         <section className="activity-group">
           <div className="activity-heading">
-            <h2>Importing</h2>
-            <a href={queueHref('Importing')}>
-              View all ({stats?.importing}) <ArrowRight />
-            </a>
+            <h2>
+              Ready to import <span>{moving.length}</span>
+            </h2>
+            {!blocked.some((row) => ready.includes(row)) && importAll}
           </div>
-          <div className="activity-list">{moving.slice(0, 4).map(render)}</div>
+          <div className="activity-list">
+            <Short rows={moving} render={render} noun="downloads" />
+          </div>
         </section>
       )}
-      {tab === 'Importing' && (!!stats?.importing || severity !== 'all') && (
-        <div className="activity-controls">
-          <select
-            aria-label="Import state"
-            value={severity}
-            onChange={(e) => update('severity', e.target.value)}
-          >
-            <option value="all">All imports ({stats?.importing.toLocaleString() ?? '…'})</option>
-            <option value="attention">
-              Stuck ({stats?.stuckImporting.toLocaleString() ?? '…'})
-            </option>
-            <option value="routine">
-              In progress ({stats ? tally(stats).imports.toLocaleString() : '…'})
-            </option>
-          </select>
-        </div>
+      {overview && rows.data && (!!transfers.length || !!selected) && (
+        <Transfers
+          key={selected}
+          entries={transfers}
+          {...{ selected, manage, busy, batch, render }}
+          admin={user.isAdmin}
+        />
       )}
       {tab === 'Failed' && (
         <div className="activity-controls failure-controls">
@@ -1178,40 +845,30 @@ export default function Activity({ request, writable, user }: Props) {
             value={severity}
             onChange={(e) => update('severity', e.target.value)}
           >
-            <option value="all">
-              All failures ({stats ? (stats.failed + stats.failedRoutine).toLocaleString() : '…'})
-            </option>
             <option value="attention">
               Needs attention ({stats?.failed.toLocaleString() ?? '…'})
             </option>
             <option value="routine">
               Routine ({stats?.failedRoutine.toLocaleString() ?? '…'})
             </option>
+            <option value="all">
+              All failures ({stats ? (stats.failed + stats.failedRoutine).toLocaleString() : '…'})
+            </option>
             <option value="archived">Archived ({stats?.archived.toLocaleString() ?? '…'})</option>
           </select>
           {searchForm}
-          {manage && entries.length > 0 && (
+          {manage && severity === 'attention' && entries.length > 1 && (
             <button
               disabled={busy || pendingSearch}
               onClick={() => archive(entries.map((r) => r.id))}
             >
-              {archived ? <ArchiveRestore /> : <Archive />}
-              {archived ? 'Restore' : 'Archive'} {entries.length}
+              <Archive /> Archive these {entries.length}
             </button>
           )}
           {manage &&
-            (archived ? !!stats?.archived : severity !== 'attention' && !!stats?.failedRoutine) && (
-              <button
-                disabled={busy || pendingSearch}
-                title={
-                  archived
-                    ? 'Restore every archived failure' + (term ? ' matching the search' : '')
-                    : 'Archive every routine failure' +
-                      (term ? ' matching the search' : '') +
-                      ' on all pages'
-                }
-                onClick={() => archiveAll(archived)}
-              >
+            severity !== 'attention' &&
+            (archived ? !!stats?.archived : !!stats?.failedRoutine) && (
+              <button disabled={busy || pendingSearch} onClick={() => archiveAll(archived)}>
                 {archived ? <ArchiveRestore /> : <Archive />}
                 {archived ? 'Restore all' : 'Archive all routine'}
               </button>
@@ -1236,8 +893,6 @@ export default function Activity({ request, writable, user }: Props) {
               <button onClick={() => update('q', '')}>Clear filter</button>
             ) : history && (filter.id !== 'all' || term) ? (
               <a href={historyPath + (scope ? '?' + scope.param : '')}>Clear filters</a>
-            ) : stalledOnly ? (
-              <a href={activityPath}>Show all transfers</a>
             ) : overview && setup.missing('clients') ? (
               <>
                 <p>Downloads appear here once Hamster can hand releases to a download client.</p>
@@ -1280,22 +935,11 @@ export default function Activity({ request, writable, user }: Props) {
           ))
         : !overview &&
           !!entries.length && <div className="activity-list">{entries.map(render)}</div>}
-      {fullQueue && !!stats?.failedRoutine && (
-        <a className="activity-note" href={queueHref('Failed') + '?severity=routine'}>
-          <Archive />
-          <div>
-            {stats.failedRoutine.toLocaleString()} routine{' '}
-            {stats.failedRoutine === 1 ? 'failure' : 'failures'}
-            <p>Skipped or already in the library</p>
-          </div>
-          <ArrowRight />
-        </a>
-      )}
       {idle && !!recent.data?.data.length && (
         <section className="activity-group">
           <div className="activity-heading">
-            <h2>Recently completed</h2>
-            <a href={queueHref('Completed')}>
+            <h2>Just finished</h2>
+            <a href={historyPath + '?event=imported'}>
               View all <ArrowRight />
             </a>
           </div>
@@ -1341,241 +985,5 @@ export default function Activity({ request, writable, user }: Props) {
         />
       )}
     </section>
-  )
-}
-
-type Duplicate = {
-  pauseId: string
-  keepId: string
-  title: string
-  progress: number
-  keepProgress: number
-}
-type Requests = {
-  total: number
-  lastPage: number
-  running: boolean
-  items: { id: string; title: string; section: string; hasProfile: boolean }[]
-}
-type Preview = {
-  found: boolean
-  message?: string
-  confirmToken: string
-  client: { name: string }
-  profile: string
-  release: { title: string; score: number; indexer: string }
-}
-type Debug = {
-  counts: { enabledClients: number; untracked: number; missingOutput: number }
-  monitor: { enabled: boolean; paused: boolean }
-}
-function Maintenance({
-  request,
-  writable,
-  disabled,
-  reload,
-}: {
-  request: Api
-  writable: boolean
-  disabled: boolean
-  reload: () => Promise<void>
-}) {
-  const [open, setOpen] = useState(false)
-  const [page, setPage] = useState(1)
-  const [id, select] = useState('')
-  const [preview, setPreview] = useState<Preview>()
-  const [dupes, setDupes] = useState<Duplicate[]>()
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const busy = disabled || loading
-  const debug = useQuery({
-    enabled: open,
-    queryKey: ['queue', 'debug'],
-    queryFn: ({ signal }) => request<Debug>('queue/debug', undefined, signal),
-    staleTime: 0,
-  })
-  const requests = useQuery({
-    enabled: open,
-    queryKey: ['queue', 'requested', page],
-    queryFn: ({ signal }) =>
-      request<Requests>('queue/requested-status?page=' + page, undefined, signal),
-    staleTime: 0,
-  })
-  const status = requests.data
-  const item =
-    status?.items.find((i) => i.id === id) ??
-    status?.items.find((i) => i.hasProfile) ??
-    status?.items[0]
-  const data = debug.data
-  function reset() {
-    setPreview(undefined)
-    setError('')
-    setNotice('')
-  }
-  async function action(work: () => Promise<void>) {
-    if (!writable || busy) return
-    setLoading(true)
-    reset()
-    try {
-      await work()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Queue action unavailable.')
-    } finally {
-      setLoading(false)
-    }
-  }
-  async function review() {
-    const data = await request<{ duplicates: Duplicate[] }>('queue/deduplicate', {})
-    setDupes(data.duplicates)
-  }
-  async function refresh() {
-    await Promise.all([reload(), requests.refetch(), debug.refetch()])
-  }
-  return (
-    <details className="activity-manage" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>
-        <SlidersHorizontal /> Requests and queue checks <ChevronRight />
-      </summary>
-      {data && (
-        <div className="activity-diagnostics">
-          <span>
-            Monitor <b>{data.monitor.paused ? 'Paused' : data.monitor.enabled ? 'On' : 'Off'}</b>
-          </span>
-          <span>
-            Enabled clients <b>{data.counts.enabledClients}</b>
-          </span>
-          <span>
-            Untracked <b>{data.counts.untracked}</b>
-          </span>
-          <span>
-            Missing output paths <b>{data.counts.missingOutput}</b>
-          </span>
-        </div>
-      )}
-      {status && (
-        <div className="activity-maint-row">
-          <strong>{status.total} missing requests</strong>
-          {item && (
-            <select
-              aria-label="Library request"
-              disabled={busy}
-              value={item.id}
-              onChange={(e) => {
-                select(e.target.value)
-                reset()
-              }}
-            >
-              {status.items.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.title}
-                  {entry.hasProfile ? '' : ' · No profile'}
-                </option>
-              ))}
-            </select>
-          )}
-          {item && writable && (
-            <button
-              disabled={busy || status.running || !item.hasProfile}
-              onClick={() =>
-                action(async () => {
-                  const result = await request<Preview>('queue/search-requested', {
-                    itemId: item.id,
-                  })
-                  if (result.found) setPreview(result)
-                  else setNotice(result.message || 'No eligible results.')
-                })
-              }
-            >
-              Preview match
-            </button>
-          )}
-        </div>
-      )}
-      {status && (page > 1 || page < status.lastPage) && (
-        <div className="activity-maint-row">
-          <button
-            disabled={busy || page <= 1}
-            onClick={() => {
-              reset()
-              setPage(page - 1)
-            }}
-          >
-            Previous
-          </button>
-          <button
-            disabled={busy || page >= status.lastPage}
-            onClick={() => {
-              reset()
-              setPage(page + 1)
-            }}
-          >
-            Next
-          </button>
-        </div>
-      )}
-      {item && !item.hasProfile && (
-        <p>Assign a quality profile or use Find releases on the library item.</p>
-      )}
-      {preview && (
-        <div className="activity-maint-row">
-          <div>
-            <strong>{preview.release.title}</strong>
-            <p>
-              {preview.profile} · {preview.release.score} pts · {preview.release.indexer} →{' '}
-              {preview.client.name}
-            </p>
-          </div>
-          <button
-            className="primary"
-            disabled={busy}
-            onClick={() =>
-              action(async () => {
-                await request('queue/search-requested', { confirmToken: preview.confirmToken })
-                setNotice('Added to queue.')
-                await refresh()
-              })
-            }
-          >
-            Confirm download
-          </button>
-          <button disabled={busy} onClick={reset}>
-            Cancel
-          </button>
-        </div>
-      )}
-      {writable && (
-        <div className="activity-maint-row">
-          <button disabled={busy} onClick={() => action(review)}>
-            Check duplicates
-          </button>
-          {dupes?.length === 0 && <p>No exact duplicates on the same client.</p>}
-        </div>
-      )}
-      {dupes?.map((d) => (
-        <div key={d.pauseId} className="activity-maint-row">
-          <div>
-            <strong>{d.title}</strong>
-            <p>Keep {d.keepProgress}% running. You can resume the other copy later.</p>
-          </div>
-          <button
-            disabled={busy}
-            onClick={() =>
-              action(async () => {
-                await request('queue/deduplicate', { pauseId: d.pauseId, keepId: d.keepId })
-                await Promise.all([review(), refresh()])
-              })
-            }
-          >
-            Pause copy at {d.progress}%
-          </button>
-        </div>
-      ))}
-      {loading && <p role="status">Checking queue…</p>}
-      {notice && <p role="status">{notice}</p>}
-      {(error || debug.error || requests.error) && (
-        <p role="alert">{error || debug.error?.message || requests.error?.message}</p>
-      )}
-    </details>
   )
 }
