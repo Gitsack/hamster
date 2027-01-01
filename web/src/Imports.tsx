@@ -539,7 +539,8 @@ function FolderScan({
       )
     } catch (e) {
       // fetch reports a lost connection as a TypeError with a different text per browser.
-      const offline = e instanceof TypeError
+      // The app's own request function may name it ConnectionError instead.
+      const offline = e instanceof TypeError || (e as Error).name === 'ConnectionError'
       if (!signal.aborted)
         setError(
           offline
