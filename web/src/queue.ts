@@ -16,6 +16,8 @@ export type Entry = {
   stallHint?: string
   replacing?: boolean
   recovery?: { outcome: string; message: string }
+  /** Why a finished download is not in the library yet. */
+  import?: { code: string; message: string }
   severity?: string
   errorMessage?: string
   sourceTitle?: string
@@ -154,6 +156,27 @@ export function historyFilter(row: Entry) {
   }
   const source = row.title || row.sourceTitle
   return source ? new URLSearchParams({ q: source.slice(0, 120) }).toString() : undefined
+}
+
+export type ImportStep = {
+  action: 'import' | 'choose' | 'match' | 'manual' | 'remove'
+  /** It will not get into the library without someone's help. */
+  blocked: boolean
+  /** Its files can be listed and picked one at a time. */
+  files: boolean
+}
+
+/** The next step for a finished download, from the reason the importer gave. */
+export function importStep(row: Entry): ImportStep {
+  const code = row.import?.code
+  if (code === 'choose') return { action: 'choose', blocked: true, files: true }
+  if (code === 'pack') return { action: 'match', blocked: true, files: false }
+  if (code === 'unlinked') return { action: 'manual', blocked: true, files: false }
+  // Trying again cannot succeed while the library has a file or a twin is queued.
+  if (code === 'exists' || code === 'duplicate')
+    return { action: 'remove', blocked: true, files: false }
+  const blocked = code ? code !== 'settling' : !!row.stuck
+  return { action: 'import', blocked, files: true }
 }
 
 /** Failed and stalled transfers can be replaced. One whose title has a file needs nothing. */

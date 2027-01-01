@@ -2,10 +2,11 @@ import { applyDisplayMode, preference } from './preferences'
 import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
-import type { Api } from './api'
 import { apiError } from './apiError'
+import { AccountChanged } from './AccountChanged'
+import { ownChanges, type Send } from './ownChanges'
 import { createRoot } from 'react-dom/client'
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
 import { SkipLink } from './SkipLink'
@@ -33,15 +34,28 @@ const cache = new QueryClient({ defaultOptions: { queries: { retry: false, stale
 function Library() {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
+  // Who the server says is signed in, after it refused a change of the account `shown`.
+  const [change, setChange] = useState<{ shown: User; current: User }>()
   function clearSession() {
     cache.clear()
     setUser(null)
+    setChange(undefined)
   }
-  const request: Api = useCallback(
-    async <T,>(path: string, body?: object, signal?: AbortSignal, method?: string): Promise<T> => {
+  const send: Send = useCallback(
+    async <T,>(
+      path: string,
+      body?: object,
+      signal?: AbortSignal,
+      method?: string,
+      name?: string
+    ): Promise<T> => {
       const response = await fetch('/api/v1/' + path, {
         method: method ?? (body === undefined ? 'GET' : 'POST'),
-        headers: { 'X-Hamster': '1', ...(body && { 'Content-Type': 'application/json' }) },
+        headers: {
+          'X-Hamster': '1',
+          ...(name && { 'X-Hamster-Session': name }),
+          ...(body && { 'Content-Type': 'application/json' }),
+        },
         body: JSON.stringify(body),
         signal,
         redirect: 'error',
@@ -62,12 +76,17 @@ function Library() {
   )
   useEffect(() => {
     const abort = new AbortController()
-    request<User>('me', undefined, abort.signal)
+    send<User>('me', undefined, abort.signal)
       .then(setUser)
       .catch(() => {})
       .finally(() => setLoading(false))
     return () => abort.abort()
-  }, [request])
+  }, [send])
+  const request = useMemo(
+    () => ownChanges(send, user, (current) => user && setChange({ shown: user, current })),
+    // One per sign-in, so that a page that is gone cannot act for the next one.
+    [send, user]
+  )
   const capabilities = useQuery({
     queryKey: ['capabilities', user?.id],
     enabled: !!user,
@@ -180,6 +199,10 @@ function Library() {
     <>
       {user && <SkipLink />}
       {app}
+      {/* Not by id: a late answer to an earlier sign-in of the same person is obsolete too. */}
+      {change && change.shown === user && (
+        <AccountChanged {...change} close={() => setChange(undefined)} />
+      )}
     </>
   )
 }
