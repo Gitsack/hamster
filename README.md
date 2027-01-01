@@ -27,7 +27,7 @@ For account recovery, run `bash scripts/reset-password.sh EMAIL` with the writab
 
 1. Open [Hamster](http://127.0.0.1:3333) and sign in. Use **Settings → Media** to add a movie folder at `/media/movies`.
 2. Use **Search** to add a title manually. A new installation starts with two quality profiles per media type, such as HD-1080p and Ultra-HD for movies. New titles get the first one unless you pick another. API requests without `qualityProfileId` get the same default. Leave Search empty to browse movie and TV suggestions, or use Music → Tracks for online song lookup. Library → Music → Tracks searches local files. Movie and TV lookups use `TMDB_API_KEY` or the key stored in Settings → Media → Libraries.
-3. Place a finished file in `downloads/`. In **Imports**, select the title and preview the copy. Confirm the destination, then open the movie to play it. For existing library files choose **Link in place**.
+3. Place a finished file in `downloads/`. In **Activity → Import**, select the title and preview the copy. Confirm the destination, then open the movie to play it. For existing library files choose **Link in place**.
 4. Use **Dashboard** to resume playback or reading, start the next episode of a show, or filter unwatched on-disk movies by mood and length. **Customize** arranges the rows on this device. Members can use **Search** or the header search to look up movies, TV shows, albums and books that are not in the library, and request them for an administrator to approve. Use **Watchlist** for private saves and shared requests, and **Activity** to follow transfers or review a folder import. If something is wrong with a title, choose **Report a problem** on its details, in the player or in the reader. Administrators answer under **Activity → Reports**, and members see their own reports there. Press ⌘K or Ctrl+K to jump to a title, download or setting. Administrators can configure release sources and clients, assign quality profiles and tags, test format scoring, create movie versions and manage integrations.
 
 ## Local development with existing services
@@ -74,6 +74,8 @@ The native server starts **read-only**. Use an existing migrated database with a
 ## Sign-in and local access
 
 Writable servers keep sessions in PostgreSQL across restarts and image rebuilds. Regular browser and bearer sessions last eight hours from sign-in. Under **Account → Household access**, an administrator can let one member enroll a trusted browser for up to 30 days. Changing this policy revokes enrolled browsers. Signing out, resetting a password or deleting the account still ends access. Read-only previews keep separate, temporary sessions.
+
+Tabs and windows of one browser share its sign-in. If someone else signs in there, a page that was left open cannot change the next person's account: Hamster saves nothing and shows who is signed in now.
 
 Under **Settings → Users & access → Local network access**, choose a member to let local devices use Hamster without signing in. New libraries require sign-in by default. Existing 1.x local access settings apply again, including the oldest administrator when that was the saved choice. Choose **Require sign-in** to turn this off. A password session takes priority. Use the sign-in icon in the sidebar to switch accounts or manage users, access policies and API keys. When you sign out on the LAN, Hamster returns to the local account.
 

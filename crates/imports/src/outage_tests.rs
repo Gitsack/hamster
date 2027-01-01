@@ -1,8 +1,16 @@
 //! A share that disconnects and leaves something in its mount point. Swapping
 //! directories stands in for the mount. Called by the worker test, because
 //! only one import runs at a time.
-use super::{automatic::attempt, *};
+use super::{
+    automatic::{Outcome, attempt},
+    *,
+};
 use std::{fs, time::SystemTime};
+
+async fn imported(pool: &PgPool, src: &Path, media: &Path, id: Uuid) -> Result<bool, Error> {
+    let outcome = attempt(pool, src, media, id, None).await?;
+    Ok(outcome == Outcome::Imported)
+}
 
 /// Every file below a folder.
 fn tree(dir: &Path) -> Vec<String> {
@@ -133,7 +141,7 @@ pub(super) async fn exercise(pool: &PgPool) {
             }
         }
     };
-    let tick = |id| attempt(pool, &src, &media, id);
+    let tick = |id| imported(pool, &src, &media, id);
     // This pool takes a while to clean up a connection it gets back, so an
     // attempt that leaves its rollback to the pool is caught every time.
     let slow = sqlx::postgres::PgPoolOptions::new()
@@ -146,7 +154,7 @@ pub(super) async fn exercise(pool: &PgPool) {
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    let slowly = |id| attempt(&slow, &src, &media, id);
+    let slowly = |id| imported(&slow, &src, &media, id);
     let status = async |id: Uuid| -> String {
         sqlx::query_scalar("SELECT status FROM downloads WHERE id=$1")
             .bind(id)

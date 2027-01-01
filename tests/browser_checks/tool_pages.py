@@ -1,4 +1,7 @@
 def check_tool_pages(page):
+    # The smoke server has no download folder, which Imports opens on.
+    page.route('**/api/v1/files/browse-completed*',lambda route:route.fulfill(
+        json=dict(importing=[],entries=[],truncated=False,skipped=0)))
     page.route('**/api/v1/settings/watch-providers?*',lambda route:route.fulfill(json={'providers':[]}))
     for slug in ('overview','watchlist','requests','for-you','calendar','discover','releases','activity',
                  'activity/history','imports','review','tags','lists','settings','media',

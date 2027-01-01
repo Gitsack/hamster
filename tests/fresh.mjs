@@ -15,6 +15,7 @@ import pg from 'pg'
 import { checkOutage } from './outage.mjs'
 import { passwordHash } from './password.mjs'
 import { freePort } from './ports.mjs'
+import { checkStaleTab } from './stale-tab.mjs'
 import { setupSteps } from '../web/src/settingsStatus.ts'
 
 const url = new URL(process.env.DATABASE_URL)
@@ -483,6 +484,7 @@ try {
   } finally {
     await fixtures.end()
   }
+  await checkStaleTab(api, base, url.href, password)
   const { backup } = await api('system/backup', {}, 'POST', 201)
   const archive = 'system/backup/' + backup.name
   const confirm = { confirm: backup.name }
