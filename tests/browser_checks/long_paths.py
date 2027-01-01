@@ -42,7 +42,7 @@ def check_long_paths(page):
         fail[0] = width == 390
         page.set_viewport_size(dict(width=width, height=844))
         page.emulate_media(color_scheme=scheme)
-        page.goto('http://127.0.0.1:43337/?qa=long-paths-' + str(width) + '#/tools/imports')
+        page.goto('http://127.0.0.1:43337/?qa=long-paths-' + str(width) + '#/tools/imports/library')
         page.get_by_label('Registered folder').select_option(root['id'])
         page.get_by_role('button', name='Scan folder').click()
         row = page.locator('.import-row').filter(has_text='Delta 2')

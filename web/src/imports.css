@@ -108,24 +108,19 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.import-workspace .import-tabs {
-  gap: 8px;
+.import-back {
+  width: fit-content;
+  border-color: transparent;
+  background: none;
+  color: var(--dim);
+  margin-left: -12px;
 }
-.import-workspace .import-tabs button {
-  flex: 1;
-  height: 44px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  font-weight: 550;
+.import-back:hover {
+  color: var(--ink);
 }
-.import-workspace .import-tabs button:hover {
-  background: var(--tray);
-}
-.import-workspace .import-tabs [aria-pressed='true'] {
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
-  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+.import-heading > div:first-child:not(.import-mode) {
+  flex: 1 1 260px;
+  min-width: 0;
 }
 .import-workspace > .import-file {
   margin-top: 4px;
@@ -406,15 +401,6 @@
   }
 }
 @container imports (max-width:620px) {
-  .import-workspace .import-tabs {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .import-workspace .import-tabs button {
-    font-size: 12px;
-    padding: 0 4px;
-    gap: 6px;
-  }
   .import-scan,
   .import-filters {
     grid-template-columns: minmax(0, 1fr);
@@ -442,7 +428,6 @@
   }
 }
 @container imports (max-width:350px) {
-  .import-workspace .import-tabs svg,
   .import-mode svg {
     display: none;
   }
@@ -537,5 +522,14 @@
   .new-title input,
   .new-title select {
     min-height: 44px;
+  }
+}
+
+.import-heading h2 + p {
+  margin-top: 4px;
+}
+@media (max-width: 640px) {
+  .import-heading > .import-buttons {
+    justify-content: start;
   }
 }

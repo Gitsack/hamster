@@ -56,7 +56,7 @@ def check_undo_paused(page):
         route.fulfill(json=data)
 
     def paused(name, heading='Paused'):
-        page.goto(f'http://127.0.0.1:43337/?qa=undo-paused-{name}#/tools/imports')
+        page.goto(f'http://127.0.0.1:43337/?qa=undo-paused-{name}#/tools/imports/library')
         page.get_by_role('button', name='Add a folder', exact=True).click()
         page.get_by_role('button', name='Check folder').click()
         page.get_by_role('heading', name=heading + ': Old collection').wait_for()

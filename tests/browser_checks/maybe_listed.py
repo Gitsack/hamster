@@ -97,7 +97,7 @@ def serve(page, data):
 
 
 def open_review(page, name):
-    page.goto(URL + '?qa=' + name + '#/tools/imports')
+    page.goto(URL + '?qa=' + name + '#/tools/imports/library')
     page.get_by_role('button', name='Add a folder', exact=True).click()
     page.get_by_role('button', name='Check folder').click()
     page.get_by_role('heading', name='Review Film shelf').wait_for()

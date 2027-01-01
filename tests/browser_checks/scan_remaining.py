@@ -97,7 +97,7 @@ def check_scan_remaining(page):
             item.clear()
         open_steps[0] = 0
         mode.update(hold=hold, fail=fail, still=still, away=away, lost=lost, skip=skip)
-        page.goto('http://127.0.0.1:43337/?qa=remaining-' + tag + '#/tools/imports')
+        page.goto('http://127.0.0.1:43337/?qa=remaining-' + tag + '#/tools/imports/library')
         page.get_by_label('Registered folder').select_option(roots[0]['id'])
         button('Scan folder').click()
         button('Scan remaining').click()
@@ -235,10 +235,10 @@ def check_scan_remaining(page):
     # Leaving the tab ends the scan. Coming back offers to resume it.
     start('leave', hold=3)
     wait_held()
-    button('Downloads').click()
+    page.get_by_role('link', name='Download folder', exact=True).click()
     answer(*held.pop())
     quiet(3)
-    button('Scan a folder').click()
+    page.get_by_role('link', name='Library folders', exact=True).click()
     page.get_by_text('204 files checked in 2 steps, up to').wait_for()
     mode['hold'] = 5
     button('Resume scan').click()

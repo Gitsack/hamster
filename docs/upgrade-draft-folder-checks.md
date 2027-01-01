@@ -37,7 +37,7 @@ Older drafts did not save which titles an undo was confirmed for, so nobody gues
 
 - What was already undone stays undone.
 - Everything else stays in the library, and the check shows as added again.
-- To finish, open it under **Activity → Imports → Add a folder → Earlier checks**, select **Undo…**, read the new summary and confirm it. A title that was in use then, but is not now, is listed for removal this time.
+- To finish, open it under **Activity → Import → Library folders → Add a folder → Earlier checks**, select **Undo…**, read the new summary and confirm it. A title that was in use then, but is not now, is listed for removal this time.
 
 An undo that was confirmed on a newer build is saved with its titles. The script leaves it alone, and **Continue** finishes it.
 

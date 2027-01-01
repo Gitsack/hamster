@@ -120,7 +120,7 @@ export function LeftoverSheet({
               className="primary"
               disabled={busy}
               onClick={() => {
-                location.hash = '#/tools/imports?folder=' + folder.id
+                location.hash = '#/tools/imports/library?folder=' + folder.id
               }}
             >
               <FolderSearch />

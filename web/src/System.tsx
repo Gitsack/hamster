@@ -477,7 +477,7 @@ export default function System({ request, user, writable }: Props) {
                 </a>
               )}
               {!!counts.stuckImporting && (
-                <a className="sys-failure" href="#/tools/activity/importing">
+                <a className="sys-failure" href="#/tools/activity">
                   {counts.stuckImporting} stuck importing <ArrowRight />
                 </a>
               )}

@@ -269,6 +269,103 @@
     display: none;
   }
 }
+/* Fingers get 44px to hit. The hit area grows around a control, not the control itself. */
+@media (pointer: coarse) {
+  .home :is(.home-heading a, .recent-history, .match-heading a, .rec-empty button),
+  .home :is(.detail-strip > div button, .deck-controls > :is(a, button)),
+  .home-shelf a,
+  .home-status section > a.attention,
+  /* Beside a notice this button is placed in the corner. */
+  :where(.home-actions > *) {
+    position: relative;
+  }
+  .home
+    :is(
+      .home-heading a,
+      .recent-history,
+      .match-heading a,
+      .rec-empty button,
+      .home-actions > *,
+      .detail-strip > div button,
+      .deck-controls > :is(a, button),
+      .home-continue > .icon,
+      .cover-preview
+    )::after {
+    content: '';
+    position: absolute;
+    inset: var(--tap);
+  }
+  .home .home-actions:has(a) {
+    margin-bottom: -4px;
+  }
+  .home .home-dashboard .home-actions > ::after {
+    inset-inline: 0;
+  }
+  /* Side by side there is no room around them. */
+  .home .deck-controls {
+    gap: 0;
+  }
+  .home .deck-controls > :is(a, button) {
+    min-width: 44px;
+  }
+  .home .detail-strip > div button {
+    width: 44px;
+  }
+  /* The list below a heading would cover the end of its hit areas. */
+  .home .detail-strip > div {
+    position: relative;
+    z-index: 1;
+  }
+  .home .home-tonight select {
+    height: 44px;
+  }
+  .home-tonight > div {
+    margin-bottom: 4px;
+  }
+  .home-status section > a.attention {
+    margin-block: 7.5px;
+  }
+  .home-status section > a.attention::after {
+    content: '';
+    position: absolute;
+    inset: -12.5px 0;
+  }
+  /* Two links share a shelf, so each one grows away from the other. */
+  .home-status section:has(.home-shelf) {
+    row-gap: 0;
+    padding-bottom: 4px;
+  }
+  /* The link above them grows upwards only. */
+  .home .home-status section:has(.home-shelf) .home-heading {
+    margin-bottom: 3px;
+  }
+  .home .home-status section:has(.home-shelf) .home-heading a::after {
+    inset-block: -23px -3px;
+  }
+  .home-shelf {
+    align-items: start;
+  }
+  .home-shelf > svg {
+    margin-top: 13px;
+  }
+  .home-shelf > div {
+    padding-block: 13px 14px;
+  }
+  .home-shelf > div > a {
+    display: block;
+  }
+  .home-shelf a::after {
+    content: '';
+    position: absolute;
+    inset: -13px 0 0;
+  }
+  .home-shelf > div > a:only-child::after {
+    inset-block: -13px;
+  }
+  .home-shelf > div > div a::after {
+    inset-block: 0 -14px;
+  }
+}
 .home-result > .catalog-cover {
   width: 40px;
   flex: none;

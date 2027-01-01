@@ -28,7 +28,7 @@ def check_check_incomplete(page):
 
     page.route('**/api/v1/**', mock)
     try:
-        page.goto('http://127.0.0.1:43337/?qa=check-incomplete#/tools/imports')
+        page.goto('http://127.0.0.1:43337/?qa=check-incomplete#/tools/imports/library')
         page.get_by_role('button', name='Add a folder', exact=True).click()
         page.get_by_role('button', name='Check folder').click()
         page.get_by_role('heading', name='Check incomplete: Old collection').wait_for()

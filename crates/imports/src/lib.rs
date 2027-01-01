@@ -1,4 +1,4 @@
-//! Single-file imports. Mount inside the server's authenticated administrator guard.
+//! Imports. Mount inside the server's authenticated administrator guard.
 mod automatic;
 mod cleanup;
 mod client_files;
@@ -10,6 +10,7 @@ mod links;
 mod new_title;
 mod packs;
 mod regroup;
+mod release;
 mod removal;
 mod routes;
 mod scan;
@@ -619,7 +620,7 @@ async fn attach(
     }
     if !plan.link_in_place && plan.kind != Kind::Track {
         let sql = format!(
-            "UPDATE downloads SET status='completed',completed_at=COALESCE(completed_at,now()),updated_at=now() WHERE status='importing' AND progress>=100 AND output_path=$1 AND {}_id=$2 AND ($3::uuid IS NULL OR id=$3)",
+            "UPDATE downloads SET status='completed',completed_at=COALESCE(completed_at,now()),updated_at=now(),output_path=$1,nzb_info=CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info-'import' ELSE nzb_info END WHERE status='importing' AND progress>=100 AND (output_path=$1 OR starts_with($1,rtrim(output_path,'/')||'/')) AND {}_id=$2 AND ($3::uuid IS NULL OR id=$3)",
             s.file
         );
         let updated = sqlx::query(&sql)

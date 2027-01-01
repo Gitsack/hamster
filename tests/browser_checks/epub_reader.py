@@ -45,6 +45,8 @@ def check_epub_reader(page):
         page.wait_for_function("""() => {
             const img = document.querySelector('.reader-flow').shadowRoot.querySelector('img')
             return img?.alt === 'A harbour below green hills' && img.naturalWidth && img.offsetHeight > 100 }""")
+        # Opening a book is not reading it. A save would follow within 300 ms.
+        page.wait_for_timeout(500)
         assert not library.saves
         # Tap zones, swipes and keys turn pages as they do in comics.
         tap(.9)

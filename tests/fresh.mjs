@@ -27,6 +27,7 @@ import pg from 'pg'
 import { checkOutage } from './outage.mjs'
 import { passwordHash } from './password.mjs'
 import { freePort } from './ports.mjs'
+import { checkStaleTab } from './stale-tab.mjs'
 import { setupSteps } from '../web/src/settingsStatus.ts'
 
 const url = new URL(process.env.DATABASE_URL)
@@ -201,8 +202,9 @@ try {
     )
     const links = async () =>
       (
-        await fresh.query(`SELECT to_jsonb(f) AS row FROM movie_files f
-          UNION ALL SELECT to_jsonb(v) FROM media_versions v ORDER BY 1`)
+        // Upgrades may add empty columns. What was stored must not change.
+        await fresh.query(`SELECT jsonb_strip_nulls(to_jsonb(f)) AS row FROM movie_files f
+          UNION ALL SELECT jsonb_strip_nulls(to_jsonb(v)) FROM media_versions v ORDER BY 1`)
       ).rows
     const before = await links()
     assert.equal(before.length, 4)
@@ -567,6 +569,7 @@ try {
   } finally {
     await fixtures.end()
   }
+  await checkStaleTab(api, base, url.href, password)
   const { backup } = await api('system/backup', {}, 'POST', 201)
   const archive = 'system/backup/' + backup.name
   const confirm = { confirm: backup.name }

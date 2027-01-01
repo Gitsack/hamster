@@ -560,8 +560,8 @@ dialog.intake-dialog {
   }
 }
 @container imports (max-width: 620px) {
-  /* The review needs the room. "All folders" leads back to these. */
-  .import-workspace:has(> .intake > .import-back) > .import-tabs {
+  /* The review needs the room. Its own "All folders" leads back to this one. */
+  .import-workspace:has(> .intake > .import-back) > .import-back {
     display: none;
   }
   .intake-setup,

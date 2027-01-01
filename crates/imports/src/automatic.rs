@@ -1,4 +1,4 @@
-//! Strict, opt-in import of single-file downloads. No inference from global search results.
+//! Opt-in import of finished downloads. No inference from global search results.
 use super::*;
 use hamster_titles::Identity;
 use sqlx::Connection;
@@ -24,13 +24,17 @@ pub async fn run(pool: PgPool) {
             Ok(rows) => {
                 for id in &rows {
                     cursor = *id;
-                    match attempt(&pool, &downloads, &media, *id).await {
-                        Ok(true) => tracing::info!(%id,"Completed single-file import"),
-                        Ok(false) => (),
+                    match attempt(&pool, &downloads, &media, *id, None).await {
+                        Ok(Outcome::Imported) => tracing::info!(%id,"Completed import"),
+                        Ok(Outcome::Waiting(why)) => explain(&pool, *id, &why).await,
                         Err((StatusCode::SERVICE_UNAVAILABLE, Json(problem))) => {
                             tracing::warn!(%id,reason=%problem["error"],"Import postponed")
                         }
-                        Err(_) => tracing::warn!(%id,"Import requires manual review"),
+                        Err((_, Json(problem))) => {
+                            let text = problem["error"].as_str().unwrap_or("The import failed.");
+                            tracing::warn!(%id,reason=%text,"Import requires manual review");
+                            explain(&pool, *id, &Waiting::new("failed", text)).await
+                        }
                     }
                 }
                 if rows.len() < 25 {
@@ -90,14 +94,136 @@ fn matches_name(
     }
 }
 
-type Ready = (String, String, Uuid, String, String);
-async fn ready(conn: &mut PgConnection, id: Uuid) -> Result<Option<Ready>, Error> {
+/// Why a finished download is not in the library yet. The code picks the next step in the UI.
+#[derive(Debug, PartialEq)]
+pub(super) struct Waiting {
+    pub code: &'static str,
+    pub message: String,
+}
+impl Waiting {
+    pub(super) fn new(code: &'static str, message: &str) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+#[derive(Debug, PartialEq)]
+pub(super) enum Outcome {
+    Imported,
+    Waiting(Waiting),
+}
+fn wait(code: &'static str, message: &str) -> Result<Outcome, Error> {
+    Ok(Outcome::Waiting(Waiting::new(code, message)))
+}
+fn settling() -> Result<Outcome, Error> {
+    wait(
+        "settling",
+        "The download just finished. It can be imported in a minute.",
+    )
+}
+
+fn busy() -> Result<Outcome, Error> {
+    wait(
+        "busy",
+        "Another import is running. This one can start when it is done.",
+    )
+}
+
+/// Keep the reason with the download so the queue can show it.
+pub(super) async fn explain(pool: &PgPool, id: Uuid, why: &Waiting) {
+    if why.code == "busy" {
+        return;
+    }
+    let result = sqlx::query(
+        "UPDATE downloads SET nzb_info=(CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info ELSE '{}'::jsonb END)||jsonb_build_object('import',$2::jsonb)
+         WHERE id=$1 AND status='importing' AND nzb_info->'import' IS DISTINCT FROM $2::jsonb",
+    )
+    .bind(id)
+    .bind(json!({"code":why.code,"message":why.message}))
+    .execute(pool)
+    .await;
+    if let Err(error) = result {
+        let _ = db(error);
+    }
+}
+
+#[derive(PartialEq)]
+pub(super) struct Ready {
+    pub output_path: String,
+    pub media: String,
+    pub target: Uuid,
+    pub title: String,
+    pub detail: String,
+    pub release: String,
+}
+impl Ready {
+    pub(super) fn kind(&self) -> Option<Kind> {
+        match self.media.as_str() {
+            "movies" => Some(Kind::Movie),
+            "books" => Some(Kind::Book),
+            "audiobooks" => Some(Kind::Audiobook),
+            "tv" => Some(Kind::Episode),
+            _ => None,
+        }
+    }
+    pub(super) fn wanted(&self, kind: Kind) -> release::Wanted<'_> {
+        release::Wanted {
+            kind,
+            title: &self.title,
+            detail: &self.detail,
+        }
+    }
+}
+pub(super) async fn ready(conn: &mut PgConnection, id: Uuid) -> Result<Option<Ready>, Error> {
     // A series or album reference alone cannot identify an episode or track.
-    sqlx::query_as(include_str!("ready.sql"))
+    let row = sqlx::query_as::<_, (String, String, Uuid, String, String, String)>(include_str!(
+        "ready.sql"
+    ))
+    .bind(id)
+    .fetch_optional(conn)
+    .await
+    .map_err(db)?;
+    Ok(row.map(
+        |(output_path, media, target, title, release, detail)| Ready {
+            output_path,
+            media,
+            target,
+            title,
+            detail,
+            release,
+        },
+    ))
+}
+
+/// Name the first rule in ready.sql that this download does not meet.
+async fn not_ready(conn: &mut PgConnection, id: Uuid) -> Result<Outcome, Error> {
+    let code = sqlx::query_scalar::<_, String>(include_str!("waiting.sql"))
         .bind(id)
         .fetch_optional(conn)
         .await
-        .map_err(db)
+        .map_err(db)?;
+    match code.as_deref() {
+        None => wait("gone", "This download is no longer waiting for import."),
+        Some("settling") => settling(),
+        Some("pack") => wait(
+            "pack",
+            "This download holds several items. Match its files to the library.",
+        ),
+        Some("duplicate") => wait(
+            "duplicate",
+            "Another download for the same title is still in the queue.",
+        ),
+        Some("missing") => wait(
+            "missing",
+            "The download client did not report where it saved the files.",
+        ),
+        Some("unlinked") => wait(
+            "unlinked",
+            "This download is not linked to a library title. Import its file manually.",
+        ),
+        _ => wait("busy", "Hamster is already working on this download."),
+    }
 }
 
 pub(super) async fn attempt(
@@ -105,80 +231,149 @@ pub(super) async fn attempt(
     downloads: &Path,
     media: &Path,
     id: Uuid,
-) -> Result<bool, Error> {
+    // A file an administrator picked from this download. It skips the name check only.
+    choice: Option<&Path>,
+) -> Result<Outcome, Error> {
     let Ok(_permit) = COPY.try_acquire() else {
-        return Ok(false);
+        return busy();
     };
     let mut conn = pool.acquire().await.map_err(db)?;
-    let result = import(pool, &mut conn, downloads, media, id).await;
-    // A transaction that is dropped rolls back with the next statement on its
-    // connection. Wait for that here. In the pool it would happen in the
-    // background, and until then the next import would find the lock taken.
+    let tx = conn.begin().await.map_err(db)?;
+    let outcome = locked(pool, tx, downloads, media, id, choice).await;
+    // Dropping a transaction only queues its rollback. Finish it here, or the next import
+    // can still find the locks of this one.
     if let Err(error) = conn.ping().await {
-        tracing::warn!(%error, "Import connection lost");
+        let _ = db(error);
     }
-    result
+    outcome
 }
 
-async fn import(
+async fn locked(
     pool: &PgPool,
-    conn: &mut PgConnection,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     downloads: &Path,
     media: &Path,
     id: Uuid,
-) -> Result<bool, Error> {
-    let mut tx = conn.begin().await.map_err(db)?;
+    choice: Option<&Path>,
+) -> Result<Outcome, Error> {
     let acquired = sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
         .bind(LOCK)
         .fetch_one(&mut *tx)
         .await
         .map_err(db)?;
     if !acquired {
-        return Ok(false);
+        return busy();
     }
     let Some(row) = ready(&mut tx, id).await? else {
-        tx.rollback().await.map_err(db)?;
-        return Ok(false);
+        return not_ready(&mut tx, id).await;
     };
-    let kind = match row.1.as_str() {
-        "movies" => Kind::Movie,
-        "books" => Kind::Book,
-        "audiobooks" => Kind::Audiobook,
-        "tv" => Kind::Episode,
-        _ => return Ok(false),
+    let Some(kind) = row.kind() else {
+        return not_ready(&mut tx, id).await;
     };
-    let identity = hamster_titles::identity(&mut tx, kind.spec().media, row.2)
+    let identity = hamster_titles::identity(&mut tx, kind.spec().media, row.target)
         .await
         .map_err(db)?;
-    let source = PathBuf::from(&row.0);
-    if !source.starts_with(downloads)
-        || !matches_name(&source, kind, &row.3, &row.4, identity.as_ref())
-        || row
-            .0
+    let output = PathBuf::from(row.output_path.trim_end_matches('/'));
+    if !output.starts_with(downloads)
+        || output == downloads
+        || output
+            .to_string_lossy()
             .split('/')
             .skip(1)
             .any(|s| s.is_empty() || s.starts_with('.'))
     {
-        return Ok(false);
+        return wait(
+            "missing",
+            "The files are outside the folder Hamster imports from. Check the path mapping of the download client.",
+        );
     }
-    let Some(target) = find(&mut tx, kind, "", Some(row.2), false).await?.pop() else {
-        return Ok(false);
+    let Some(target) = find(&mut tx, kind, "", Some(row.target), false)
+        .await?
+        .pop()
+    else {
+        let exists = sqlx::query_scalar::<_, bool>(&format!(
+            "SELECT coalesce(i.has_file,false) OR EXISTS(SELECT FROM {f}_files WHERE {f}_id=i.id) FROM {} i WHERE i.id=$1",
+            kind.spec().table,
+            f = kind.spec().file
+        ))
+        .bind(row.target)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        return if exists == Some(true) {
+            wait(
+                "exists",
+                "Your library already has a file for this title. Hamster never replaces it by itself.",
+            )
+        } else {
+            wait(
+                "folder",
+                "This title has no library folder. Choose one in its settings first.",
+            )
+        };
     };
     online(&mut tx, &target.2).await?;
+    let listed = {
+        let output = output.clone();
+        tokio::task::spawn_blocking(move || release::files(&output, kind))
+            .await
+            .map_err(internal)?
+    };
+    let Ok(listed) = listed else {
+        return wait(
+            "missing",
+            "Hamster could not read the downloaded files. Check that they still exist and that the folder is mounted.",
+        );
+    };
+    let source = if let Some(choice) = choice {
+        let Some(file) = listed.into_iter().find(|f| f.path == choice) else {
+            return wait("choose", "That file is no longer part of this download.");
+        };
+        file.path
+    } else if let [file] = release::main_file(&listed, &output, &row.title)[..] {
+        let exact = matches_name(&file.path, kind, &row.title, &row.detail, identity.as_ref());
+        if !exact && !row.wanted(kind).accepts(&row.release, &file.path) {
+            return wait(
+                "choose",
+                "The file name does not clearly match this title. Check it and choose the file.",
+            );
+        }
+        file.path.clone()
+    } else if listed.is_empty() {
+        return wait(
+            "missing",
+            "No supported media file is in this download. It may still need unpacking.",
+        );
+    } else {
+        return wait(
+            "choose",
+            "Several files could be the right one. Choose which to import.",
+        );
+    };
+    // An exact name stays. Anything else gets a clean library name.
+    let filename = if matches!(kind, Kind::Movie | Kind::Episode)
+        && !matches_name(&source, kind, &row.title, &row.detail, identity.as_ref())
+    {
+        row.wanted(kind).filename(&source)
+    } else {
+        None
+    };
     let from = downloads.to_owned();
     let base = media.to_owned();
     let staged = tokio::task::spawn_blocking(move || {
-        let pair = files::open(
-            &from,
-            &base,
-            &source,
-            Path::new(&target.2),
-            None,
-            target.3.as_ref(),
-        )
-        .ok()?;
+        let open = |source: &Path, target: &Target| {
+            files::open(
+                &from,
+                &base,
+                source,
+                Path::new(&target.2),
+                filename.as_deref(),
+                target.3.as_ref(),
+            )
+        };
+        let pair = open(&source, &target).map_err(file_error)?;
         if !pair.settled() {
-            return None;
+            return Ok(None);
         }
         let plan = Plan {
             user: Uuid::nil(),
@@ -190,29 +385,24 @@ async fn import(
             part: None,
             created: Instant::now(),
         };
-        let staged = pair.stage().ok()?;
+        let staged = pair.stage().map_err(file_error)?;
         // A client may have replaced the directory entry during the copy.
-        let current = files::open(
-            &from,
-            &base,
-            &plan.source,
-            Path::new(&plan.target.2),
-            None,
-            plan.target.3.as_ref(),
-        )
-        .ok()?;
-        (current.stamp == plan.stamp).then_some((staged, plan))
+        let current = open(&plan.source, &plan.target).map_err(file_error)?;
+        Ok::<_, Error>((current.stamp == plan.stamp).then_some((staged, plan)))
     })
     .await
-    .map_err(internal)?;
+    .map_err(internal)??;
     let Some((copy, plan)) = staged else {
-        return Ok(false);
+        return settling();
     };
     if ready(&mut tx, id).await? != Some(row) {
-        return Ok(false);
+        return wait(
+            "gone",
+            "This download changed during the import. Try again.",
+        );
     }
     let _ = save(pool, tx, Some(copy), plan, media.to_owned(), Some(id)).await?;
-    Ok(true)
+    Ok(Outcome::Imported)
 }
 
 #[cfg(test)]
@@ -271,10 +461,15 @@ mod tests {
     }
 }
 
+/// Only one import runs at a time, so these tests take turns.
+#[cfg(test)]
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 #[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
 async fn single_file_worker() {
     use std::{fs, time::SystemTime};
+    let _turn = TURN.lock().await;
     let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();
@@ -309,7 +504,11 @@ async fn single_file_worker() {
         .unwrap();
     sqlx::query("INSERT INTO movies(id,title,year,root_folder_id,created_at) VALUES ($1,'River',2022,$1,now())").bind(id).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO downloads(id,movie_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$1,'movies','River','downloading',100,0,$2,now(),now()-interval '2 minutes')").bind(id).bind(path.to_str()).execute(&pool).await.unwrap();
-    let tick = || attempt(&pool, &src, &dst, id);
+    let tick = || async {
+        attempt(&pool, &src, &dst, id, None)
+            .await
+            .map(|o| o == Outcome::Imported)
+    };
     std::os::unix::fs::symlink(&original, &path).unwrap();
     assert!(!tick().await.unwrap());
     sqlx::query("UPDATE downloads SET status='importing' WHERE id=$1")
@@ -390,7 +589,10 @@ async fn single_file_worker() {
     }
     let download: Uuid = sqlx::query_scalar("INSERT INTO downloads(episode_id,tv_show_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$1,'tv','North Sea','importing',100,0,$2,now(),now()-interval '2 minutes') RETURNING id")
         .bind(id).bind(episode.to_str()).fetch_one(&pool).await.unwrap();
-    assert!(attempt(&pool, &src, &dst, download).await.unwrap());
+    assert_eq!(
+        attempt(&pool, &src, &dst, download, None).await.unwrap(),
+        Outcome::Imported
+    );
     let relative: String =
         sqlx::query_scalar("SELECT relative_path FROM episode_files WHERE episode_id=$1")
             .bind(id)
@@ -415,4 +617,152 @@ async fn single_file_worker() {
     }
     fs::remove_dir_all(base).unwrap();
     super::outage_tests::exercise(&pool).await;
+}
+
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn client_folders() {
+    use std::{fs, time::SystemTime};
+    let _turn = TURN.lock().await;
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(database, "hamster_smoke");
+    let id = Uuid::new_v4();
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(id.to_string());
+    let (src, dst) = (base.join("incoming"), base.join("library"));
+    fs::create_dir_all(&dst).unwrap();
+    let write = |path: &str, bytes: usize| {
+        let path = src.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, vec![1; bytes]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+    };
+    sqlx::query("INSERT INTO root_folders(id,name,path,created_at) VALUES ($1,'Test',$2,now())")
+        .bind(id)
+        .bind(dst.to_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO tv_shows(id,title,year,root_folder_id,created_at) VALUES ($1,'Skyline',2015,$1,now())").bind(id).execute(&pool).await.unwrap();
+    let season: Uuid = sqlx::query_scalar(
+        "INSERT INTO seasons(tv_show_id,season_number,created_at) VALUES ($1,2,now()) RETURNING id",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut jobs = vec![];
+    for number in 3..=5 {
+        let release = format!("Skyline.S02E0{number}.1080p.WEB-GRP");
+        let episode: Uuid = sqlx::query_scalar("INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,created_at) VALUES ($1,$2,2,$3,'Tide',now()) RETURNING id").bind(id).bind(season).bind(number).fetch_one(&pool).await.unwrap();
+        let job: Uuid = sqlx::query_scalar("INSERT INTO downloads(episode_id,tv_show_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$2,'tv',$3,'importing',100,0,$4,now(),now()-interval '2 minutes') RETURNING id")
+            .bind(episode).bind(id).bind(&release).bind(src.join(&release).to_str()).fetch_one(&pool).await.unwrap();
+        jobs.push(job);
+    }
+    // A nested folder with a promo clip, a sample and a meaningless file name.
+    write("Skyline.S02E03.1080p.WEB-GRP/inner/a81f.mkv", 4000);
+    write("Skyline.S02E03.1080p.WEB-GRP/inner/RARBG.mp4", 10);
+    write("Skyline.S02E03.1080p.WEB-GRP/sample-a81f.mkv", 3000);
+    // Two candidates, and a file that names another episode.
+    write("Skyline.S02E04.1080p.WEB-GRP/one.mkv", 4000);
+    write("Skyline.S02E04.1080p.WEB-GRP/two.mkv", 3900);
+    write("Skyline.S02E05.1080p.WEB-GRP/Skyline.S02E06.mkv", 4000);
+    let run = async |job: Uuid, choice: Option<PathBuf>| {
+        attempt(&pool, &src, &dst, job, choice.as_deref())
+            .await
+            .unwrap()
+    };
+    let code = |outcome: &Outcome| match outcome {
+        Outcome::Waiting(why) => why.code,
+        Outcome::Imported => "imported",
+    };
+    assert_eq!(run(jobs[0], None).await, Outcome::Imported);
+    let season = dst.join("Skyline (2015)/Season 02");
+    assert_eq!(
+        fs::read(season.join("Skyline S02E03.mkv")).unwrap().len(),
+        4000
+    );
+    let (status, path): (String, String) =
+        sqlx::query_as("SELECT status,output_path FROM downloads WHERE id=$1")
+            .bind(jobs[0])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "completed");
+    assert!(path.ends_with("inner/a81f.mkv"), "{path}");
+    assert!(Path::new(&path).exists(), "the download stays");
+
+    let rivals = run(jobs[1], None).await;
+    assert_eq!(code(&rivals), "choose");
+    let Outcome::Waiting(why) = rivals else {
+        unreachable!()
+    };
+    explain(&pool, jobs[1], &why).await;
+    let saved: Option<String> =
+        sqlx::query_scalar("SELECT nzb_info->'import'->>'code' FROM downloads WHERE id=$1")
+            .bind(jobs[1])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(saved.as_deref(), Some("choose"));
+    // Only files of this very download can be picked.
+    let foreign = src.join("Skyline.S02E05.1080p.WEB-GRP/Skyline.S02E06.mkv");
+    assert_eq!(code(&run(jobs[1], Some(foreign.clone())).await), "choose");
+    let pick = src.join("Skyline.S02E04.1080p.WEB-GRP/two.mkv");
+    assert_eq!(run(jobs[1], Some(pick)).await, Outcome::Imported);
+    assert_eq!(
+        fs::read(season.join("Skyline S02E04.mkv")).unwrap().len(),
+        3900
+    );
+    let info: Value = sqlx::query_scalar("SELECT nzb_info FROM downloads WHERE id=$1")
+        .bind(jobs[1])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(info.get("import").is_none(), "{info}");
+
+    assert_eq!(code(&run(jobs[2], None).await), "choose");
+    sqlx::query(
+        "UPDATE episodes SET has_file=true WHERE id=(SELECT episode_id FROM downloads WHERE id=$1)",
+    )
+    .bind(jobs[2])
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Each attempt releases its locks before it returns, so the next one never finds them.
+    for _ in 0..50 {
+        let outcome = run(jobs[2], Some(foreign.clone())).await;
+        assert_eq!(code(&outcome), "exists");
+    }
+    assert_eq!(code(&run(jobs[0], None).await), "gone");
+
+    sqlx::query("DELETE FROM downloads WHERE id=ANY($1)")
+        .bind(&jobs)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM tv_shows WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM root_folders WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    fs::remove_dir_all(&base).unwrap();
 }

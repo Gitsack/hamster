@@ -105,7 +105,7 @@ def check_bulk_import(page):
 
     page.route('**/api/v1/**', mock)
     try:
-        page.goto('http://127.0.0.1:43337/?qa=bulk-import#/tools/imports')
+        page.goto('http://127.0.0.1:43337/?qa=bulk-import#/tools/imports/library')
         press(page.get_by_role('button', name='Add a folder', exact=True))
         press(page.get_by_role('button', name='Check folder'))
         heading = page.get_by_role('heading', name='Review Old collection')

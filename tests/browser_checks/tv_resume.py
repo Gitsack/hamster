@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 from urllib.parse import parse_qs, urlsplit
 
-from browser_helpers import check_width
+from browser_helpers import check_width, wait_shown
 from player_helpers import in_player, ranged
 
 BASE = 'http://127.0.0.1:43337/'
@@ -112,7 +112,7 @@ def check_tv_resume(page):
     def agree(episode, start, code, title):
         """The card, the main button and the line above the seasons all play the same."""
         visit('')
-        card.wait_for()
+        wait_shown(card)
         assert f'{code} {title}' in card.get_attribute('aria-label'), card.get_attribute('aria-label')
         plays(card, episode, start, title)
         for button in (primary, strip):
@@ -158,7 +158,7 @@ def check_tv_resume(page):
             reset(resume=[(1, 2, 20)])
             local(me, (1, 2), 40)
             visit('')
-            card.wait_for()
+            wait_shown(card)
             assert card.get_attribute('aria-label').startswith('Resume Harbor Lights S01E02 Part 1.2 at 00:40')
             details()
             assert primary.inner_text() == 'Resume S01E02' + time('00:40'), primary.inner_text()

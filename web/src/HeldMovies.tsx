@@ -60,7 +60,7 @@ export function HeldMovies({ movies }: { movies: Held[] }) {
           <button
             key={folder.id}
             onClick={() => {
-              location.hash = '#/tools/imports?folder=' + folder.id
+              location.hash = '#/tools/imports/library?folder=' + folder.id
             }}
           >
             <FolderSearch />
