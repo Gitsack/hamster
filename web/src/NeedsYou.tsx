@@ -70,7 +70,7 @@ export function NeedsYou({ context, stuck = [] }: { context: Context; stuck?: st
       count: activity?.stuckImporting ?? 0,
       one: 'stuck import',
       many: 'stuck imports',
-      href: '#/tools/activity/importing',
+      href: '#/tools/activity',
       icon: <FolderInput />,
       detail: stuck.join(', '),
     },

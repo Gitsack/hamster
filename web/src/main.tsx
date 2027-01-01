@@ -2,10 +2,11 @@ import { applyDisplayMode, preference } from './preferences'
 import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
-import type { Api } from './api'
 import { apiError, ApiError, ConnectionError } from './apiError'
+import { AccountChanged } from './AccountChanged'
+import { ownChanges, type Send } from './ownChanges'
 import { createRoot } from 'react-dom/client'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { QueryCache, QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import App from './App'
 import { SkipLink } from './SkipLink'
@@ -53,6 +54,8 @@ function Library() {
   // Set until the server has answered. Only a 401 means that nobody is signed in.
   const [check, setCheck] = useState<Check | null>({ loading: true, error: null })
   useFocusAfterCheck(check)
+  // Who the server says is signed in, after it refused a change of the account `shown`.
+  const [change, setChange] = useState<{ shown: User; current: User }>()
   // Counts accounts, not renders: an answer that belongs to an earlier one is dropped.
   const session = useRef(0)
   /** Drop everything the account could see, then continue as `next`. */
@@ -61,9 +64,16 @@ function Library() {
     cache.clear()
     setUser(next)
     setCheck(null)
+    setChange(undefined)
   }, [])
-  const request: Api = useCallback(
-    async <T,>(path: string, body?: object, signal?: AbortSignal, method?: string): Promise<T> => {
+  const send: Send = useCallback(
+    async <T,>(
+      path: string,
+      body?: object,
+      signal?: AbortSignal,
+      method?: string,
+      name?: string
+    ): Promise<T> => {
       const started = session.current
       function current<R>(value: R): R {
         if (started !== session.current)
@@ -72,7 +82,11 @@ function Library() {
       }
       const response = await fetch('/api/v1/' + path, {
         method: method ?? (body === undefined ? 'GET' : 'POST'),
-        headers: { 'X-Hamster': '1', ...(body && { 'Content-Type': 'application/json' }) },
+        headers: {
+          'X-Hamster': '1',
+          ...(name && { 'X-Hamster-Session': name }),
+          ...(body && { 'Content-Type': 'application/json' }),
+        },
         body: JSON.stringify(body),
         signal,
         redirect: 'error',
@@ -94,11 +108,16 @@ function Library() {
     },
     [endSession]
   )
+  const request = useMemo(
+    () => ownChanges(send, user, (current) => user && setChange({ shown: user, current })),
+    // One per sign-in, so that a page that is gone cannot act for the next one.
+    [send, user]
+  )
   const identify = useCallback(async () => {
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), checkTimeout)
     try {
-      const me = await request<User>('me', undefined, abort.signal)
+      const me = await send<User>('me', undefined, abort.signal)
       if (typeof me?.id !== 'string') throw new Error('The answer names no account.')
       return me
     } catch (error) {
@@ -109,8 +128,8 @@ function Library() {
     } finally {
       clearTimeout(timer)
     }
-  }, [request])
-  /** Finds out who is signed in while nobody is shown. A 401 ends the session in `request`. */
+  }, [send])
+  /** Finds out who is signed in while nobody is shown. A 401 ends the session in `send`. */
   const verify = useCallback(async () => {
     const started = session.current
     setCheck((last) => ({ loading: true, error: last?.error ?? null }))
@@ -268,6 +287,10 @@ function Library() {
     <>
       {user && <SkipLink />}
       {app}
+      {/* Not by id: a late answer to an earlier sign-in of the same person is obsolete too. */}
+      {change && change.shown === user && (
+        <AccountChanged {...change} close={() => setChange(undefined)} />
+      )}
     </>
   )
 }

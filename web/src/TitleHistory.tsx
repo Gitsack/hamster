@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, ChevronDown, History } from 'lucide-react'
 import type { Api } from './api'
-import { EntryRow, dayLabel, eventFilters, historyPath } from './Activity'
+import { eventFilters } from './Activity'
+import { EntryRow, dayLabel, historyPath } from './ActivityRow'
 import { isSeries } from './kinds'
 import { type Entry, type HistoryPick, titleHistoryParam } from './queue'
 import type { ItemDetail, Section, User } from './types'
@@ -15,7 +16,6 @@ const LIMIT = 20
 const filters = eventFilters.filter((f) =>
   ['all', 'failures', 'grabbed', 'imported', 'deleted', 'renamed'].includes(f.id)
 )
-const ignore = async () => {}
 
 function seasonName(season: number) {
   return season === 0 ? 'Specials' : 'Season ' + season
@@ -174,12 +174,6 @@ export default function TitleHistory({ request, user, item, section }: Props) {
                       row={row}
                       admin={user.isAdmin}
                       scoped
-                      manage={false}
-                      busy={false}
-                      archived={false}
-                      change={ignore}
-                      archive={ignore}
-                      search={ignore}
                     />
                   ))}
                 </div>
