@@ -14,15 +14,19 @@ def check_activity_focus(page):
                    progress=71, clientType='sabnzbd', downloadClient='Basement',
                    media=dict(movieId=id, movieTitle=title))
               for id, title in (('mill', 'Old Mill'), ('coast', 'Silver Coast'))]
+    ready = [dict(id='ready' + str(n), title=title.replace(' ', '.') + '.2022.1080p', status='importing', progress=100,
+                  media=dict(movieId='ready' + str(n), movieTitle=title), completedAt='2026-03-15T13:00:00Z')
+             for n, title in enumerate(('Night Train', 'Lantern'))]
     good = 'Release blocked and removed from Basement. Now getting another one.'
     bad = 'Basement did not answer.'
-    state = dict(failures=[failed], slow=False)
+    state = dict(failures=[failed], slow=False, moving=moving, ready=[])
     replies, refreshes = [], []
 
     def answer(route, path):
         if path == 'queue':
-            return route.fulfill(json=moving)
-        rows = state['failures'] if 'status=failed' in route.request.url else []
+            return route.fulfill(json=state['moving'])
+        rows = (state['failures'] if 'status=failed' in route.request.url
+                else state['ready'] if 'status=importing' in route.request.url else [])
         route.fulfill(json=dict(data=rows, meta=dict(lastPage=1, currentPage=1, total=len(rows))))
 
     def mock(route):
@@ -31,9 +35,9 @@ def check_activity_focus(page):
             return route.fulfill(json=dict(writable=True, jobs=True, media=['movies', 'tv']))
         if path == 'activity/counts':
             return route.fulfill(json=dict(
-                active=2, importing=0, failed=len(state['failures']), failedRoutine=0, archived=0,
+                active=2, importing=len(state['ready']), failed=len(state['failures']), failedRoutine=0, archived=0,
                 stuckImporting=0, unmatchedPending=0, unreachable=[], stalled=0))
-        if path.endswith('/replace'):
+        if path.endswith(('/replace', '/import')):
             replies.append(route)
             return None
         if path in ('queue', 'queue/history'):
@@ -47,7 +51,7 @@ def check_activity_focus(page):
         has=page.get_by_role('button', name='Dismiss'))
     sync = page.get_by_role('button', name='Sync clients')
     # The other row: it stays through every refresh and has something Enter toggles.
-    source = page.locator('.activity-transfer').filter(has_text='Silver Coast').locator('summary')
+    source = page.locator('.activity-transfer').filter(has_text='Silver Coast').get_by_role('button', name='Details')
 
     def focused(locator):
         return locator.evaluate('el => el === document.activeElement')
@@ -111,7 +115,7 @@ def check_activity_focus(page):
                     document.addEventListener('click', e => { window.presses += el.contains(e.target) ? 1 : 100 }) }''')
                 page.keyboard.press('Enter')
                 assert page.evaluate('window.presses') == 1
-                assert source.evaluate('el => el.parentElement.open')
+                assert source.get_attribute('aria-expanded') == 'true'
 
             # Staying put: the pressed button is gone or was disabled, so lead to the result.
             begin()
@@ -129,10 +133,10 @@ def check_activity_focus(page):
 
         # Another view of Activity still announces the result and keeps focus on its link.
         begin()
-        view = page.locator('.activity-switch').get_by_role('link', name='Importing')
+        view = page.locator('.activity-nav').get_by_role('link', name='Failed')
         view.focus()
         page.keyboard.press('Enter')
-        page.locator('.activity-switch [aria-current=page]').get_by_text('Importing').wait_for()
+        page.locator('.activity-nav [aria-current=page]').get_by_text('Failed').wait_for()
         reply(True)
         announced(True)
         refresh()
@@ -141,15 +145,47 @@ def check_activity_focus(page):
 
         # Back moves neither focus nor the pointer, but it does leave the view.
         begin()
-        page.evaluate("location.hash = '#/tools/activity/importing'")
-        page.locator('.activity-switch [aria-current=page]').get_by_text('Importing').wait_for()
+        page.evaluate("location.hash = '#/tools/activity/failed'")
+        page.locator('.activity-nav [aria-current=page]').get_by_text('Failed').wait_for()
         reply(False)
         announced(False)
         refresh()
         settle()
         assert not focused(outcome)
 
-        # Typing elsewhere after a click is not interrupted.
+        # An import can take minutes. It leads to its result only for someone who stayed.
+        for stay in (True, False):
+            state.update(failures=[], slow=False, ready=ready[:1])
+            page.goto('about:blank')
+            page.goto(BASE + '#/tools/activity')
+            page.get_by_role('button', name='Import · Night Train').focus()
+            page.keyboard.press('Enter')
+            page.get_by_text('Importing…').wait_for()
+            if not stay:
+                tab_to(source)
+            state.update(ready=[])
+            replies.pop().fulfill(json=dict(message='Imported into your library.'))
+            page.get_by_role('status').get_by_text('Imported Night Train.', exact=True).wait_for()
+            settle()
+            assert focused(outcome if stay else source), (stay, page.evaluate('document.activeElement.outerHTML'))
+
+        # "Stop after this one" goes away with the last copy, so it leads to the result too.
+        state.update(ready=ready)
+        page.goto('about:blank')
+        page.goto(BASE + '#/tools/activity')
+        page.get_by_role('button', name='Import all 2').click()
+        halt = page.get_by_role('button', name='Stop after this one')
+        halt.focus()
+        page.keyboard.press('Enter')
+        state.update(ready=ready[1:])
+        replies.pop().fulfill(json=dict(message='Imported into your library.'))
+        page.get_by_role('status').get_by_text('Imported 1 of 2.', exact=True).wait_for()
+        settle()
+        assert focused(outcome) and not replies
+        state.update(ready=[])
+
+        # Typing elsewhere after a click is not interrupted. The filter needs a longer queue.
+        state.update(moving=moving + [dict(moving[0], id='more' + str(n)) for n in range(4)])
         begin()
         field = page.get_by_label('Filter transfers')
         field.click()
@@ -160,6 +196,8 @@ def check_activity_focus(page):
         settle()
         page.keyboard.type('ver')
         assert field.input_value() == 'silver' and focused(field)
+
+        state.update(moving=moving)
 
         # A different screen keeps its own focus, also when Activity is opened again.
         begin()
