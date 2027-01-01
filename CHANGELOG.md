@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.5.1](https://github.com/Gitsack/hamster/compare/hamster-v2.5.0...hamster-v2.5.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **web:** make small controls easier to tap on phones ([#202](https://github.com/Gitsack/hamster/issues/202)) ([479a08c](https://github.com/Gitsack/hamster/commit/479a08cef394617f8e4e2d086e24d7f009e35609))
+
 ## [2.5.0](https://github.com/Gitsack/hamster/compare/hamster-v2.4.0...hamster-v2.5.0) (2026-12-30)
 
 
