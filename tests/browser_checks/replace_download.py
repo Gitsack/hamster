@@ -76,7 +76,7 @@ def check_replace_download(page):
         attention.get_by_text('Repair failed, not enough repair blocks', exact=True).wait_for()
         # A stalled transfer shows once, and a moving one has nothing to fix.
         assert row('Silver Coast').count() == 1
-        assert not row('Old Mill').locator('.activity-fix').count()
+        assert not row('Old Mill').locator('.activity-swap').count()
         for scheme in ('light', 'dark'):
             page.emulate_media(color_scheme=scheme)
             for width in (1280, 768, 390, 320):
@@ -115,6 +115,7 @@ def check_replace_download(page):
         line = row('Silver Coast')
         line.locator('.activity-outcome').get_by_text(why, exact=True).wait_for()
         assert line.locator('.activity-swap').inner_text() == 'Look again'
+        line.get_by_role('button', name='Details').click()
         line.get_by_role('button', name='Search again for').wait_for()
         fits()
 
@@ -162,6 +163,6 @@ def check_replace_download(page):
             progress=40, stalled=True, idleSeconds=7300, media=stalled['media'])])
         page.goto('http://127.0.0.1:43337/?qa=replace-member#/tools/activity')
         page.get_by_text('This download is not moving. An administrator can try another release.', exact=True).wait_for()
-        assert not page.locator('.activity-fix').count()
+        assert not page.locator('.activity-swap').count()
     finally:
         page.unroute('**/api/v1/**', mock)
