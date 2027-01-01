@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  importStep,
   historyScope,
   historyFilter,
   titleHistoryParam,
@@ -196,4 +197,20 @@ test('failed and stalled transfers offer a replacement, others do not', () => {
 test('durations read naturally', () => {
   const texts = [0, 1800, 3600, 7300, 86400, 200000].map(duration)
   assert.deepEqual(texts, ['1 minute', '30 minutes', '1 hour', '2 hours', '1 day', '2 days'])
+})
+
+test('a finished download names its next step', () => {
+  const step = (code, stuck) =>
+    importStep({ status: 'importing', stuck, import: code && { code, message: '' } })
+  assert.deepEqual(step(), { action: 'import', blocked: false, files: true })
+  assert.equal(step(undefined, true).blocked, true)
+  // Files still being written need patience, not a person.
+  assert.equal(step('settling').blocked, false)
+  assert.equal(step('choose').action, 'choose')
+  assert.equal(step('pack').action, 'match')
+  assert.equal(step('unlinked').action, 'manual')
+  // Trying again cannot help while the library has the title.
+  for (const code of ['exists', 'duplicate']) assert.equal(step(code).action, 'remove')
+  for (const code of ['missing', 'folder', 'failed', 'gone'])
+    assert.deepEqual(step(code), { action: 'import', blocked: true, files: true })
 })

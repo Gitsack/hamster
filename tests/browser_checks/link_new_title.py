@@ -24,6 +24,8 @@ def check_link_new_title(page):
         elif path == 'imports/candidates':
             file = path_on_disk if params['kind'] == 'movie' else 'The Low Tides/Night Ferry (2001)/02 Lanterns.flac'
             data = dict(files=[dict(path=file, matches=[])], registered=0, skipped=0, truncated=False)
+        elif path == 'files/browse-completed':
+            data = dict(entries=[], importing=[], truncated=False, skipped=0)
         elif path.endswith('/scan-status'):
             data = dict(status='idle', isScanning=False)
         elif path == 'imports/sources':
@@ -63,7 +65,7 @@ def check_link_new_title(page):
     def scan(folder):
         # Going to the same address again would keep the finished form open.
         visits.append(folder)
-        page.goto('http://127.0.0.1:43337/?qa=new-title-' + str(len(visits)) + '#/tools/imports')
+        page.goto('http://127.0.0.1:43337/?qa=new-title-' + str(len(visits)) + '#/tools/imports/library')
         page.get_by_label('Registered folder').select_option(folder)
         page.get_by_role('button', name='Scan folder').click()
         page.get_by_text('Match manually to add a title you do not have yet.').wait_for()
@@ -142,7 +144,8 @@ def check_link_new_title(page):
         assert previews[-1] == dict(kind='movie', source=path_on_disk, rootId=root['id'], title='Brass Weather', year=2009), previews[-1]
         page.get_by_label('Media type', exact=True).select_option('episode')
         assert not page.locator('.import-add-title').count()
-        page.get_by_role('button', name='Choose a file').click()
+        page.get_by_role('link', name='Download folder').click()
+        page.get_by_role('button', name='Enter a path').click()
         page.get_by_label('Destination library entry').wait_for()
         assert not page.locator('.import-add-title').count()
         page.get_by_role('button', name='Link in place').click()

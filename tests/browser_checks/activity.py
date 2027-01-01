@@ -46,6 +46,8 @@ def check_activity(page):
                                  for group in ('ONE', 'TWO')])
         elif path == 'imports/roots':
             data = [dict(id='root', name='Films', media='movies')]
+        elif path in ('imports/sources', 'imports/targets'):
+            data = []
         elif path == 'files/browse-completed':
             data = dict(entries=[dict(relativePath='done/' + source, kind='movie')],
                         importing=[], truncated=False, skipped=0)
@@ -84,12 +86,12 @@ def check_activity(page):
         nav = page.locator('.activity-nav')
         page.get_by_text('Backup client unreachable', exact=True).wait_for()
         assert page.get_by_label('Download progress for ' + title).evaluate('el=>el.value') == 42
-        page.locator('.activity-transfer').get_by_text('Source', exact=True).click()
+        page.locator('.activity-transfer').get_by_role('button', name='Details').click()
         page.get_by_text(source, exact=True).wait_for()
         fits()
         page.goto('http://127.0.0.1:43337/?qa=activity#/tools/activity/failed?severity=routine')
         page.get_by_label('Failure type').locator('option[value=routine]').filter(has_text='13,442').wait_for(state='attached')
-        tab = page.locator('.activity-switch').get_by_role('link', name='Failed')
+        tab = page.locator('.activity-nav').get_by_role('link', name='Failed')
         assert tab.inner_text().strip() == 'Failed', tab.inner_text()
         prompts = []
         page.once('dialog', lambda d: (prompts.append(d.message), d.accept()))
@@ -108,8 +110,8 @@ def check_activity(page):
         assert requests[-1]['severity']==['routine'] and requests[-1]['q']==['disk full'],requests
         fits()
         nav.get_by_role('link', name='History').click()
-        page.locator('[data-event="failures"]').get_by_text('3', exact=True).wait_for()
-        page.locator('.activity-rollup [data-event="imported"]').click()
+        page.get_by_text('Last 7 days: 11 grabbed, 7 imported, 3 failed', exact=True).wait_for()
+        page.get_by_role('button', name='Imported', exact=True).click()
         page.get_by_label('Search history').fill('harbor lights')
         page.get_by_label('Search history').press('Enter')
         page.get_by_text(title, exact=True).wait_for()
@@ -124,20 +126,27 @@ def check_activity(page):
             row.get_by_text(release, exact=True).wait_for()
             row.get_by_text('Unpacking failed, CRC error', exact=True).wait_for()
         fits()
-        nav.get_by_role('link', name='Imports').click()
-        page.get_by_label('Registered folder').wait_for()
+        # Links from before the sub-pages were merged.
+        page.goto('http://127.0.0.1:43337/?qa=activity#/tools/activity/completed')
+        page.locator('.activity-switch [aria-pressed=true]').filter(has_text='Imported').wait_for()
+        nav.get_by_role('link', name='Import').click()
+        page.get_by_text('done/' + source, exact=True).wait_for()
         fits()
-        page.get_by_role('button', name='Downloads', exact=True).click()
-        page.get_by_text(source, exact=True).wait_for()
+        page.get_by_role('button', name='Import done/' + source, exact=True).click()
+        page.get_by_role('heading', name='Import a file').wait_for()
         fits()
-        page.get_by_role('button', name='Browse client', exact=True).click()
+        page.get_by_role('button', name='Download folder', exact=True).click()
+        page.get_by_role('button', name='Browse clients', exact=True).click()
         page.get_by_label('Download client', exact=True).select_option('client')
         page.get_by_role('button', name='done', exact=True).click()
         page.get_by_role('link', name='Download ' + source).wait_for()
         fits()
         page.get_by_role('button', name='Up', exact=True).click()
         page.get_by_role('button', name='done', exact=True).wait_for()
-        page.get_by_role('link', name='Review', exact=True).click()
+        page.get_by_role('link', name='Library folders', exact=True).click()
+        page.get_by_label('Registered folder').wait_for()
+        fits()
+        page.get_by_role('link', name='Unmatched files').click()
         page.get_by_text('Sunrise.flac', exact=True).wait_for()
         fits()
         page.get_by_label('Media on this page').select_option('movies')

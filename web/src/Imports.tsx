@@ -1,22 +1,22 @@
 import PackImport, { type FolderSelection } from './PackImport'
-import { formatDate } from './formatDate'
 import DownloadCleanup from './DownloadCleanup'
 import { SyncAvailability } from './MediaFiles'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
 import { NewTitle, canAddTitle, newTitleKinds, type NewTitleChoice } from './NewTitle'
 import { types, ImportRow, ImportEmpty, fileSize } from './ImportRows'
 import {
+  ArrowLeft,
   ArrowRight,
   Copy,
   RefreshCw,
+  Search,
   Link2,
   FolderSearch,
-  FolderInput,
+  FileInput,
   Download,
   FolderOpen,
-  Search,
   Plus,
   Folder,
   ChevronUp,
@@ -42,48 +42,49 @@ type Pending = {
 }
 type Inventory = { entries: Source[]; importing: Pending[]; truncated: boolean; skipped: number }
 export default function Imports({ request, writable }: Props) {
-  const [page, setPage] = useState('Scan a folder')
+  const library = location.hash.startsWith('#/tools/imports/library')
+  const [view, setView] = useState<'list' | 'clients' | 'file'>('list')
   const [source, setSource] = useState<Source>()
-  function choose(file: Source) {
-    setSource(file)
-    setPage('Choose a file')
+  // The source tabs are links, so a half-finished choice must not follow along.
+  useEffect(() => {
+    setView('list')
+    setSource(undefined)
+  }, [library])
+  const props = {
+    request,
+    writable,
+    choose: (file: Source) => {
+      setSource(file)
+      setView('file')
+    },
   }
   return (
     <div className="import-board import-workspace">
-      <div className="import-tabs" role="group" aria-label="Import source">
-        {[
-          'Scan a folder',
-          'Downloads',
-          'Browse client',
-          ...(writable ? ['Choose a file'] : []),
-        ].map((label, index) => {
-          const Icon = [FolderSearch, Download, FolderOpen, FolderInput][index]
-          return (
-            <button
-              key={label}
-              aria-pressed={page === label}
-              onClick={() => {
-                if (page === label && !source) return
-                setSource(undefined)
-                setPage(label)
-              }}
-            >
-              <Icon />
-              {label}
-            </button>
-          )
-        })}
-      </div>
-      {page === 'Scan a folder' ? (
-        <FolderScan request={request} writable={writable} choose={choose} />
-      ) : page === 'Downloads' ? (
-        <Downloads request={request} writable={writable} choose={choose} />
-      ) : page === 'Browse client' ? (
-        <BrowseClient request={request} writable={writable} choose={choose} />
-      ) : (
-        writable && <ImportForm key={source?.relativePath} request={request} initial={source} />
+      {view !== 'list' && (
+        <button className="import-back" onClick={() => setView('list')}>
+          <ArrowLeft />
+          {library ? 'Library folders' : 'Download folder'}
+        </button>
       )}
-      {writable && page === 'Scan a folder' && <SyncAvailability request={request} />}
+      {view === 'file' && writable ? (
+        <ImportForm key={source?.relativePath} request={request} initial={source} />
+      ) : view === 'clients' ? (
+        <BrowseClient {...props} />
+      ) : library ? (
+        <>
+          <FolderScan {...props} />
+          {writable && <SyncAvailability request={request} />}
+        </>
+      ) : (
+        <Downloads
+          {...props}
+          browse={() => setView('clients')}
+          enter={() => {
+            setSource(undefined)
+            setView('file')
+          }}
+        />
+      )}
     </div>
   )
 }
@@ -222,39 +223,41 @@ function BrowseClient({ request, writable, choose }: BrowseProps) {
   )
 }
 
-function Downloads({ request, writable, choose }: BrowseProps) {
-  const cache = useQueryClient()
+/** The folder to match when the queue sends a season pack, album or series here. */
+function packOf(row: Pending): FolderSelection {
+  return {
+    folder: row.relativePath?.replace(/\/+$/, ''),
+    kind:
+      row.mediaType === 'audiobooks'
+        ? 'audiobook'
+        : row.mediaType === 'books'
+          ? 'book'
+          : row.albumId || row.mediaType === 'music'
+            ? 'track'
+            : 'episode',
+    collection: row.mediaType === 'audiobooks' ? row.bookId : row.albumId || row.tvShowId,
+  }
+}
+
+function Downloads({
+  request,
+  writable,
+  choose,
+  browse,
+  enter,
+}: BrowseProps & { browse: () => void; enter: () => void }) {
   const [pack, setPack] = useState<FolderSelection>()
-  const [selected, setSelected] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [message, setMessage] = useState('')
   const files = useQuery({
     queryKey: ['imports', 'downloads'],
     queryFn: ({ signal }) => request<Inventory>('files/browse-completed', undefined, signal),
     staleTime: 0,
     refetchOnWindowFocus: false,
   })
-  async function run(id?: string) {
-    setBusy(true)
-    setError('')
-    setMessage('')
-    try {
-      const response = await request<{ message: string }>(
-        id ? 'queue/' + id + '/import' : 'queue/scan-completed',
-        {}
-      )
-      setMessage(response.message)
-      setSelected('')
-      await files.refetch()
-      void cache.invalidateQueries({ queryKey: ['library'] })
-      void cache.invalidateQueries({ queryKey: ['imports', 'sources'] })
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
+  const match = new URLSearchParams(location.hash.split('?')[1]).get('match')
+  const wanted = files.data?.importing.find((row) => row.id === match)
+  useEffect(() => {
+    if (wanted) setPack(packOf(wanted))
+  }, [wanted?.id])
   const [filter, setFilter] = useState('')
   const entries =
     files.data?.entries.filter((file) =>
@@ -273,165 +276,103 @@ function Downloads({ request, writable, choose }: BrowseProps) {
             }) ?? []
           ),
         ]}
-        close={() => setPack(undefined)}
+        close={() => {
+          setPack(undefined)
+          if (match) location.hash = '/tools/activity'
+        }}
       />
     )
   return (
     <section className="import-file">
-      <fieldset disabled={busy || files.isFetching}>
-        <div className="import-heading">
-          <h2>Completed downloads</h2>
-          <div className="import-buttons">
-            <button
-              onClick={() => void files.refetch()}
-              className="icon"
-              type="button"
-              aria-label="Refresh files"
-            >
-              <RefreshCw />
-            </button>
-            {writable && (
-              <button type="button" onClick={() => setPack({})}>
+      <div className="import-heading">
+        <div>
+          <h2>Files outside the queue</h2>
+          <p>
+            Media in your download folder that Hamster did not request.
+            {!!files.data?.importing.length && (
+              <>
+                {' '}
+                <a href="#/tools/activity">
+                  {files.data.importing.length} finished{' '}
+                  {files.data.importing.length === 1 ? 'download waits' : 'downloads wait'} in the
+                  queue
+                </a>
+                .
+              </>
+            )}
+          </p>
+        </div>
+        <div className="import-buttons">
+          <button onClick={browse}>
+            <FolderOpen />
+            Browse clients
+          </button>
+          {writable && (
+            <>
+              <button onClick={() => setPack({})}>
                 <FolderSearch />
                 Match folder
               </button>
-            )}
-            {writable && (
-              <button type="button" onClick={() => void run()}>
-                <Search />
-                Check clients
+              <button onClick={enter}>
+                <FileInput />
+                Enter a path
               </button>
-            )}
-          </div>
+            </>
+          )}
+          <button
+            onClick={() => void files.refetch()}
+            className="icon"
+            aria-label="Refresh files"
+            title="Refresh files"
+            disabled={files.isFetching}
+          >
+            <RefreshCw />
+          </button>
         </div>
-        {(busy || files.isFetching) && <p>Checking downloads…</p>}
-        {(error || files.error) && <p role="alert">{error || files.error?.message}</p>}
-        {message && <p role="status">{message}</p>}
-        {files.data && (
-          <>
-            <strong>Awaiting import · {files.data.importing.length}</strong>
-            {files.data.importing.length ? (
-              <div className="import-list">
-                {files.data.importing.map((row) => (
-                  <ImportRow
-                    key={row.id}
-                    title={row.title}
-                    kind={row.mediaType}
-                    path={row.outputPath}
-                    meta={
-                      <>
-                        <span>{row.downloadClient}</span>
-                        {row.completedAt && <span>{formatDate(row.completedAt, 'long')}</span>}
-                      </>
-                    }
-                    actions={
-                      writable &&
-                      selected !== row.id && (
-                        <>
-                          {row.relativePath &&
-                            !/\.(mp4|m4v|mkv|webm|avi|mov|wmv|ts|m2ts|mpg|mpeg|mp3|flac|m4a|m4b|aac|ogg|opus|wav|epub|pdf|mobi|azw3|cbz|cbr|cb7)$/i.test(
-                              row.relativePath
-                            ) &&
-                            (row.mediaType === 'tv' ||
-                              row.mediaType === 'music' ||
-                              row.mediaType === 'audiobooks' ||
-                              row.mediaType === 'books' ||
-                              row.albumId ||
-                              row.tvShowId) && (
-                              <button
-                                onClick={() =>
-                                  setPack({
-                                    folder: row.relativePath?.replace(/\/+$/, ''),
-                                    kind:
-                                      row.mediaType === 'audiobooks'
-                                        ? 'audiobook'
-                                        : row.mediaType === 'books'
-                                          ? 'book'
-                                          : row.albumId || row.mediaType === 'music'
-                                            ? 'track'
-                                            : 'episode',
-                                    collection:
-                                      row.mediaType === 'audiobooks'
-                                        ? row.bookId
-                                        : row.albumId || row.tvShowId,
-                                  })
-                                }
-                              >
-                                Match folder
-                              </button>
-                            )}
-                          <button onClick={() => setSelected(row.id)}>
-                            Review <ArrowRight />
-                          </button>
-                        </>
-                      )
-                    }
-                  >
-                    {selected === row.id && writable && (
-                      <div className="import-plan">
-                        <small>
-                          Copy this file only if it matches its library entry exactly. For folders
-                          or uncertain matches, choose a file manually.
-                        </small>
-                        <div className="import-actions">
-                          <button onClick={() => setSelected('')}>Cancel</button>
-                          <button className="primary" onClick={() => void run(row.id)}>
-                            Confirm import
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </ImportRow>
-                ))}
-              </div>
-            ) : (
-              <ImportEmpty>No tracked downloads waiting for import.</ImportEmpty>
-            )}
-            <div className="import-heading">
-              <strong>Other media files · {files.data.entries.length}</strong>
-              {!!files.data.entries.length && (
-                <input
-                  type="search"
-                  aria-label="Filter downloads"
-                  placeholder="Filter files…"
-                  value={filter}
-                  onChange={(event) => setFilter(event.target.value)}
+      </div>
+      {files.isPending && <p role="status">Reading the download folder…</p>}
+      {files.error && <p role="alert">{files.error.message}</p>}
+      {files.data && (
+        <>
+          {files.data.entries.length > 5 && (
+            <input
+              type="search"
+              aria-label="Filter downloads"
+              placeholder="Filter files…"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+          )}
+          {(files.data.truncated || files.data.skipped > 0) && (
+            <small>
+              Not everything is listed.
+              {files.data.skipped > 0 && ' ' + files.data.skipped + ' entries could not be read.'}
+            </small>
+          )}
+          {entries.length ? (
+            <div className="import-list">
+              {entries.map((item) => (
+                <ImportRow
+                  key={item.relativePath}
+                  kind={item.kind}
+                  path={item.relativePath}
+                  actions={
+                    writable && (
+                      <button aria-label={'Import ' + item.relativePath} onClick={() => choose(item)}>
+                        Import <ArrowRight />
+                      </button>
+                    )
+                  }
                 />
-              )}
+              ))}
             </div>
-            {(files.data.truncated || files.data.skipped > 0) && (
-              <small>Partial folder results. {files.data.skipped} entries could not be read.</small>
-            )}
-            {entries.length ? (
-              <>
-                <small>
-                  Check that transfers have finished before importing. Originals stay in place.
-                </small>
-                <div className="import-list">
-                  {entries.map((item) => (
-                    <ImportRow
-                      key={item.relativePath}
-                      kind={item.kind}
-                      path={item.relativePath}
-                      actions={
-                        writable && (
-                          <button onClick={() => choose(item)}>
-                            Choose <ArrowRight />
-                          </button>
-                        )
-                      }
-                    />
-                  ))}
-                </div>
-              </>
-            ) : (
-              <ImportEmpty>
-                {filter ? 'No files match your search.' : 'No other files in the download folder.'}
-              </ImportEmpty>
-            )}
-          </>
-        )}
-      </fieldset>
+          ) : (
+            <ImportEmpty>
+              {filter ? 'No files match your search.' : 'No other media files in the download folder.'}
+            </ImportEmpty>
+          )}
+        </>
+      )}
       {writable && <DownloadCleanup request={request} refresh={() => void files.refetch()} />}
     </section>
   )
