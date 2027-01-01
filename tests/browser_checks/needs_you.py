@@ -2,6 +2,8 @@ def check_needs_you(page):
     """Administrators get one list of what waits for them. Members never see or ask for it."""
     from urllib.parse import urlsplit
 
+    from browser_helpers import wait_shown
+
     root = 'http://127.0.0.1:43337/'
     original = page.viewport_size
     ids = ['00000000-0000-0000-0000-0000000000e' + str(n) for n in range(6)]
@@ -70,7 +72,7 @@ def check_needs_you(page):
     ]
     def opened(name):
         page.goto(root + '?qa=needs-' + name + '#/')
-        playing.locator('.home-continue').first.wait_for()
+        wait_shown(playing.locator('.home-continue').first)
         page.locator('.home-shelf').first.wait_for()
 
     fill()
@@ -91,6 +93,7 @@ def check_needs_you(page):
                 panel.get_by_text('Basalt.2024.1080p', exact=True).wait_for()
 
                 # Nothing is reported twice, and the person's own notice stays outside.
+                page.wait_for_load_state('networkidle')
                 assert not status.locator('.attention').count(), status.inner_text()
                 text = home.inner_text()
                 for once in ('failed download', 'stalled download', 'Television', 'to approve', 'Silver Coast ready'):
@@ -128,6 +131,7 @@ def check_needs_you(page):
         # Only what is left is counted, in the singular, and an empty list takes no space.
         state.update(counts=quiet, waiting=waiting[:1], folders=folders[2:], reports=0, stuck=[])
         opened('one')
+        page.wait_for_load_state('networkidle')
         panel.get_by_role('link', name='1 request to approve', exact=True).wait_for()
         assert panel.get_by_role('heading').text_content() == 'Needs you 1' and panel.get_by_role('link').count() == 1
         state.update(waiting=waiting[2:])
