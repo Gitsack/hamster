@@ -23,6 +23,7 @@ import type { User, ItemDetail, Section } from './types'
 import { releaseQuery } from './kinds'
 import './tools.css'
 import { NotFound } from './NotFound'
+import { useLeftover } from './useLeftover'
 import { SettingsOverview, SettingsTabs, DiscoverySettings, settingsArea } from './Settings'
 
 const Missing = lazy(() => import('./Missing'))
@@ -320,10 +321,23 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
       setBusy(false)
     }
   }
+  const leftover = useLeftover(request, 'request')
   async function change(field: 'monitored' | 'requested') {
     setBusy(true)
     setError('')
     try {
+      // Requests of a show are kept per episode, so only this one can start a download.
+      if (
+        field === 'requested' &&
+        !item.requested &&
+        section === 'movies' &&
+        !(await leftover.confirm({
+          kind: 'movie',
+          id: String(item.tmdbId ?? item.id),
+          title: item.title,
+        }))
+      )
+        return
       await request(section + '/' + item.id, { [field]: !item[field] }, undefined, 'PUT')
       refresh()
     } catch (e) {
@@ -338,6 +352,7 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
   const [loaded, setLoaded] = useState(false)
   return (
     <>
+      {leftover.sheet}
       <button
         className="detail-icon more-actions"
         aria-label="More actions"

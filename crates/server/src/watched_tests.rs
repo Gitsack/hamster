@@ -127,7 +127,7 @@ async fn playback_marks_at_ninety_percent() {
         json!([{"id": show_id, "watched": 2, "available": 3}])
     );
     let missing = play("movie", Uuid::new_v4(), 4800.).await;
-    assert_eq!(missing, Err(StatusCode::NOT_FOUND));
+    assert_eq!(missing, Err(GONE));
 }
 
 #[tokio::test]
@@ -166,17 +166,23 @@ async fn seasons_change_together_and_clear_positions() {
     }
     assert_eq!(
         put(users[1], Kind::Episode, season.clone(), true).await,
-        Err(StatusCode::FORBIDDEN)
+        Err(StatusCode::FORBIDDEN.into())
     );
     assert_eq!(
         put(users[0], Kind::Episode, vec![], true).await,
-        Err(StatusCode::BAD_REQUEST)
+        Err(StatusCode::BAD_REQUEST.into())
     );
     // An episode is not a movie.
     assert_eq!(
         put(users[0], Kind::Movie, season.clone(), true).await,
-        Err(StatusCode::NOT_FOUND)
+        Err(GONE)
     );
+    // One of them is gone. The others are not marked behind the back of the member.
+    let mut stale = season.clone();
+    stale.push(Uuid::new_v4());
+    let refused = put(users[0], Kind::Episode, stale, true).await.unwrap_err();
+    assert_eq!(refused.0, StatusCode::NOT_FOUND);
+    assert_eq!(library(state(), me()).await.unwrap().0["shows"], json!([]));
     for _ in 0..2 {
         put(users[0], Kind::Episode, season.clone(), true)
             .await
@@ -468,7 +474,7 @@ async fn a_removed_show_returns_when_watched_again() {
     bad.hide = true;
     assert_eq!(
         bookmark(State(pool.clone()), as_user(users[0]), Json(bad)).await,
-        Err(StatusCode::BAD_REQUEST)
+        Err(StatusCode::BAD_REQUEST.into())
     );
 }
 

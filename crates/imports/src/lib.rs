@@ -4,7 +4,10 @@ mod cleanup;
 mod client_files;
 pub use automatic::run;
 mod files;
+mod folder;
+pub use folder::{Evidence, Found, Leftover, Sought, leftover, leftovers};
 mod links;
+mod new_title;
 mod packs;
 mod regroup;
 mod release;
@@ -49,6 +52,16 @@ fn db(e: sqlx::Error) -> Error {
         StatusCode::INTERNAL_SERVER_ERROR,
         "Could not update the library. Verify the destination before retrying.",
     )
+}
+/// A database that was not migrated still limits paths to 255 characters.
+fn unsaved(e: sqlx::Error) -> Error {
+    if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("22001") {
+        return fail(
+            StatusCode::CONFLICT,
+            "This path is too long for the current database. Nothing was linked or copied. Back up the database, restart Hamster with HAMSTER_MIGRATE=true and try again, or shorten the folder names.",
+        );
+    }
+    db(e)
 }
 fn file_error(e: std::io::Error) -> Error {
     if e.kind() == std::io::ErrorKind::AlreadyExists {
@@ -104,8 +117,10 @@ fn root(key: &str) -> Result<PathBuf, Error> {
 pub fn router() -> Router<PgPool> {
     Router::new()
         .merge(client_files::router())
+        .merge(folder::router())
         .merge(routes::router())
         .merge(links::router())
+        .merge(new_title::router())
         .merge(packs::router())
         .merge(regroup::router())
         .merge(removal::router())
@@ -478,6 +493,31 @@ async fn record(pool: PgPool, staged: Option<files::Staged>, plan: Plan, media: 
     .await
 }
 
+/// Refuse a path that any library entry of this root already uses.
+async fn unregistered(conn: &mut PgConnection, root: &str, name: &str) -> Result<(), Error> {
+    for kind in [Kind::Movie, Kind::Episode, Kind::Book, Kind::Track] {
+        let spec = kind.spec();
+        let check = format!(
+            "SELECT EXISTS(SELECT FROM {} JOIN {f}_files x ON x.{f}_id=i.id WHERE r.path=$1 AND x.relative_path=$2)",
+            spec.join,
+            f = spec.file
+        );
+        if sqlx::query_scalar::<_, bool>(&check)
+            .bind(root)
+            .bind(name)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(db)?
+        {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "This file is already registered.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn save(
     pool: &PgPool,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
@@ -486,8 +526,27 @@ async fn save(
     media: PathBuf,
     download: Option<Uuid>,
 ) -> Reply {
+    let data = json!({"id":plan.target.0,"title":plan.target.1,"mediaType":plan.kind.spec().media});
+    let file = attach(&mut tx, staged, plan, media, download).await?;
+    tx.commit().await.map_err(db)?;
+    let notifications = pool.clone();
+    tokio::spawn(async move {
+        hamster_integrations::emit(&notifications, "import.completed", data).await;
+    });
+    Ok(Json(json!({"fileId":file})))
+}
+
+/// Register one file inside the caller's transaction, after checking the target and the
+/// file once more. Returns the new file record.
+async fn attach(
+    tx: &mut PgConnection,
+    staged: Option<files::Staged>,
+    plan: Plan,
+    media: PathBuf,
+    download: Option<Uuid>,
+) -> Result<Uuid, Error> {
     let id = plan.target.0;
-    if find_free(&mut tx, plan.kind, "", Some(id), true, plan.part)
+    if find_free(&mut *tx, plan.kind, "", Some(id), true, plan.part)
         .await?
         .pop()
         != Some(plan.target.clone())
@@ -499,10 +558,12 @@ async fn save(
     } else {
         let dest = PathBuf::from(&plan.target.2);
         let source = plan.source.clone();
-        let stamp = tokio::task::spawn_blocking(move || files::existing(&media, &dest, &source))
-            .await
-            .map_err(internal)?
-            .map_err(file_error)?;
+        let stamp = hamster_storage::run(&plan.target.2, move || {
+            files::existing(&media, &dest, &source)
+        })
+        .await
+        .map_err(|problem| fail(StatusCode::SERVICE_UNAVAILABLE, &problem.to_string()))?
+        .map_err(file_error)?;
         if stamp != plan.stamp {
             return Err(stale());
         }
@@ -510,26 +571,7 @@ async fn save(
     };
     // The target query locks the shared root. Check for an existing registration
     // after acquiring the lock, including stale records whose file is missing.
-    for kind in [Kind::Movie, Kind::Episode, Kind::Book, Kind::Track] {
-        let spec = kind.spec();
-        let check = format!(
-            "SELECT EXISTS(SELECT FROM {} JOIN {f}_files x ON x.{f}_id=i.id WHERE r.path=$1 AND x.relative_path=$2)",
-            spec.join,
-            f = spec.file
-        );
-        if sqlx::query_scalar::<_, bool>(&check)
-            .bind(&plan.target.2)
-            .bind(&name)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(db)?
-        {
-            return Err(fail(
-                StatusCode::CONFLICT,
-                "This file is already registered.",
-            ));
-        }
-    }
+    unregistered(&mut *tx, &plan.target.2, &name).await?;
     let s = plan.kind.spec();
     let (column, value) = match plan.kind {
         Kind::Movie => ("", ""),
@@ -553,7 +595,7 @@ async fn save(
     if plan.kind == Kind::Audiobook {
         query = query.bind(plan.part)
     }
-    let file = query.fetch_one(&mut *tx).await.map_err(db)?;
+    let file = query.fetch_one(&mut *tx).await.map_err(unsaved)?;
     let mut update = format!(
         "UPDATE {} SET has_file=true,requested=false,updated_at=now()",
         s.table
@@ -567,6 +609,15 @@ async fn save(
         query = query.bind(file)
     }
     query.execute(&mut *tx).await.map_err(db)?;
+    if plan.link_in_place {
+        // A linked file no longer waits on the Review page, wherever it was linked from.
+        sqlx::query("UPDATE unmatched_files u SET status='matched',updated_at=now() FROM root_folders r WHERE r.id=u.root_folder_id AND r.path=$1 AND u.relative_path=$2 AND u.status='pending'")
+            .bind(&plan.target.2)
+            .bind(&name)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
     if !plan.link_in_place && plan.kind != Kind::Track {
         let sql = format!(
             "UPDATE downloads SET status='completed',completed_at=COALESCE(completed_at,now()),updated_at=now(),output_path=$1,nzb_info=CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info-'import' ELSE nzb_info END WHERE status='importing' AND progress>=100 AND (output_path=$1 OR starts_with($1,rtrim(output_path,'/')||'/')) AND {}_id=$2 AND ($3::uuid IS NULL OR id=$3)",
@@ -591,14 +642,10 @@ async fn save(
         .map_err(internal)?
         .map_err(file_error)?;
     }
-    tx.commit().await.map_err(db)?;
-    let notifications = pool.clone();
-    let data = json!({"id":id,"title":plan.target.1,"mediaType":s.media});
-    tokio::spawn(async move {
-        hamster_integrations::emit(&notifications, "import.completed", data).await;
-    });
-    Ok(Json(json!({"fileId":file})))
+    Ok(file)
 }
 
+#[cfg(test)]
+mod outage_tests;
 #[cfg(test)]
 mod tests;

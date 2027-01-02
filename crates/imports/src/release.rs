@@ -24,7 +24,7 @@ pub(super) fn files(output: &Path, kind: Kind) -> io::Result<Vec<Media>> {
     }
     let walk = scan::walk_formats(output, kind.spec().extensions)?;
     // A partial listing could hide the file that makes the choice ambiguous.
-    if walk.truncated || walk.skipped > 0 {
+    if walk.truncated() || walk.skipped() > 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
     walk.paths

@@ -224,6 +224,10 @@ async fn request_card(
         None
     };
     let mut tx = pool.begin().await.map_err(db)?;
+    // Before the title itself is locked.
+    hamster_storage::turns::wish(&mut tx, kind, &pick.target.external_id)
+        .await
+        .map_err(db)?;
     let id = match plan {
         Some(plan) => Some(plan.apply(&mut tx).await?),
         None => None,
@@ -259,6 +263,10 @@ async fn store_feedback(
     {
         return Err(bad());
     }
+    // An undo that is taking this title out of the library goes first or waits.
+    hamster_storage::turns::wish(tx, &t.media_type, &t.external_id)
+        .await
+        .map_err(db)?;
     // A quick save from stale discovery results must not cancel a newer request.
     // Moving a request back to Saved is explicit in the watchlist.
     let changed = sqlx::query("INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,title,year,poster_url,genres,created_at)

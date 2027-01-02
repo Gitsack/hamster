@@ -67,3 +67,37 @@
   border-radius: 8px;
   background: var(--panel);
 }
+.il-held {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  overflow-wrap: anywhere;
+}
+.il-held h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.il-held p {
+  margin: 0;
+}
+.il-held ul {
+  max-height: 260px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow-y: auto;
+}
+.il-held li {
+  padding: 4px 0;
+}
+.il-held a {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.il-held button {
+  flex: 0 1 auto;
+  height: auto;
+  min-height: 42px;
+  white-space: normal;
+}

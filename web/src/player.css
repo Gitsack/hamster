@@ -65,6 +65,30 @@
   box-shadow: 0 -4px 28px #0001;
   padding-bottom: env(safe-area-inset-bottom);
 }
+/* Above the player, which may cover the page or be closed already. */
+.place-lost {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: min(520px, calc(100vw - 24px));
+  padding: 8px 8px 8px 14px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: 0 4px 28px #0003;
+}
+.place-lost .icon {
+  flex-shrink: 0;
+}
 .player [role='alert'] {
   font-size: 13px;
   text-align: center;

@@ -17,6 +17,7 @@ import type { Api } from './api'
 import { RefreshShow, TvRemoval } from './TvRemoval'
 import type { Season } from './seasons'
 import { useOverflow } from './useOverflow'
+import { useLeftover } from './useLeftover'
 import './seasons.css'
 import { artworkBox, artworkUrl } from './artwork'
 
@@ -267,6 +268,7 @@ function SeasonPicker({
 export function SeasonBrowser({
   title,
   showId,
+  tmdbId,
   request,
   seasons,
   current,
@@ -284,6 +286,7 @@ export function SeasonBrowser({
   mark: ReactNode
   title: string
   showId: string
+  tmdbId?: number | string | null
   request?: Api
   seasons: Season[]
   current?: Season
@@ -301,6 +304,7 @@ export function SeasonBrowser({
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const leftover = useLeftover(request, 'request')
   const layout = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!notice) return
@@ -326,6 +330,9 @@ export function SeasonBrowser({
     reset()
     let done = 0
     try {
+      const wanted = { title, seasons: selected.map((s) => s.number) }
+      if (!(await leftover.confirm({ kind: 'tv', id: String(tmdbId ?? showId), ...wanted })))
+        return
       // Limit writes to one at a time. Each season takes the same show lock.
       for (const s of selected) {
         setProgress('Requesting ' + s.name + ' (' + (done + 1) + '/' + selected.length + ')…')
@@ -357,6 +364,7 @@ export function SeasonBrowser({
   }
   return (
     <>
+      {leftover.sheet}
       <div className="season-header">
         <h2>
           {multiple ? 'Seasons' : 'Episodes'}

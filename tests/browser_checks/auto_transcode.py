@@ -2,6 +2,8 @@ import re
 import subprocess
 from urllib.parse import parse_qs, urlparse
 
+EXPECTED_ERRORS = [('http://127.0.0.1:43337/api/v1/user/' + path, 404) for path in ('resume', 'resume', 'watched')]
+
 def check_auto_transcode(page):
     # The seeded movie is HEVC with AC-3 audio in Matroska. Chromium decodes
     # neither stream, so playback must transcode without asking.
@@ -152,6 +154,41 @@ def check_auto_transcode(page):
     assert transcoded(), requests
     assert not note.count()
     close()
+    # The title was taken out of the library meanwhile. The player says which place was not
+    # saved, does not ask again, and the message outlives it. A mark by hand says so too.
+    refused, proxy = [], [1]
+    gone = 'This title is no longer in the library. Nothing was saved.'
+    def refuse(route):
+        if route.request.method != 'PUT': return route.fulfill(json=[] if 'resume' in route.request.url else dict(movies=[], shows=[]))
+        # The first answer is from a proxy without a server behind it. That proves nothing.
+        if proxy and proxy.pop(): return route.fulfill(status=404, body='404 page not found')
+        refused.append(route.request.url)
+        route.fulfill(status=404, json=dict(error=gone))
+    page.route(re.compile(r'/api/v1/user/(resume|watched)$'), refuse)
+    page.reload()
+    open_movie()
+    page.get_by_role('button', name=re.compile('^Play( from beginning)? Silver River$')).click()
+    lost = page.get_by_role('alert').filter(has_text='“Silver River” is no longer in the library. Your place at 00:0')
+    lost.wait_for()
+    video.evaluate('v => v.pause()')
+    for width, scheme in ((320, 'dark'), (1280, 'light')):
+        page.set_viewport_size(dict(width=width, height=844))
+        page.emulate_media(color_scheme=scheme)
+        box = lost.bounding_box()
+        assert box['x'] >= 0 and box['x'] + box['width'] <= width, box
+        assert lost.evaluate('''e => { const b = e.getBoundingClientRect()
+            return e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)) }''')
+    close()
+    page.wait_for_timeout(300)
+    assert len(refused) == 1, refused
+    lost.get_by_role('button', name='Dismiss message').click()
+    lost.wait_for(state='detached')
+    open_movie()
+    page.get_by_role('button', name='Mark Silver River watched', exact=True).click()
+    page.get_by_role('alert').get_by_text(gone).wait_for()
+    page.get_by_role('button', name='Mark Silver River watched', exact=True).wait_for()
+    page.keyboard.press('Escape')
+    page.unroute(re.compile(r'/api/v1/user/(resume|watched)$'), refuse)
     page.unroute('**/api/v1/user/watched', record_watched)
     page.unroute('**/api/v1/capabilities')
     page.unroute('**/api/v1/user/resume', record_mark)

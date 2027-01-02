@@ -13,6 +13,7 @@ sqlx.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 hamster-discovery = { path = "../discovery" }
+hamster-imports = { path = "../imports" }
 csv = "1.3"
 
 [dev-dependencies]

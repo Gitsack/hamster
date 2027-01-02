@@ -137,7 +137,8 @@ async fn report(State(pool): State<PgPool>) -> Result<Json<Value>, Error> {
     let started = Instant::now();
     let data = timeout(
         Duration::from_secs(3),
-        sqlx::query_as::<_, (String, String, bool)>(hamster_storage::FOLDERS).fetch_all(&pool),
+        sqlx::query_as::<_, (String, String, Vec<String>)>(hamster_storage::FOLDERS)
+            .fetch_all(&pool),
     )
     .await;
     let Ok(Ok(roots)) = data else {
@@ -149,11 +150,16 @@ async fn report(State(pool): State<PgPool>) -> Result<Json<Value>, Error> {
     let latency = started.elapsed().as_millis();
     // Check every folder at once, so one stalled share cannot hide the others.
     let mut checks = tokio::task::JoinSet::new();
-    for (index, (name, path, has_files)) in roots.into_iter().enumerate() {
+    for (index, (name, path, known)) in roots.into_iter().enumerate() {
+        let pool = pool.clone();
         checks.spawn(async move {
-            let problem = hamster_storage::probe(&path, has_files, Duration::from_secs(5))
-                .await
-                .err();
+            let wait = Duration::from_secs(5);
+            let mut problem = hamster_storage::check(&path, known, wait).await.err();
+            if problem == Some(hamster_storage::Offline::Unmounted)
+                && let Ok(Ok(known)) = timeout(wait, hamster_storage::wider(&pool, &path)).await
+            {
+                problem = hamster_storage::check(&path, known, wait).await.err();
+            }
             let status = if problem.is_none() { "ok" } else { "error" };
             (index, json!({"name":name,"path":path,"status":status,"problem":problem.map(|p| p.code())}))
         });

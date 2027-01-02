@@ -20,7 +20,7 @@ fn openlibrary(path: &str) -> String {
     format!("{}{path}", Provider::OpenLibrary.base())
 }
 
-pub async fn tmdb_key(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
+pub async fn tmdb_key(pool: impl sqlx::PgExecutor<'_>) -> Result<Option<String>, sqlx::Error> {
     if let Ok(key) = std::env::var("TMDB_API_KEY")
         && !key.trim().is_empty()
     {
@@ -66,6 +66,7 @@ fn parse(kind: Kind, v: &Value) -> Option<Metadata> {
             d.image =
                 text(&v["poster_path"]).map(|p| format!("https://image.tmdb.org/t/p/w500{p}"));
             d.overview = text(&v["overview"]);
+            d.set_imdb_id(text(&v["imdb_id"]).filter(|_| kind == Movies));
         }
         Books | Authors => {
             if kind == Books {
@@ -183,6 +184,32 @@ pub async fn search(pool: &PgPool, kind: Kind, q: &str) -> Result<Vec<Metadata>,
         .take(20)
         .filter_map(|v| parse(kind, v))
         .collect())
+}
+
+pub(super) async fn search_year(
+    pool: &PgPool,
+    kind: Kind,
+    q: &str,
+    year: Option<i32>,
+) -> Result<Vec<Metadata>, Error> {
+    let (path, key) = if kind == Movies {
+        ("search/movie", "year")
+    } else {
+        ("search/tv", "first_air_date_year")
+    };
+    let path = year.map_or_else(|| path.to_owned(), |year| format!("{path}?{key}={year}"));
+    Ok(tmdb(pool, &client(), &path, Some(q)).await?["results"]
+        .as_array()
+        .ok_or_else(tmdb_unexpected)?
+        .iter()
+        .filter_map(|v| parse(kind, v))
+        .collect())
+}
+
+pub(super) async fn title(pool: &PgPool, kind: Kind, id: u32) -> Result<Option<Metadata>, Error> {
+    let section = if kind == Movies { "movie" } else { "tv" };
+    let raw = tmdb(pool, &client(), &format!("{section}/{id}"), None).await?;
+    Ok(parse(kind, &raw))
 }
 
 /// Anime releases use romanized titles, listed as alternatives on TMDB.
@@ -716,6 +743,22 @@ impl Explore {
         // queues them, and a failure is already logged there.
         Ok(tmdb(pool, &client(), &path, None).await.ok())
     }
+}
+
+/// The TMDB ID of a movie, or None if TMDB does not know its IMDb ID.
+pub async fn movie_by_imdb(pool: &PgPool, imdb: &str) -> Result<Option<String>, Error> {
+    if !is_imdb(imdb) {
+        return Ok(None);
+    }
+    let path = format!("find/{imdb}?external_source=imdb_id");
+    let found = tmdb(pool, &client(), &path, None).await?;
+    let movies = found["movie_results"]
+        .as_array()
+        .ok_or_else(|| Provider::Tmdb.unexpected())?;
+    Ok(match movies.as_slice() {
+        [movie] => movie["id"].as_u64().map(|id| id.to_string()),
+        _ => None,
+    })
 }
 
 /// Bounded TMDB lookups used by recommendation and streaming availability views.

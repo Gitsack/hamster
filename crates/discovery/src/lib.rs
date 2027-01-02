@@ -2,9 +2,12 @@
 mod collection;
 pub use collection::DeckRequest;
 mod enrich;
+mod owned;
+pub use owned::{OwnedTitle, ShowGuide, video_by_id, video_search};
 mod providers;
 pub use providers::{
-    Explore, library_card, recommend, recording_search, tmdb_key, video_genres, video_lookup,
+    Explore, library_card, movie_by_imdb, recommend, recording_search, tmdb_key, video_genres,
+    video_lookup,
 };
 mod show;
 pub use show::alternate_titles;
@@ -75,7 +78,7 @@ struct Search {
 
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct Metadata {
+pub struct Metadata {
     title: String,
     year: Option<i32>,
     creator: Option<String>,
@@ -83,6 +86,9 @@ struct Metadata {
     provider_id: Option<String>,
     image: Option<String>,
     overview: Option<String>,
+    /// Of a movie, if a lookup of that very movie said so. Searches never do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    imdb_id: Option<String>,
     #[serde(skip)]
     show: Option<show::Details>,
 }
@@ -107,15 +113,42 @@ struct Addition {
     defaulted: bool,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Group {
     number: i32,
     title: String,
     entries: Vec<(i32, String)>,
 }
 
+impl Metadata {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+    pub fn year(&self) -> Option<i32> {
+        self.year
+    }
+    pub fn provider_id(&self) -> Option<&str> {
+        self.provider_id.as_deref()
+    }
+    pub fn imdb_id(&self) -> Option<&str> {
+        self.imdb_id.as_deref()
+    }
+    /// Anything that is no IMDb ID counts as none.
+    pub fn set_imdb_id(&mut self, id: Option<String>) {
+        self.imdb_id = id.filter(|id| is_imdb(id));
+    }
+}
+
+fn is_imdb(id: &str) -> bool {
+    id.strip_prefix("tt")
+        .is_some_and(|n| (1..=20).contains(&n.len()) && n.bytes().all(|c| c.is_ascii_digit()))
+}
+
 impl Addition {
     fn validate(&mut self) -> Result<(), Error> {
         let d = &mut self.data;
+        let imdb = d.imdb_id.take().filter(|_| self.kind == Movies);
+        d.set_imdb_id(imdb);
         d.title = d.title.trim().to_owned();
         if let Some(name) = &mut d.creator {
             *name = name.trim().to_owned()
@@ -260,14 +293,46 @@ pub struct ListVideo {
     pub tmdb_id: Option<String>,
 }
 
+/// The positions of the movies that are not in the library yet, by the rules of `import_video`.
+/// With a TMDB key, movies with different IMDb IDs are different, whatever they are called.
+pub async fn new_movies(pool: &PgPool, videos: &[ListVideo]) -> Result<Vec<usize>, Error> {
+    let texts = |pick: fn(&ListVideo) -> Option<String>| videos.iter().map(pick).collect();
+    let (titles, tmdb, imdb): (Vec<_>, Vec<_>, Vec<_>) = (
+        texts(|v| Some(v.title.trim().to_owned())),
+        texts(|v| v.tmdb_id.clone()),
+        texts(|v| v.imdb_id.clone()),
+    );
+    let keyed = tmdb_key(pool).await.map_err(db)?.is_some();
+    let new: Vec<i64> = sqlx::query_scalar(
+        "SELECT w.n-1 FROM unnest($1::text[],$2::integer[],$3::text[],$4::text[])
+            WITH ORDINALITY w(title,year,tmdb,imdb,n)
+         WHERE NOT EXISTS(SELECT FROM movies m WHERE m.imdb_id=w.imdb OR m.tmdb_id=w.tmdb
+            OR ((w.tmdb IS NULL OR m.tmdb_id IS NULL) AND lower(m.title)=lower(w.title)
+                AND m.year IS NOT DISTINCT FROM w.year AND m.kind='movie'
+                AND NOT ($5 AND coalesce(m.imdb_id<>w.imdb,false)))) ORDER BY 1",
+    )
+    .bind(titles)
+    .bind(videos.iter().map(|v| v.year).collect::<Vec<_>>())
+    .bind(tmdb)
+    .bind(imdb)
+    .bind(keyed)
+    .fetch_all(pool)
+    .await
+    .map_err(db)?;
+    Ok(new.into_iter().map(|n| n as usize).collect())
+}
+
+/// None if the library has it already. Unless it is `wanted`, nothing is searched for it.
 pub async fn import_video(
     conn: &mut sqlx::PgConnection,
     video: ListVideo,
     is_show: bool,
     root_folder_id: Uuid,
     quality_profile_id: Option<Uuid>,
-) -> Result<bool, Error> {
+    wanted: bool,
+) -> Result<Option<Uuid>, Error> {
     let kind = if is_show { Tvshows } else { Movies };
+    let keyed = tmdb_key(&mut *conn).await.map_err(db)?.is_some();
     let mut addition = Addition {
         kind,
         root_folder_id,
@@ -276,6 +341,7 @@ pub async fn import_video(
             title: video.title,
             year: video.year,
             provider_id: video.tmdb_id,
+            imdb_id: video.imdb_id.clone().filter(|_| keyed),
             ..Default::default()
         },
         entries: Vec::new(),
@@ -299,21 +365,24 @@ pub async fn import_video(
         .await
         .map_err(db)?
     {
-        return Ok(false);
+        return Ok(None);
     }
     let id = match store::insert(conn, &mut addition, &[]).await {
-        Err((StatusCode::CONFLICT, _)) => return Ok(false),
+        Err((StatusCode::CONFLICT, _)) => return Ok(None),
         result => result?,
     };
     if let Some(imdb) = video.imdb_id {
         sqlx::query(&format!("UPDATE {table} SET imdb_id=$1 WHERE id=$2"))
             .bind(imdb)
             .bind(id)
-            .execute(conn)
+            .execute(&mut *conn)
             .await
             .map_err(db)?;
     }
-    Ok(true)
+    if !wanted {
+        collection::leave_alone(conn, kind, id).await?;
+    }
+    Ok(Some(id))
 }
 
 #[cfg(test)]

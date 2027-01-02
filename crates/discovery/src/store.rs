@@ -41,15 +41,19 @@ async fn video(conn: &mut PgConnection, item: &Addition, groups: &[Group]) -> Re
         "tv_shows"
     };
     // A music video may share its name with a film.
-    let film = if item.kind == Movies {
-        "AND kind='movie'"
+    // Films with different IMDb IDs are different, and the same ID is the same film.
+    let (film, known) = if item.kind == Movies {
+        (
+            "AND kind='movie' AND NOT coalesce(imdb_id<>$8,false)",
+            "OR (($3::text IS NULL OR tmdb_id IS NULL) AND imdb_id=$8)",
+        )
     } else {
-        ""
+        ("", "")
     };
     let sql=format!("INSERT INTO {table}
-        (title,sort_title,year,tmdb_id,overview,poster_url,requested,monitored,root_folder_id,quality_profile_id,added_at,created_at)
-        SELECT $1,regexp_replace(lower($1),'^(the|a|an) +',''),$2,$3,$4,$5,true,true,$6,$7,now(),now()
-        WHERE NOT EXISTS(SELECT FROM {table} WHERE tmdb_id=$3 OR
+        (title,sort_title,year,tmdb_id,overview,poster_url,requested,monitored,root_folder_id,quality_profile_id,imdb_id,added_at,created_at)
+        SELECT $1,regexp_replace(lower($1),'^(the|a|an) +',''),$2,$3,$4,$5,true,true,$6,$7,$8::text,now(),now()
+        WHERE NOT EXISTS(SELECT FROM {table} WHERE tmdb_id=$3 {known} OR
             (($3::text IS NULL OR tmdb_id IS NULL) AND lower(title)=lower($1) AND year IS NOT DISTINCT FROM $2 {film}))
         RETURNING id");
     let id: Uuid = sqlx::query_scalar(&sql)
@@ -60,6 +64,7 @@ async fn video(conn: &mut PgConnection, item: &Addition, groups: &[Group]) -> Re
         .bind(&d.image)
         .bind(item.root_folder_id)
         .bind(item.quality_profile_id)
+        .bind(d.imdb_id())
         .fetch_optional(&mut *conn)
         .await
         .map_err(db)?

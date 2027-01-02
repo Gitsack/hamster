@@ -2,6 +2,7 @@
 //! title or year when writing a new library entry.
 use super::*;
 use hamster_discovery::{DeckRequest, library_card, video_lookup};
+use hamster_imports::{Evidence, Sought, leftover};
 
 type Error = (StatusCode, Json<Value>);
 fn failed(err: sqlx::Error) -> Error {
@@ -23,6 +24,30 @@ pub(super) struct Approval {
     season: Option<i32>,
     title: String,
     year: Option<i32>,
+    /// What the administrator was told about files that are still there, and approved anyway.
+    leftover: Option<Evidence>,
+}
+
+/// Files of this title may still be in a library folder after an undo. An approval would
+/// download them again, so it takes a second, informed one. Something more certain than
+/// what was accepted asks again.
+async fn warn(pool: &PgPool, input: &Approval) -> Result<(), Error> {
+    let sought = Sought {
+        id: Some(&input.external_id),
+        seasons: input.season.map(|n| vec![n]),
+        ..Default::default()
+    };
+    let found = leftover(pool, &input.media_type, sought).await?;
+    match found {
+        Some(found) if input.leftover.is_none_or(|seen| seen < found.state) => Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error":"A library folder may still hold this title. Check the folder again, or approve anyway.",
+                "leftover":found,
+            })),
+        )),
+        _ => Ok(()),
+    }
 }
 
 async fn prepare(pool: &PgPool, input: &Approval, admin: Uuid) -> Result<DeckRequest, Error> {
@@ -122,6 +147,7 @@ pub(super) async fn approve(
     {
         return Err(conflict("Select the season to approve."));
     }
+    warn(&pool, &input).await?;
     let addition = if input.id.is_none() {
         Some(prepare(&pool, &input, user.id).await?)
     } else {
@@ -210,6 +236,7 @@ pub(super) async fn check_video_approval(pool: &PgPool, admin: Uuid) -> Result<(
         title: "City Lights".into(),
         id: None,
         season: None,
+        leftover: None,
     };
     let mut raw = json!({"id":409,"release_date":"2022-04-04","title":"Wrong title","poster_path":"/official.jpg"});
     assert!(matches!(
@@ -250,6 +277,7 @@ pub(super) async fn check_library_approval(pool: &PgPool, admin: Uuid) -> Result
         title: title.into(),
         id: None,
         season: None,
+        leftover: None,
     };
     let album = json!({"mediaType":"album","externalId":release,"title":"Encore","year":2001,"subtitle":"Band",
         "posterUrl":format!("https://coverartarchive.org/release-group/{release}/front-500"),

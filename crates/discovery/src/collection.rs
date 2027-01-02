@@ -168,7 +168,7 @@ impl Input {
                 creator_id: self.creator_id.take(),
                 image: self.image.take(),
                 overview: self.overview.take(),
-                show: None,
+                ..Default::default()
             },
             entries: std::mem::take(&mut self.entries),
             number: self.number,
@@ -228,6 +228,20 @@ impl Input {
         }
         Ok(reply)
     }
+}
+
+/// Mark a new title as neither wanted nor followed, so nothing is searched for it.
+pub(super) async fn leave_alone(
+    conn: &mut sqlx::PgConnection,
+    kind: Kind,
+    id: Uuid,
+) -> Result<(), Error> {
+    let choices = Input {
+        requested: Some(false),
+        monitored: Some(false),
+        ..Default::default()
+    };
+    choices.configure(conn, kind, id).await.map(drop)
 }
 
 /// An audiobook shares the provider ID of its ebook.
@@ -341,7 +355,13 @@ impl DeckRequest {
         .fetch_optional(conn)
         .await
         .map_err(db)?
-        .ok_or_else(duplicate)
+        // It went between the lookup and now, for example by undoing its addition.
+        .ok_or_else(|| {
+            problem(
+                StatusCode::CONFLICT,
+                "The library changed. Refresh and try again.",
+            )
+        })
     }
 }
 

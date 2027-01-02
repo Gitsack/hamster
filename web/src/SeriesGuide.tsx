@@ -5,6 +5,7 @@ import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
 import { distance } from './releaseDay'
 import { RefreshShow } from './TvRemoval'
+import { useLeftover } from './useLeftover'
 
 export function episodeCode(row: {
   seasonNumber?: number | null
@@ -28,7 +29,8 @@ export function episodeState(row: DetailRow) {
           ? 'Upcoming'
           : 'Missing'
 }
-export function useGuide(request: Api | undefined, id: string) {
+export function useGuide(request: Api | undefined, { id, tmdbId, title }: ItemDetail) {
+  const leftover = useLeftover(request, 'request')
   const refresh = useContext(RefreshShow)
   const cache = useQueryClient()
   const prefix = 'tvshows/' + id + '/'
@@ -39,13 +41,20 @@ export function useGuide(request: Api | undefined, id: string) {
   async function submit(
     path: string,
     body: { requested?: boolean; [key: string]: unknown } = {},
-    method = 'POST'
+    method = 'POST',
+    /** What this makes wanted, so files an undo left behind can be used instead. */
+    wanted?: { seasons?: number[]; episode?: number }
   ) {
     if (!request || busy) return false
     working(true)
     setError('')
     setNotice('')
     try {
+      if (
+        wanted &&
+        !(await leftover.confirm({ kind: 'tv', id: String(tmdbId ?? id), title, ...wanted }))
+      )
+        return false
       const reply = await request<{ count?: number; enabled?: boolean }>(
         prefix + path,
         body,
@@ -85,7 +94,7 @@ export function useGuide(request: Api | undefined, id: string) {
       working(false)
     }
   }
-  return { prefix, request, submit, busy, notice, error, futureKey }
+  return { prefix, request, submit, busy, notice, error, futureKey, sheet: leftover.sheet }
 }
 export type Guide = ReturnType<typeof useGuide>
 
@@ -122,7 +131,7 @@ export function GuideActions({
   const following = follow.data?.enabled
   async function apply() {
     const success = await (action === 'missing'
-      ? submit('request-missing')
+      ? submit('request-missing', {}, 'POST', {})
       : action === 'guide'
         ? submit('season/' + number + '/guide')
         : submit('future', { enabled: !following }, 'PUT'))

@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { albumTracks } from './new-title.mjs'
+import { folderAnswer } from './bulk-import.mjs'
 
 const album = '0b6c4f8e-3c5a-4d3e-9a43-6c5b8d6a1f20'
 const artist = { id: '5b11f4ce-a62d-471e-81fc-a69a8278c7da', name: 'The Atlas' }
@@ -31,6 +33,8 @@ const answers = {
       },
     ],
   },
+  // Asked for by new-title.mjs.
+  '/mb/release?7d0f3a52-9c1e-4c55-8b0a-6f1d2e3c4b01': albumTracks,
   '/ol/search.json': {
     docs: [
       {
@@ -52,7 +56,16 @@ const answers = {
 
 export async function startProviders() {
   const server = createServer((req, res) => {
-    const answer = answers[new URL(req.url, 'http://localhost').pathname]
+    const { pathname, searchParams } = new URL(req.url, 'http://localhost')
+    const own = folderAnswer(pathname, searchParams)
+    // No answer at all.
+    if (own?.hang) return
+    if (own) {
+      res.writeHead(own.status ?? 200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify(own.body ?? {}))
+    }
+    const answer =
+      answers[pathname + '?' + searchParams.get('release-group')] ?? answers[pathname]
     res.writeHead(answer ? 200 : 404, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify(answer ?? {}))
   })

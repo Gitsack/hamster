@@ -2,7 +2,7 @@
 use super::*;
 use sqlx::PgConnection;
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(super) struct Details {
     original: Option<String>,
     language: Option<String>,

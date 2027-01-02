@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Api } from './api'
+import { ApiError } from './apiError'
 import type { Context } from './Tools'
 import { CatalogCover } from './CatalogCover'
 import { DetailStrip } from './DetailStrip'
@@ -243,7 +244,11 @@ export function Playback({
   const cache = useQueryClient()
   const send = useRef(sync)
   send.current = sync
+  /** A place the server refused, because its title left the library. */
+  const [lost, setLost] = useState<{ title: string; start: number }>()
+  const names = useRef(new Map<string, string>())
   const [journal] = useState(() => {
+    const gone = new Set<string>()
     // Coalesce slow writes, retaining the final position after pause or completion.
     const pending = new Map<
       string,
@@ -265,14 +270,27 @@ export function Playback({
             if (watched)
               void cache.invalidateQueries({ queryKey: ['watched', userId] })
           }
-        } catch {
+        } catch (error) {
           /* Local history works when the server is unreachable. */
+          // A proxy also answers 404 while the server restarts, so look for its own words.
+          const removed =
+            error instanceof ApiError &&
+            error.status === 404 &&
+            error.message.includes('no longer in the library')
+          if (removed && mark.start > 0) {
+            // File IDs are never used again, so do not ask every few seconds.
+            gone.add(src)
+            if (kind === 'movie' || kind === 'episode')
+              setLost({ title: names.current.get(src) ?? 'This title', start: mark.start })
+            for (const key of ['resume', 'watched'])
+              void cache.invalidateQueries({ queryKey: [key, userId] })
+          }
         }
       }
       writing = false
     }
     return historyFor(userId, (src, start, transcode, duration, place) => {
-      if (!send.current || !/\/[0-9a-f-]{36}$/i.test(src)) return
+      if (!send.current || gone.has(src) || !/\/[0-9a-f-]{36}$/i.test(src)) return
       pending.set(src, { start, transcode, duration, place })
       if (!writing) void flush()
     })
@@ -296,8 +314,10 @@ export function Playback({
   useEffect(() => {
     if (queue) journal.remember(queue)
   }, [queue, journal])
+  for (const track of queue?.tracks ?? []) names.current.set(track.src, track.title)
   function play(next: Queue) {
     setRestore(undefined)
+    setLost(undefined)
     setMinimized(false)
     setQueue(next)
     setRevision((n) => n + 1)
@@ -329,6 +349,22 @@ export function Playback({
       }}
     >
       <div inert={!minimized && queue?.tracks[queue.index]?.kind === 'video'}>{children}</div>
+      {lost && (
+        <div className="place-lost" role="alert">
+          <span>
+            “{lost.title}” is no longer in the library. Your place at {clock(lost.start)} was not
+            saved.
+          </span>
+          <button
+            className="icon"
+            aria-label="Dismiss message"
+            title="Dismiss"
+            onClick={() => setLost(undefined)}
+          >
+            <X />
+          </button>
+        </div>
+      )}
       {restore && (
         <Restore
           queue={restore}

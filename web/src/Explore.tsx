@@ -184,7 +184,7 @@ function PosterCards({ context, items }: { context: Browser; items: Video[] }) {
     (item, id) => onAdded?.(item, id),
     onAddError
   )
-  return matches.map((item, index) => (
+  const tiles = matches.map((item, index) => (
     <li key={item.providerId}>
       <PosterTile
         section={kind}
@@ -218,6 +218,12 @@ function PosterCards({ context, items }: { context: Browser; items: Video[] }) {
       />
     </li>
   ))
+  return (
+    <>
+      {tiles}
+      {quick.sheet}
+    </>
+  )
 }
 
 function row(context: Browser, lane: Lane) {

@@ -41,6 +41,7 @@ import {
 } from './LibraryStatus'
 import { canRequest, isRequestSection } from './requestState'
 import { ProviderAlert } from './ProviderAlert'
+import { useLeftover } from './useLeftover'
 import './discover.css'
 import { isTmdbArtwork, releaseGroupCover } from './artwork'
 
@@ -620,6 +621,7 @@ function Catalog({
           </div>
         )
       })}
+      {quick.sheet}
       {!writable && <p>Enable writes on the server to add titles.</p>}
       <ProviderAlert error={error} retry={() => void search()} />
       {selected && (
@@ -889,6 +891,7 @@ function AddDialog({
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const leftover = useLeftover(request, 'add')
   const person = kind === 'authors' || kind === 'artists'
   const creator = kind === 'albums' ? 'Artist' : kind === 'books' ? 'Author' : null
   const parts =
@@ -902,6 +905,13 @@ function AddDialog({
     setBusy(true)
     setError('')
     try {
+      const year = Number(field('year')) || undefined
+      const video = kind === 'movies' ? 'movie' : kind === 'tvshows' ? 'tv' : undefined
+      if (
+        video &&
+        !(await leftover.confirm({ kind: video, id: draft.providerId, title, year }))
+      )
+        return
       const { id } = await request<{ id: string }>('discovery', {
         providerId: draft.providerId,
         creatorId: draft.creatorId,
@@ -914,7 +924,7 @@ function AddDialog({
         overview: draft.overview,
         kind,
         title,
-        year: Number(field('year')) || undefined,
+        year,
         creator: draft.creatorId && draft.creator ? draft.creator : field('creator') || undefined,
         rootFolderId: field('root'),
         qualityProfileId: field('profile') || undefined,
@@ -997,6 +1007,7 @@ function AddDialog({
           </label>
         </details>
       )}
+      {leftover.sheet}
       {kind === 'tvshows' && online && <p>Importing episodes from TMDB can take up to a minute.</p>}
     </LibraryDialog>
   )

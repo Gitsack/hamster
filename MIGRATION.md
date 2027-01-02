@@ -6,11 +6,13 @@ Use the original Hamster 1.46.0 Compose directory, project name, PostgreSQL 16 v
 
 **Review local access before upgrading.** An enabled 1.x `localAccess` setting resumes password-free access on the LAN, including the oldest administrator if no member was selected. Check that any proxy forwards the actual client IP. Choose **Require sign-in** under **Settings → Users & access → Local network access** to disable it.
 
-Writable servers now need the `hamster_sessions`, `user_watched` and `problem_reports` tables. Both Compose configurations apply these additive migrations by default. If automatic migrations are off, back up first and run `hamster-server --migrate` with `HAMSTER_WRITABLE=true` before starting the new writer. Previous in-memory sessions cannot be imported. After the first sign-in, sessions survive rebuilds against the same database until expiry or revocation.
+Writable servers now need the `hamster_sessions`, `user_watched`, `problem_reports`, `folder_checks`, `folder_check_titles` and `folder_check_files` tables. Both Compose configurations apply these additive migrations by default. If automatic migrations are off, back up first and run `hamster-server --migrate` with `HAMSTER_WRITABLE=true` before starting the new writer. Previous in-memory sessions cannot be imported. After the first sign-in, sessions survive rebuilds against the same database until expiry or revocation.
 
 Keep the same PostgreSQL volume and project name. Set `DB_PASSWORD` explicitly to the current password in `.env`. Do not generate a new one for an existing volume. Back up the database before enabling writes. Rust reads the existing accounts, password hashes and migration history. New installations use a native schema version and require a current image.
 
 The root Compose file uses `ghcr.io/gitsack/hamster:latest`. Set `HAMSTER_RUST_IMAGE` to pin an exact release. Installations created with the separate PostgreSQL 17 stack should continue using `rust/compose.yml` from its existing directory with its existing environment and data. Its source build now uses the repository root.
+
+These upgrades also remove the 255-character limit on stored movie, episode, book and version paths. Existing links stay as they are. Until then, linking a file with a longer path is refused with a message.
 
 For an earlier schema, run `docker compose run --rm -T hamster --migrate` with writes enabled after stopping the previous writer and making a backup. This changes your database. Try it on a copy first. A preview needs a current schema.
 

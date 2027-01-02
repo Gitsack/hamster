@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
+mod held;
 mod provider;
 
 type Error = (StatusCode, Json<Value>);
@@ -191,6 +192,8 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
     let sample: Vec<_> = items.iter().take(6).map(|v| v.title.clone()).collect();
     let mut added = 0;
     let mut existing = 0;
+    let mut held = Vec::new();
+    let (mut deferred, mut reason) = (Vec::new(), None);
     if !preview {
         if count > 500 {
             return Err(bad("Split this list into groups of 500 titles or fewer."));
@@ -200,6 +203,13 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
         let root = cfg
             .root_folder_id
             .ok_or_else(|| bad("Select a destination folder."))?;
+        let show = cfg.media_type == "tv";
+        // Shows come without episodes, so a list never makes one of those wanted.
+        let looks = if show {
+            items.iter().map(|_| None).collect()
+        } else {
+            held::look(pool, &items).await?
+        };
         let mut tx = pool.begin().await.map_err(db)?;
         // Do not import data fetched under stale settings.
         let current =
@@ -212,20 +222,47 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
         if current != list {
             return Err(bad("The list changed. Reload and retry."));
         }
-        for item in items {
-            if hamster_discovery::import_video(
+        for (mut item, look) in items.into_iter().zip(looks) {
+            let looked = look.is_some();
+            let look = look.unwrap_or_default();
+            if let Some(why) = look.deferred {
+                // Nothing is saved, so the next sync asks again.
+                deferred.push(json!({"title":item.title,"year":item.year}));
+                reason.get_or_insert(why);
+                continue;
+            }
+            if look.owned {
+                existing += 1;
+                continue;
+            }
+            let found = look.left;
+            // So that a check of the folder tells films apart, whatever IMDb calls them.
+            item.tmdb_id = item.tmdb_id.or(look.tmdb);
+            let title = item.title.clone();
+            let Some(id) = hamster_discovery::import_video(
                 &mut tx,
                 item,
-                cfg.media_type == "tv",
+                show,
                 root,
                 cfg.quality_profile_id,
+                found.is_none(),
             )
             .await?
-            {
-                added += 1
-            } else {
-                existing += 1
+            else {
+                existing += 1;
+                continue;
+            };
+            if !show && !looked {
+                // Gone since, for example by an undo. Nobody has looked for its file.
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({"error":"The library changed. Sync the list again."})),
+                ));
             }
+            added += 1;
+            held.extend(found.map(|found| {
+                json!({"id":id,"title":title,"state":found.state,"unsure":found.unsure,"folders":found.folders})
+            }));
         }
         sqlx::query("UPDATE import_lists SET last_synced_at=now(),updated_at=now() WHERE id=$1")
             .bind(id)
@@ -235,7 +272,7 @@ async fn run(pool: &PgPool, id: Uuid, input: Trigger) -> Reply {
         tx.commit().await.map_err(db)?;
     }
     Ok(Json(
-        json!({"listId":id,"listName":list["name"],"itemsFound":count,"itemsAdded":added,"itemsExisting":existing,"errors":[],"preview":preview,"sample":sample}),
+        json!({"listId":id,"listName":list["name"],"itemsFound":count,"itemsAdded":added,"itemsExisting":existing,"errors":[],"preview":preview,"sample":sample,"held":held,"deferred":deferred,"deferredReason":reason}),
     ))
 }
 async fn sync_all(State(pool): State<PgPool>) -> Reply {

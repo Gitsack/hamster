@@ -10,6 +10,7 @@ a failed response lists it in EXPECTED_ERRORS as (url, status).
 """
 import importlib
 import os
+import time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -179,7 +180,11 @@ with sync_playwright() as pw:
     p.locator('.movie').first.wait_for()
     state = p.context.storage_state()
     for name, check, expected in checks:
+        # Named before it runs, so the log shows which check was open if the pass times out.
+        print(f'{name} ', end='', flush=True)
+        started = time.monotonic()
         run_check(browser, state, name, check, expected)
+        print(f'{time.monotonic() - started:.1f} s', flush=True)
     p.set_viewport_size({'width':390,'height':844})
     p.get_by_role('button', name='More', exact=True).click()
     p.keyboard.press('Escape')
