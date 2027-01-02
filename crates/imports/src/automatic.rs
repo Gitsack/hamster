@@ -3,7 +3,7 @@ use super::*;
 use hamster_titles::Identity;
 use sqlx::Connection;
 
-const LOCK: i64 = 0x48616d496d707274;
+pub(super) const LOCK: i64 = 0x48616d496d707274;
 
 pub async fn run(pool: PgPool) {
     for key in ["HAMSTER_JOBS", "HAMSTER_WRITABLE", "HAMSTER_AUTO_IMPORT"] {
@@ -616,6 +616,7 @@ async fn single_file_worker() {
             .unwrap();
     }
     fs::remove_dir_all(base).unwrap();
+    super::outage_tests::exercise(&pool).await;
 }
 
 #[tokio::test]

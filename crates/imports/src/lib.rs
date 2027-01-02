@@ -601,4 +601,6 @@ async fn save(
 }
 
 #[cfg(test)]
+mod outage_tests;
+#[cfg(test)]
 mod tests;
