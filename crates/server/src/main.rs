@@ -288,30 +288,40 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         writable && (migrate_only || enabled("HAMSTER_MIGRATE")),
     )
     .await?;
-    if check_only || migrate_only {
+    if migrate_only {
         println!("Hamster schema compatible");
         return Ok(());
     }
+    // The only place that decides what a writable server still needs.
+    let missing = if check_only || writable {
+        upgrade::missing(&pool).await?
+    } else {
+        Vec::new()
+    };
+    if check_only {
+        // Exit status 0 and the leading words are a contract for scripts: a
+        // read-only server can start. Name what a writable one still needs.
+        if missing.is_empty() {
+            println!("Hamster schema compatible");
+        } else {
+            let names: Vec<_> = missing.iter().map(|(name, _)| *name).collect();
+            println!("Hamster schema compatible with read-only mode");
+            eprintln!(
+                "Writable mode needs a migration. Missing: {}. Back up and run --migrate with HAMSTER_WRITABLE=true, or start with HAMSTER_WRITABLE=true and HAMSTER_MIGRATE=true.",
+                names.join(", ")
+            );
+        }
+        return Ok(());
+    }
+    if !missing.is_empty() {
+        let labels: Vec<_> = missing.iter().map(|(_, label)| *label).collect();
+        return Err(format!(
+            "Missing {}. Back up and run --migrate with HAMSTER_WRITABLE=true.",
+            labels.join(", ")
+        )
+        .into());
+    }
     let sessions = if writable {
-        let mut conn = pool.acquire().await?;
-        if !upgrade::has_sessions(&mut conn).await? {
-            return Err(
-                "Missing session table. Back up and run --migrate with HAMSTER_WRITABLE=true."
-                    .into(),
-            );
-        }
-        if !watched::has_table(&mut conn).await? {
-            return Err(
-                "Missing watched table. Back up and run --migrate with HAMSTER_WRITABLE=true."
-                    .into(),
-            );
-        }
-        if !reports::has_table(&mut conn).await? {
-            return Err(
-                "Missing problem reports table. Back up and run --migrate with HAMSTER_WRITABLE=true."
-                    .into(),
-            );
-        }
         hamster_auth::Sessions::Database
     } else {
         hamster_auth::Sessions::Preview
