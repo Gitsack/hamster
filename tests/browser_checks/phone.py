@@ -88,7 +88,7 @@ def check_phone(page):
         assert box['x']+box['width'] <= 390, box
         page.get_by_role('button',name='Previous seasons').wait_for()
         page.keyboard.press('Escape')
-        # The page ends exactly above the player, which sits on the tabs.
+        # The page ends exactly above the player, which floats 8px above the tabs.
         page.goto(root+'#/tools/tracks')
         page.get_by_role('button',name='Play Song 0',exact=True).click()
         page.get_by_role('button',name='Pause',exact=True).wait_for()
@@ -96,14 +96,14 @@ def check_phone(page):
         page.wait_for_function("""() => {
             const bar = document.querySelector('.player').getBoundingClientRect().height
             const pad = parseFloat(getComputedStyle(document.querySelector('main.wrap')).paddingBottom)
-            return Math.abs(pad - 24 - 57 - bar) <= 1}""")
+            return Math.abs(pad - 24 - 64 - 8 - bar) <= 1}""")
         box=player.bounding_box()
-        assert abs(box['y']+box['height']-top(tabs)) <= 1, (box, tabs.bounding_box())
+        assert abs(box['y']+box['height']+8-top(tabs)) <= 1, (box, tabs.bounding_box())
         page.evaluate('scrollTo(0, document.body.scrollHeight)')
         end=page.get_by_text('Song 29',exact=True).bounding_box()
         assert end['y']+end['height'] <= box['y'], (end, box)
         page.get_by_role('button',name='Close player').click()
-        page.wait_for_function("getComputedStyle(document.querySelector('main.wrap')).paddingBottom === '81px'")
+        page.wait_for_function("getComputedStyle(document.querySelector('main.wrap')).paddingBottom === '88px'")
         # Downloads and library counts come before the shelves on phones, beside them on desktop.
         page.goto(root+'#/tools/overview')
         status=page.get_by_label('Library status')

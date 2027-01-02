@@ -73,6 +73,7 @@ import { Playback, MediaActions, PlayCollection, ReadButton } from './Player'
 import { ShowActions } from './ShowPlayback'
 import { asDetail, type RecordData } from './catalog'
 import './tab-bar.css'
+import './short-landscape.css'
 
 import {
   sections,

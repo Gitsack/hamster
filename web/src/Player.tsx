@@ -35,6 +35,7 @@ import {
   ChevronDown,
   ChevronUp,
   Download,
+  Ellipsis,
   ListMusic,
   ListPlus,
   ListVideo,
@@ -637,6 +638,8 @@ function Player(
   usePlayerHeight(container)
   const [volume, setVolume] = useState(1)
   const [muted, setMuted] = useState(false)
+  /** On short landscape screens the less used controls wait behind a button. */
+  const [more, setMore] = useState(false)
   const track = queue.tracks[queue.index]
   const video = track.kind === 'video'
   const expanded = video && !minimized
@@ -675,6 +678,7 @@ function Player(
       aria-label="Media player"
       className={'player ' + (expanded ? 'expanded' : '')}
       data-idle={fullscreen.idle}
+      data-more={more}
     >
       <Transport
         key={queue.index}
@@ -728,7 +732,7 @@ function Player(
           {expanded && <PlayerFullscreen active={fullscreen.active} toggle={toggleFullscreen} />}
           {video && (
             <button
-              className="icon"
+              className="icon player-keep"
               aria-label={minimized ? 'Expand video' : 'Minimize video'}
               title={minimized ? 'Expand video' : 'Minimize video'}
               onClick={() => setMinimized(!minimized)}
@@ -736,7 +740,21 @@ function Player(
               {minimized ? <ChevronUp /> : <ChevronDown />}
             </button>
           )}
-          <button className="icon" aria-label="Close player" title="Close player" onClick={close}>
+          <button
+            className="icon player-more"
+            aria-label="More player controls"
+            title="More player controls"
+            aria-expanded={more}
+            onClick={() => setMore(!more)}
+          >
+            <Ellipsis />
+          </button>
+          <button
+            className="icon player-keep"
+            aria-label="Close player"
+            title="Close player"
+            onClick={close}
+          >
             <X />
           </button>
         </div>
