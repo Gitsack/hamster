@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.6.0](https://github.com/Gitsack/hamster/compare/hamster-v2.5.1...hamster-v2.6.0) (2027-01-02)
+
+
+### Features
+
+* tell people when their request is ready or declined, with optional push ([#196](https://github.com/Gitsack/hamster/issues/196)) ([aa89a44](https://github.com/Gitsack/hamster/commit/aa89a443aa8d571dfcba3f09bc865c28cb6aa27e))
+
+
+### Bug Fixes
+
+* **imports:** release the import lock before an attempt returns ([#226](https://github.com/Gitsack/hamster/issues/226)) ([e82e222](https://github.com/Gitsack/hamster/commit/e82e22244d38954344d19f0b975e768c5933c9f9))
+* keep a page's changes with the account it shows ([#221](https://github.com/Gitsack/hamster/issues/221)) ([2e902a4](https://github.com/Gitsack/hamster/commit/2e902a413b5cd012ba6b26c7556b8c4c98371910))
+* **web:** explain a library that did not load and let Retry recover it ([#201](https://github.com/Gitsack/hamster/issues/201)) ([622090a](https://github.com/Gitsack/hamster/commit/622090af454ff04bbf8ba60d2f2740d91dd66d09))
+* **web:** float the phone tab bar over the page ([#228](https://github.com/Gitsack/hamster/issues/228)) ([f44578b](https://github.com/Gitsack/hamster/commit/f44578b237e4aa8d1d0de9976abe716f69d68e62))
+* **web:** give the action menus one calm look ([#222](https://github.com/Gitsack/hamster/issues/222)) ([c3ac377](https://github.com/Gitsack/hamster/commit/c3ac377351b78f890ddc2212d29926bb07e2d7b8))
+
 ## [2.5.1](https://github.com/Gitsack/hamster/compare/hamster-v2.5.0...hamster-v2.5.1) (2026-12-31)
 
 
