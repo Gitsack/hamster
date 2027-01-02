@@ -54,7 +54,6 @@ const replies = {
   'reports/count': { open: 2 },
   queue: [],
   tonight: cards,
-  calendar: cards.slice(0, 4).map((c) => ({ ...c, uid: c.id, startDate: now.slice(0, 10), hasFile: false })),
   'user/next': [],
   'user/resume': cards.slice(0, 2).map((c, n) => ({
     ...{ id: id(800 + n), itemId: c.id, kind: 'movie', section: 'movies', title: c.title, art: c.art },
@@ -72,6 +71,132 @@ const replies = {
   'tracks/files': Array.from({ length: 30 }, (_, n) => ({
     ...{ id: 'song' + n, title: 'Song ' + n, artist: 'Daybreak', album: 'Coastline', albumId: 'album' },
   })),
+}
+
+const day = (offset) => {
+  const date = new Date()
+  date.setDate(date.getDate() + offset)
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+}
+// Around today, whenever the preview runs: on disk, missing, downloading and upcoming.
+const releases = [-16, -9, -5, -2, 0, 0, 0, 3, 6, 11, 17, 24].map((offset, n) => ({
+  ...{ uid: 'release' + n, id: id(n), section: 'movies', mediaType: 'movie', title: movies[n].title },
+  ...{ description: 'In cinemas', art: '/cover/' + n, startDate: day(offset), requested: n !== 9 },
+  ...{ hasFile: offset <= 0 && n % 3 > 0, downloading: n === 6 },
+}))
+
+// Discover: every fourth title is already in the library, the others are new.
+const catalog = (show, category = '') => {
+  const shift = [...category].reduce((sum, letter) => sum + letter.charCodeAt(0), 0) % 12
+  return Array.from({ length: 20 }, (_, n) => {
+    const at = (n + shift) % 48
+    const owned = !show && n % 4 === 0
+    return {
+      title: owned ? movies[at].title : (show ? 'The ' : 'New ') + movies[at].title,
+      ...{ tmdbId: owned ? at + 1 : (show ? 2000 : 1000) + at, year: 1980 + at, posterUrl: '/cover/' + at },
+      ...{ overview: 'Sample.', rating: 7, genres: ['Drama'], saved: false, ...(owned && { libraryId: id(at) }) },
+    }
+  })
+}
+const pick = (mediaType) => (v) => ({
+  ...{ ...v, key: mediaType + ':' + v.tmdbId, mediaType, externalId: String(v.tmdbId) },
+  ...{ reason: 'Sample pick', inLibrary: false },
+})
+const fresh = (show) => catalog(show).filter((v) => !v.libraryId)
+const empty = { data: [], meta: { total: 0, lastPage: 1, currentPage: 1 } }
+Object.assign(replies, {
+  'for-you': {
+    cards: [...fresh(false).slice(0, 8).map(pick('movie')), ...fresh(true).slice(0, 4).map(pick('tv'))],
+    ...{ mode: 'for-you', builtAt: now, enabledTypes: ['movie', 'tv'], preferences: { types: [] } },
+  },
+  'for-you/lists/skipped': { items: [] },
+  watchlist: { items: fresh(false).slice(8, 11).map(pick('movie')) },
+  'me/watchlist': {
+    items: fresh(false).slice(8, 11).map((v) => ({
+      ...{ ...pick('movie')(v), section: null, id: null, createdAt: now },
+      ...{ available: false, inQueue: false, votes: null },
+    })),
+  },
+  'tags/media': [],
+  rootfolders: ['movies', 'tv', 'music', 'books'].map((mediaType) => ({
+    ...{ id: 'root-' + mediaType, name: 'Sample ' + mediaType, path: '/sample/' + mediaType, mediaType },
+  })),
+  'settings/overview': {
+    ...{ enabledMediaTypes: ['movies', 'tv', 'music', 'books'], hasTmdbApiKey: true },
+    counts: {
+      ...{ folders: 4, profiles: 3, formats: 0, lists: 0, indexers: 4, prowlarr: 0, clients: 1, users: 1 },
+      ...{ admins: 1, targets: 0, failedHooks: 0, failedNotifications: 0 },
+    },
+  },
+  'settings/watch-providers': { providers: [] },
+  'user/watch-providers': { ids: [], region: 'US' },
+  'watch-providers/links': { links: [], configured: true },
+  versionprofiles: { profiles: [] },
+  history: empty,
+  'history/summary': { summary: {} },
+  'queue/history': empty,
+  'tracks/search': [],
+})
+
+/** Replies that depend on the address. Returns undefined when there is no sample. */
+function reply(name, query) {
+  if (name === 'calendar') {
+    const [start, end] = [query.get('start') ?? '', query.get('end') ?? '9999']
+    return releases.filter((r) => r.startDate >= start && r.startDate <= end)
+  }
+  if (name === 'me/library/status') {
+    const wanted = query.get('section') === 'movies' ? (query.get('ids') ?? '').split(',') : []
+    const found = movies.filter((m) => wanted.includes(String(m.tmdbId)))
+    const entry = (m) => ({
+      ...{ status: m.hasFile ? 'available' : 'missing', libraryId: m.id, downloadId: null },
+      ...{ files: Number(m.hasFile), total: 1 },
+    })
+    const defaults = { rootFolderId: 'root-movies', qualityProfileId: 'p0' }
+    return { items: Object.fromEntries(found.map((m) => [m.tmdbId, entry(m)])), defaults }
+  }
+  if (name === 'discovery/search') {
+    const kind = query.get('kind')
+    if (kind !== 'movies' && kind !== 'tvshows') return []
+    const q = (query.get('q') ?? '').toLowerCase()
+    const hits = catalog(kind === 'tvshows').filter((v) => v.title.toLowerCase().includes(q))
+    return hits.map((v) => ({ ...v, image: v.posterUrl, providerId: String(v.tmdbId) }))
+  }
+  const discover = /^(movies|tvshows)\/discover$/.exec(name)
+  if (discover) {
+    const results = catalog(discover[1] === 'tvshows', query.get('category') ?? '')
+    return { results, page: 1, totalPages: 1 }
+  }
+  const lanes = /^recommendations\/(movies|tv)$/.exec(name)
+  if (lanes) {
+    const source = query.get('source') ?? 'simkl'
+    const label = source === 'justwatch' ? 'Popular on streaming' : 'Trending with viewers'
+    return { lanes: [{ key: source + '-trending', label, items: catalog(lanes[1] === 'tv', source) }] }
+  }
+  const similar = /^(movies|tvshows)\/(?:[\w-]+\/)?similar$/.exec(name)
+  if (similar) {
+    const results = catalog(similar[1] === 'tvshows', 'similar').slice(0, 10)
+    return { tmdbId: 1, results: results.map((v) => ({ ...v, tmdbId: String(v.tmdbId), inLibrary: !!v.libraryId })) }
+  }
+  if (/^for-you\/extras\/(movie|tv)\/\d+$/.test(name)) {
+    const cast = ['Ana Sample', 'Ben Sample', 'Cleo Sample'].map((who, n) => ({ id: n + 1, name: who, character: 'Role ' + (n + 1) }))
+    return { key: null, cast, directors: [{ id: 9, name: 'Dana Sample' }], genres: ['Drama'], overview: 'Sample.', rating: 7, runtime: 95 }
+  }
+  const explore = /^explore\/(?:person|collection)\/(movie|tv)\/\d+$/.exec(name)
+  if (explore) return { name: 'Sample collection', art: null, description: 'Sample.', results: catalog(explore[1] === 'tv', 'explore') }
+  if (name.startsWith('files/links/movies/')) return []
+  const [, key, part] = /^movies\/([\w-]+)(?:\/(versions|settings))?$/.exec(name) ?? []
+  const movie = movies.find((m) => m.id === key)
+  if (movie && !part) {
+    return { ...movie, backdropUrl: null, status: 'released', releaseDate: movie.year + '-06-01', movieFile: null }
+  }
+  if (movie && part === 'versions') return { profiles: [], versions: [] }
+  if (movie && part === 'settings') {
+    return {
+      ...{ qualityProfileId: 'p0', rootFolderId: 'root-movies', rootFolderPath: '/sample/movies' },
+      ...{ monitored: true, mediaType: 'movies', files: 0, bytes: 0 },
+    }
+  }
+  return Object.hasOwn(replies, name) ? replies[name] : undefined
 }
 
 /** Three quiet minutes of a 220 Hz tone, as 8-bit mono WAV. */
@@ -99,18 +224,33 @@ function cover(n) {
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' }
 Object.assign(types, { '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' })
 
-const server = createServer((request, response) => {
+// The browser itself refuses to load anything from another address.
+const policy = "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; frame-src 'none'"
+
+/** The address as a URL, or undefined. `//` is a valid request path but not a valid relative URL. */
+function parse(address) {
+  try {
+    return new URL(address.startsWith('/') ? 'http://preview' + address : address)
+  } catch {
+    return undefined
+  }
+}
+
+function handle(request, response) {
   const send = (status, type, body, headers = {}) => {
-    response.writeHead(status, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...headers })
+    const fixed = { 'Content-Length': Buffer.byteLength(body), 'Content-Security-Policy': policy }
+    response.writeHead(status, { 'Content-Type': type, ...fixed, ...headers })
     response.end(request.method === 'HEAD' ? undefined : body)
   }
   const json = (status, value) => send(status, 'application/json', JSON.stringify(value))
-  const path = new URL(request.url, 'http://preview').pathname
+  const url = parse(request.url)
+  if (!url) return json(400, { message: 'This address is not valid.' })
+  const path = url.pathname
   if (path.startsWith('/api/v1/')) {
     const name = path.slice(8)
     if (!['GET', 'HEAD'].includes(request.method)) {
       request.resume()
-      return json(200, { processed: 1, assigned: 1, removed: 1, count: 1, found: false, message: 'Sample data' })
+      return json(200, { processed: 1, assigned: 1, removed: 1, count: 1, found: false, id: id(0), providers: {}, updated: [], warnings: [], message: 'Sample data' })
     }
     if (name.startsWith('playback/stream/') && !name.endsWith('/info')) {
       const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '')
@@ -122,12 +262,26 @@ const server = createServer((request, response) => {
       headers['Content-Range'] = `bytes ${from}-${to}/${audio.length}`
       return send(206, 'audio/wav', audio.subarray(from, to + 1), headers)
     }
-    return Object.hasOwn(replies, name) ? json(200, replies[name]) : json(404, { message: 'Not in the sample data' })
+    if (name === 'calendar.ics') return send(200, 'text/calendar', 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n')
+    const value = reply(name, url.searchParams)
+    return value ? json(200, value) : json(404, { message: 'Not in the sample data' })
   }
   if (path.startsWith('/cover/')) return send(200, 'image/svg+xml', cover(parseInt(path.slice(7)) || 0))
   let file = join(dist, normalize(path))
   if (!file.startsWith(dist) || !existsSync(file) || !statSync(file).isFile()) file = join(dist, 'index.html')
   send(200, types[extname(file)] ?? 'application/octet-stream', readFileSync(file))
+}
+
+const server = createServer((request, response) => {
+  // One bad request must not end the preview for everyone else.
+  try {
+    handle(request, response)
+  } catch (error) {
+    console.error('Could not answer a request:', error.message)
+    if (response.headersSent) return response.destroy()
+    response.writeHead(500, { 'Content-Type': 'application/json' })
+    response.end('{"message":"The preview could not answer this request."}')
+  }
 })
 server.listen(port, host, () =>
   console.log(`Sample Hamster on http://${host}:${server.address().port}/  Stop it with Ctrl+C.`)
