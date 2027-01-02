@@ -426,6 +426,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
     async fn inventory_omits_active_completed_hidden_and_symlinks() {
+        let _turn = crate::automatic::TURN.lock().await;
         let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
             .await
             .unwrap();

@@ -702,7 +702,10 @@ async fn members_see_only_their_requests_without_internals() {
          FROM (VALUES (51,'Fresh-GRP',NULL,'0'),
            (52,'Choose-GRP','{"import":{"code":"choose","message":"Several files"}}','0'),
            (53,'Settling-GRP','{"import":{"code":"settling","message":"Just finished"}}','0'),
-           (54,'Settled-GRP','{"import":{"code":"settling","message":"Just finished"}}','11 minutes')) v(n,name,info,age)"#,
+           (54,'Settled-GRP','{"import":{"code":"settling","message":"Just finished"}}','11 minutes'),
+           -- Not what the importer writes, but no reason to fail.
+           (55,'List-GRP','{"import":["Several files"]}','0'),
+           (56,'Text-GRP','{"import":"Several files"}','0')) v(n,name,info,age)"#,
     )
     .execute(&pool)
     .await
@@ -720,14 +723,22 @@ async fn members_see_only_their_requests_without_internals() {
         ids
     };
     let blocked = [47, 52, 54].map(id);
-    let moving = [51, 53].map(id);
+    let moving = [51, 53, 55, 56].map(id);
     for user in [3, 2] {
         let list = get(user, "/queue/history?status=importing").await;
         assert_eq!(ids(&list, true), blocked, "user {user}");
         assert_eq!(ids(&list, false), moving, "user {user}");
         let stats = get(user, "/activity/counts").await;
         assert_eq!(stats["stuckImporting"], 3, "user {user}");
-        assert_eq!(stats["importing"], 5, "user {user}");
+        assert_eq!(stats["importing"], 7, "user {user}");
+        // Those that need someone come first, also within a page.
+        let order: Vec<_> = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["stuck"] == true)
+            .collect();
+        assert!(order.is_sorted_by(|a, b| a >= b), "user {user}: {order:?}");
         // However short the page, the ones that need someone are on it first.
         let page = get(user, "/queue/history?status=importing&limit=3").await;
         assert_eq!(ids(&page, true), blocked, "user {user}");

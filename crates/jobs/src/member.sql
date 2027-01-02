@@ -36,7 +36,10 @@ WITH asked AS MATERIALIZED (
             (SELECT title FROM albums WHERE id=d.album_id),
             (SELECT title FROM books WHERE id=d.book_id),'Download'),
         'external_id',NULL,'output_path',NULL,'indexer_id',NULL,
-        'nzb_info',CASE WHEN jsonb_typeof(d.nzb_info)='object' THEN d.nzb_info #- '{import,message}' END)) r
+        'nzb_info',CASE WHEN jsonb_typeof(d.nzb_info)='object' THEN d.nzb_info-'import'
+            ||CASE WHEN jsonb_typeof(d.nzb_info->'import')='object'
+                THEN jsonb_build_object('import',jsonb_build_object('code',d.nzb_info#>'{import,code}'))
+                ELSE '{}' END END)) r
     -- A download belongs to exactly one of these, and one key keeps this a hash join.
     WHERE coalesce(d.movie_id,d.episode_id,d.album_id,d.book_id) IN (SELECT id FROM wanted)
 ), download_clients AS (SELECT * FROM download_clients WHERE false

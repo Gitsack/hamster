@@ -213,6 +213,6 @@ test('a finished download names its next step', () => {
   assert.equal(step('unlinked').action, 'manual')
   // Trying again cannot help while the library has the title.
   for (const code of ['exists', 'duplicate']) assert.equal(step(code).action, 'remove')
-  for (const code of ['missing', 'folder', 'failed', 'gone'])
+  for (const code of ['missing', 'folder', 'failed', 'gone', 'linked'])
     assert.deepEqual(step(code), { action: 'import', blocked: true, files: true })
 })

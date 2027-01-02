@@ -18,7 +18,7 @@ SELECT (SELECT count(*) FROM filtered),coalesce(json_agg(json_build_object(
     'severity',d.severity,'stuck',d.stuck,'stalled',d.stalled,'idleSeconds',CASE WHEN d.stalled THEN d.nzb_info->'idle'->'seconds' END,
     'stallHint',CASE WHEN d.stalled THEN d.nzb_info->>'hint' END,'replacing',coalesce((d.nzb_info->>'replacing')::float8>extract(epoch FROM now())-600,false),'recovery',d.nzb_info->'recovery','import',CASE WHEN d.status='importing' THEN d.nzb_info->'import' END,
     'errorMessage',d.error_message,'outputPath',d.output_path
-) ORDER BY CASE WHEN $3 THEN d.created_at END ASC,
+) ORDER BY d.stuck DESC,CASE WHEN $3 THEN d.created_at END ASC,
     CASE WHEN NOT $3 THEN coalesce(d.completed_at,d.updated_at,d.started_at,d.created_at) END DESC,d.id),'[]'::json)
 FROM page d LEFT JOIN download_clients c ON c.id=d.download_client_id
 LEFT JOIN albums a ON a.id=d.album_id LEFT JOIN books b ON b.id=d.book_id

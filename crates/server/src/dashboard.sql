@@ -1,5 +1,14 @@
 -- Count files, not entire artist discographies or author bibliographies.
-WITH shelves AS (
+WITH patience AS (
+    -- Same as in jobs/src/classified.sql.
+    SELECT CASE WHEN EXISTS (SELECT FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+            WHERE l.locktype='advisory' AND l.granted AND l.objsubid=1
+              AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+              AND l.classid=1214344521 AND l.objid IN (1836085876,1836085877)
+              AND a.xact_start > now()-interval '3 hours')
+          OR EXISTS (SELECT FROM public.downloads WHERE status='completed' AND updated_at > now()-interval '2 minutes')
+        THEN interval '1 day' ELSE interval '10 minutes' END AS time
+), shelves AS (
     SELECT 'movies' AS section, count(*) FILTER (WHERE has_file) AS owned,
         count(*) FILTER (WHERE NOT has_file AND (requested OR monitored)) AS wanted, 0 AS creators FROM movies
     UNION ALL
@@ -55,7 +64,7 @@ SELECT json_build_object(
         SELECT title FROM downloads WHERE status='importing'
         -- Same rule as in jobs/src/classified.sql.
         AND (coalesce(nzb_info#>>'{import,code}','settling')<>'settling'
-            OR coalesce(greatest(completed_at,updated_at),'-infinity') < now()-interval '10 minutes')
+            OR coalesce(greatest(completed_at,updated_at),'-infinity') < now()-(SELECT time FROM patience))
         ORDER BY updated_at LIMIT 3
     ) d),'[]')
 )
