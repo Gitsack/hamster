@@ -2,6 +2,8 @@
 mod collection;
 pub use collection::DeckRequest;
 mod enrich;
+mod owned;
+pub use owned::OwnedTitle;
 mod providers;
 pub use providers::{
     Explore, library_card, recommend, recording_search, tmdb_key, video_genres, video_lookup,
@@ -75,7 +77,7 @@ struct Search {
 
 #[derive(Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct Metadata {
+pub struct Metadata {
     title: String,
     year: Option<i32>,
     creator: Option<String>,

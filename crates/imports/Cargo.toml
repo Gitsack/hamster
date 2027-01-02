@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+hamster-discovery = { path = "../discovery" }
 hamster-storage = { path = "../storage" }
 hamster-integrations = { path = "../integrations" }
 axum.workspace = true
