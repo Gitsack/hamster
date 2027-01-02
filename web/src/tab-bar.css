@@ -2,7 +2,8 @@
 :root {
   --tabs-height: 0px;
   --player-height: 0px;
-  --dock: calc(var(--tabs-height) + var(--player-height));
+  --player-gap: 0px;
+  --dock: calc(var(--tabs-height) + var(--player-height) + var(--player-gap));
   scroll-padding-bottom: var(--dock);
 }
 main.wrap {
@@ -16,8 +17,17 @@ dialog {
   display: none;
 }
 @media (max-width: 639px) {
+  /* The bar floats over the page, which stays visible on every side of it. */
   :root {
-    --tabs-height: calc(57px + env(safe-area-inset-bottom));
+    --float-bottom: max(8px, env(safe-area-inset-bottom));
+    --float-left: max(12px, env(safe-area-inset-left));
+    --float-right: max(12px, env(safe-area-inset-right));
+    --float-shadow: 0 8px 24px -4px #0000002e, 0 2px 6px -1px #0000001f;
+    --tabs-height: calc(56px + var(--float-bottom));
+    scroll-padding-bottom: calc(var(--dock) + 12px);
+  }
+  :root:has(.player) {
+    --player-gap: 8px;
   }
   main.wrap {
     padding-bottom: calc(24px + var(--dock));
@@ -27,31 +37,33 @@ dialog {
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
     position: fixed;
-    inset: auto 0 0;
+    inset: auto var(--float-right) var(--float-bottom) var(--float-left);
     z-index: 20;
-    height: var(--tabs-height);
-    padding: 0 4px env(safe-area-inset-bottom);
-    background: var(--panel);
-    border-top: 1px solid var(--line);
+    height: 56px;
+    padding: 4px;
+    background: light-dark(var(--bg), var(--tray));
+    border: 1px solid light-dark(var(--line), #41414b);
+    border-radius: 20px;
+    box-shadow: var(--float-shadow);
   }
   .tab-bar > :is(a, button) {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 2px;
     width: auto;
     height: 100%;
     padding: 0;
     border: 0;
-    border-radius: 8px;
+    border-radius: 15px;
     background: none;
     color: var(--dim);
     font: 500 12px/16px var(--sans);
     text-decoration: none;
   }
   .tab-bar > :focus-visible {
-    outline-offset: -3px;
+    outline-offset: -2px;
   }
   .tab-bar svg {
     width: 21px;
@@ -59,14 +71,31 @@ dialog {
   }
   .tab-bar > :is([aria-current], [data-active='true']) {
     color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
     font-weight: 650;
   }
   .player:not(.expanded) {
-    bottom: var(--tabs-height);
+    inset-inline: var(--float-left) var(--float-right);
+    bottom: calc(var(--tabs-height) + var(--player-gap));
     padding-bottom: 0;
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    box-shadow: var(--float-shadow);
   }
   .player.resume {
     padding-bottom: 12px;
+  }
+  /* The pinned import confirmation floats too, or the page would show below a flat strip. */
+  main .pack-import .pack-confirm:not(dialog *) {
+    bottom: calc(var(--dock) + 8px);
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 13px;
+    box-shadow: var(--float-shadow);
+  }
+  /* This form is a few lines long and has nothing to pin. */
+  main .network-access .setting-actions {
+    position: static;
   }
   /* The tab bar already has these. */
   .content-pane > header :is(.drawer-toggle, .finder-small) {
