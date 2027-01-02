@@ -42,6 +42,9 @@ type Data = {
   items?: Item[]
   cutoff?: number
   upgradeAllowed?: boolean
+  minSizeMb?: number | null
+  maxSizeMb?: number | null
+  minSizesMb?: Record<string, number>
   priority?: number
   enabled?: boolean
   type?: string
@@ -98,6 +101,7 @@ const presets: Record<Kind, string[]> = {
   ],
   books: ['EPUB', 'PDF', 'MOBI', 'AZW3', 'CBZ', 'CBR', 'M4B', 'MP3', 'FLAC'],
 }
+const resolutions = ['2160p', '1080p', '720p', '480p'] as const
 function summary(row: Data) {
   return (
     row.email ||
@@ -359,6 +363,7 @@ function Editor({
   const isClient = page === 'downloadclients'
   const indexer = page === 'indexers'
   const profile = page === 'qualityprofiles'
+  const video = profile && (!kind || kind === 'movies' || kind === 'tv')
   const general = page === 'settings'
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -373,6 +378,12 @@ function Editor({
     if (profile) {
       body.items = items
       body.upgradeAllowed = form.has('upgradeAllowed')
+      if (video) {
+        body.minSizesMb = Object.fromEntries(
+          resolutions.map((r) => [r, Number(form.get('minSize-' + r)) || null])
+        )
+        for (const r of resolutions) delete body['minSize-' + r]
+      }
     }
     if (indexer || isClient) body.enabled = form.has('enabled')
     if (isClient) {
@@ -620,6 +631,33 @@ function Editor({
                   />
                   Allow upgrades
                 </label>
+                {video && (
+                  <fieldset className="profile-sizes">
+                    <legend>Smallest size in MB (optional)</legend>
+                    {resolutions.map((r) => (
+                      <label key={r}>
+                        {r === '480p' ? '480p and DVD' : r}
+                        <input
+                          name={'minSize-' + r}
+                          type="number"
+                          inputMode="numeric"
+                          min={1}
+                          max={row.maxSizeMb || 1000000}
+                          placeholder="No minimum"
+                          defaultValue={row.minSizesMb?.[r] ?? ''}
+                        />
+                      </label>
+                    ))}
+                    <p>
+                      Smaller releases are rejected in every search with this profile. Releases
+                      without a stated size are not. 1,000 MB for a two-hour film is about 1.2
+                      Mbps.
+                      {row.minSizeMb
+                        ? ` This profile also rejects everything below ${row.minSizeMb.toLocaleString()} MB.`
+                        : ''}
+                    </p>
+                  </fieldset>
+                )}
               </>
             )}
             {indexer && (

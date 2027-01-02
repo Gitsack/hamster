@@ -5,6 +5,7 @@ In **Formats**, test a title against all saved formats or select a quality profi
 A format matches when all required rules and at least one optional rule pass. With no optional rules, only the required rules matter. Inverting a rule reverses its individual result.
 
 - Resolution uses the stated line count before labels such as UHD. Source and codec check complete tokens.
+- **Smallest size** in a quality profile sets an optional minimum in MB for each resolution. It only rejects releases whose resolution and size are both known.
 - Language matches a two-letter code or `multi`. A named subtitle track alone never establishes an audio language.
 - Contains, Excludes and Release group use case-insensitive Rust regular expressions. Unsupported patterns such as JavaScript lookaround and backreferences fall back to literal matching. Retest existing patterns after migration.
 

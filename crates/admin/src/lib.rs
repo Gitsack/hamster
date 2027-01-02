@@ -76,7 +76,9 @@ impl Resource {
         match self {
             Folder => "'path',path,'mediaType',media_type",
             Profile => {
-                "'items',items,'cutoff',cutoff,'upgradeAllowed',upgrade_allowed,'mediaType',media_type"
+                // Installations from 1.x can hold the requirements as a JSON string.
+                "'items',items,'cutoff',cutoff,'upgradeAllowed',upgrade_allowed,'mediaType',media_type,'minSizeMb',min_size_mb,'maxSizeMb',max_size_mb,
+                'minSizesMb',coalesce((CASE jsonb_typeof(requirements) WHEN 'string' THEN (requirements#>>'{}')::jsonb ELSE requirements END)->'minSizesMb','{}')"
             }
             Indexer => {
                 "'type',type,'priority',priority,'enabled',enabled,'url',settings->>'baseUrl','categories',settings->'categories'"
@@ -188,6 +190,29 @@ fn media(body: &Value) -> Result<Option<&str>, Error> {
         _ => Err(bad("Unknown media type")),
     }
 }
+/// Optional smallest sizes in MB by resolution. Empty entries are left out.
+fn minimum_sizes(sizes: &Value) -> Result<Value, Error> {
+    let sizes = sizes
+        .as_object()
+        .ok_or_else(|| bad("Invalid minimum size"))?;
+    let mut kept = serde_json::Map::new();
+    for (resolution, size) in sizes {
+        if !matches!(resolution.as_str(), "2160p" | "1080p" | "720p" | "480p") {
+            return Err(bad("Unknown resolution"));
+        }
+        if size.is_null() {
+            continue;
+        }
+        if !size
+            .as_i64()
+            .is_some_and(|mb| (1..=1_000_000).contains(&mb))
+        {
+            return Err(bad("Enter a minimum size between 1 and 1,000,000 MB"));
+        }
+        kept.insert(resolution.clone(), size.clone());
+    }
+    Ok(Value::Object(kept))
+}
 async fn save(pool: PgPool, r: Resource, id: Option<Uuid>, body: Value) -> Reply {
     moving(r, id)?;
     let name = body["name"]
@@ -262,6 +287,33 @@ async fn save(pool: PgPool, r: Resource, id: Option<Uuid>, body: Value) -> Reply
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+            // Without this field, the saved sizes and all other requirements stay as they are.
+            if let Some(sizes) = body.get("minSizesMb") {
+                let sizes = minimum_sizes(sizes)?;
+                let max = sqlx::query_scalar::<_, Option<i32>>(
+                    "UPDATE quality_profiles p SET requirements=CASE WHEN $2='{}'::jsonb THEN r.value-'minSizesMb'
+                        ELSE coalesce(r.value,'{}')||jsonb_build_object('minSizesMb',$2) END
+                    FROM (SELECT id,nullif(CASE jsonb_typeof(requirements) WHEN 'string' THEN (requirements#>>'{}')::jsonb ELSE requirements END,'null') value
+                        FROM quality_profiles) r
+                    WHERE p.id=$1 AND r.id=p.id RETURNING p.max_size_mb",
+                )
+                .bind(key)
+                .bind(&sizes)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(db)?;
+                if let Some(max) = max.filter(|max| *max > 0)
+                    && sizes
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .any(|(_, min)| min.as_i64() > Some(max.into()))
+                {
+                    return Err(bad(&format!(
+                        "A minimum size is above the {max} MB maximum of this profile"
+                    )));
+                }
+            }
         }
         Client | Indexer => connections::store(&mut tx, r, key, id.is_some(), name, &body).await?,
     }
@@ -528,6 +580,56 @@ mod tests {
             remove(State(pool.clone()), Extension(resource), Path(key))
                 .await
                 .unwrap();
+        }
+        // Minimum sizes live beside requirements that this editor does not show.
+        let old = json!({"blockUpscaled":true,"minAudioChannels":6});
+        for stored in [old.clone(), json!(old.to_string())] {
+            let id = sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO quality_profiles(name,media_type,cutoff,items,max_size_mb,requirements,created_at)
+                VALUES('Good','movies',1,'[]',25000,$1,now()) RETURNING id",
+            )
+            .bind(&stored)
+            .fetch_one(&pool)
+            .await?;
+            let put = |sizes: Option<Value>| {
+                let mut body = json!({"name":"Good","items":[],"cutoff":1,"mediaType":"movies"});
+                if let Some(sizes) = sizes {
+                    body["minSizesMb"] = sizes
+                }
+                save(pool.clone(), Profile, Some(id), body)
+            };
+            let saved = || async {
+                sqlx::query_as::<_, (Value, Option<i32>, Option<i32>)>(
+                    "SELECT requirements,min_size_mb,max_size_mb FROM quality_profiles WHERE id=$1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            };
+            // A client that does not know the field changes nothing.
+            assert!(put(None).await.is_ok());
+            assert_eq!(saved().await, (stored.clone(), None, Some(25000)));
+            assert!(put(Some(json!({"1080p":4000,"720p":null}))).await.is_ok());
+            let mut with = old.clone();
+            with["minSizesMb"] = json!({"1080p":4000});
+            assert_eq!(saved().await, (with.clone(), None, Some(25000)));
+            let row = load(&pool, Profile, Some(id)).await.unwrap().remove(0);
+            assert_eq!(row["minSizesMb"], json!({"1080p":4000}));
+            for wrong in [
+                json!({"1080p":0}),
+                json!({"1080p":"4000"}),
+                json!({"4320p":1}),
+                json!({"2160p":25001}),
+                json!([]),
+            ] {
+                assert!(put(Some(wrong)).await.is_err());
+                assert_eq!(saved().await.0, with);
+            }
+            assert!(put(None).await.is_ok());
+            assert_eq!(saved().await.0, with);
+            assert!(put(Some(json!({}))).await.is_ok());
+            assert_eq!(saved().await.0, old);
         }
         let _ = update_settings(
             State(pool.clone()),

@@ -338,6 +338,31 @@ mod tests {
         ));
     }
     #[test]
+    fn minimum_sizes_follow_the_resolution() {
+        let p = json!({"items":[{"id":4,"allowed":true},{"id":5,"allowed":true},{"id":9,"allowed":true}],
+            "minSizeMb":500,"requirements":{"minSizesMb":{"1080p":4000,"480p":900}}});
+        let reasons = |title, mb: u64| {
+            evaluate_release(title, "movies", mb << 20, &p, &[])["rejections"].clone()
+        };
+        let hd = "North.Harbor.2026.1080p.WEB-DL.H.264-GRP";
+        assert_eq!(
+            reasons(hd, 3999),
+            json!(["Smaller than the 4000 MB minimum for 1080p"])
+        );
+        assert_eq!(reasons(hd, 4000), json!([]));
+        // An unknown size is no reason to reject.
+        assert_eq!(reasons(hd, 0), json!([]));
+        // No minimum for this resolution. The general one still applies.
+        let uhd = "North.Harbor.2026.2160p.WEB-DL.H.265-GRP";
+        assert_eq!(reasons(uhd, 600), json!([]));
+        assert_eq!(reasons(uhd, 400), json!(["File too small"]));
+        let dvd = "North.Harbor.2026.DVDRip.XviD-GRP";
+        assert_eq!(
+            reasons(dvd, 800),
+            json!(["Smaller than the 900 MB minimum for 480p"])
+        );
+    }
+    #[test]
     fn language_claims_and_profile_requirements() {
         let p = json!({"items":[{"id":5,"allowed":true}],"requirements":{"requiredAudioLanguages":["de"],"minAudioChannels":6,"blockHardcodedSubs":true}});
         let result = evaluate_release(

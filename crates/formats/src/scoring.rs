@@ -558,6 +558,18 @@ impl ReleaseScorer {
             if profile["minSizeMb"].as_f64().is_some_and(|min| mb < min) {
                 errors.push("File too small".into())
             }
+            // DVD releases rarely state a resolution.
+            let resolution = q["resolution"]
+                .as_str()
+                .or((q["source"] == "DVD").then_some("480p"));
+            if let Some(resolution) = resolution
+                && let Some(min) = requirements["minSizesMb"][resolution].as_f64()
+                && mb < min
+            {
+                errors.push(format!(
+                    "Smaller than the {min} MB minimum for {resolution}"
+                ))
+            }
             if profile["maxSizeMb"]
                 .as_f64()
                 .is_some_and(|max| max > 0. && mb > max)
