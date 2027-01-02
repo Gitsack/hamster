@@ -2,6 +2,7 @@ import type { Context } from './Tools'
 import { pages, type Page, type Route } from './navigation'
 import { LibraryBig, Menu } from 'lucide-react'
 import { OpenReports, useOpenReports } from './ReportProblem'
+import { NoticeBadge } from './RequestNotices'
 import { SettingsFinder } from './SettingsFinder'
 
 const tabs = {
@@ -40,6 +41,7 @@ export function TabBar({
       <a href="#/tools/overview" aria-current={current('home')}>
         <Home />
         Home
+        <NoticeBadge context={context} />
       </a>
       <a href={library} aria-current={current('library')}>
         <LibraryBig />

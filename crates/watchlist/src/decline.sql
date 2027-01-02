@@ -1,4 +1,5 @@
 -- One user has at most one request per title, so each account is updated once.
+WITH declined AS (
 UPDATE users u SET preferences=jsonb_set(coalesce(u.preferences,'{}'),'{requestNotes}',
     coalesce(u.preferences->'requestNotes','{}') || jsonb_build_object(r.id::text,
         coalesce(r.note,'{}') || jsonb_build_object('stamp',r.stamp,'declined',true)))
@@ -12,3 +13,8 @@ FROM (
 ) r
 WHERE u.id=r.user_id AND ($3::integer IS NULL OR $3=coalesce((r.note->>'season')::integer,1))
     AND coalesce(r.note->>'declined','')<>'true'
+RETURNING r.id
+), explained AS (
+    UPDATE request_answers a SET reason=nullif($4,'') FROM declined d WHERE a.request_id=d.id
+)
+SELECT count(*) FROM declined

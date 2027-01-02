@@ -75,7 +75,7 @@ def check_member_requests(page):
         # Saving is not a request, so a wanted title was never approved for this member.
         page.goto(base+'#/tools/watchlist')
         page.get_by_role('heading',name='Saved titles').wait_for()
-        assert page.locator('.watchlist li .watch-status').inner_text()=='Requested'
+        page.locator('.watchlist li .watch-status').get_by_text('Requested',exact=True).wait_for()
 
         # Only a title that is moving shows progress in its details.
         page.goto(base+'#/movies/'+ids[2])
@@ -96,6 +96,7 @@ def check_member_requests(page):
         admin[0]=True
         page.goto('http://127.0.0.1:43337/?qa=review#/tools/watchlist/pending')
         page.get_by_role('button',name='Decline',exact=True).click()
+        page.get_by_role('button',name='Decline request').click()
         page.get_by_text('City Lights declined.',exact=True).wait_for()
         page.get_by_role('heading',name='No pending requests').wait_for()
         assert writes==[dict(mediaType='movie',externalId='400')],writes

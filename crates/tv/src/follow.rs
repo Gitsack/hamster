@@ -111,7 +111,7 @@ pub(super) async fn guide(
     let raw = video_lookup(&pool, "tv", tmdb, &format!("season/{n}")).await?;
     let mut tx = editing(&pool, &user, id, false).await?;
     check_source(&mut tx, id, tmdb).await?;
-    sync(&mut tx, id, n, &raw).await?;
+    sync(&mut tx, id, n, &raw, None).await?;
     tx.commit().await.map_err(database_error)?;
     Ok(Json(json!({"updated":true})))
 }
@@ -136,6 +136,7 @@ pub(super) async fn sync(
     id: Uuid,
     n: i32,
     raw: &Value,
+    over: Option<bool>,
 ) -> Result<(), ApiError> {
     let episodes = raw["episodes"]
         .as_array()
@@ -155,6 +156,7 @@ pub(super) async fn sync(
         .bind(id)
         .bind(n)
         .bind(raw)
+        .bind(over)
         .fetch_one(&mut **tx)
         .await
         .map_err(database_error)?;
@@ -176,6 +178,40 @@ pub(super) async fn claim(pool: &PgPool) -> Result<Option<(Uuid, Uuid, String)>,
         ORDER BY s.updated_at NULLS FIRST, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED)
         UPDATE app_settings s SET updated_at=now() FROM lease l WHERE l.id=s.id RETURNING s.id,l.show,l.tmdb_id")
         .fetch_optional(pool).await.map_err(database_error)
+}
+
+/// Whether the provider's own data rules out more episodes of a season. A full list or a
+/// long silence does not.
+pub(super) fn over(series: &Value, n: i32) -> bool {
+    let today = chrono::Utc::now().date_naive().to_string();
+    matches!(series["status"].as_str(), Some("Ended" | "Canceled"))
+        || series["seasons"].as_array().is_some_and(|seasons| {
+            seasons.iter().any(|s| {
+                s["season_number"].as_i64().is_some_and(|v| v > n.into())
+                    && s["air_date"]
+                        .as_str()
+                        .is_some_and(|d| !d.is_empty() && d <= today.as_str())
+            })
+        })
+}
+
+/// A requested season with every listed episode on disk whose guide does not prove an end.
+/// Read it again soon after a new file, otherwise twice a day.
+pub(super) async fn unproven(pool: &PgPool) -> Result<Option<(Uuid, String, i32)>, ApiError> {
+    sqlx::query_as(include_str!("unproven.sql"))
+        .fetch_optional(pool)
+        .await
+        .map_err(database_error)
+}
+
+async fn prove(pool: &PgPool, id: Uuid, source: &str, n: i32) -> Result<(), ApiError> {
+    let tmdb = source.parse().map_err(|_| invalid())?;
+    let series = video_lookup(pool, "tv", tmdb, "extras").await?;
+    let raw = video_lookup(pool, "tv", tmdb, &format!("season/{n}")).await?;
+    let mut tx = pool.begin().await.map_err(database_error)?;
+    check_source(&mut tx, id, tmdb).await?;
+    sync(&mut tx, id, n, &raw, Some(over(&series, n))).await?;
+    tx.commit().await.map_err(database_error)
 }
 
 async fn refresh(pool: &PgPool, token: Uuid, id: Uuid, source: &str) -> Result<(), ApiError> {
@@ -215,7 +251,7 @@ async fn refresh(pool: &PgPool, token: Uuid, id: Uuid, source: &str) -> Result<(
         return Ok(());
     }
     for (n, raw) in guides {
-        sync(&mut tx, id, n, &raw).await?
+        sync(&mut tx, id, n, &raw, Some(over(&series, n))).await?
     }
     advance(&mut tx, token, id).await?;
     tx.commit().await.map_err(database_error)?;
@@ -250,6 +286,14 @@ pub async fn follow(pool: PgPool) {
             if let Err((status, _)) = refresh(&pool, token, id, &source).await {
                 tracing::warn!(%id,%status,"Could not refresh followed series");
                 let _=sqlx::query("UPDATE app_settings SET value=value||jsonb_build_object('failed',true) WHERE id=$1").bind(token).execute(&pool).await;
+            }
+        }
+        if let Ok(Some((id, source, n))) = unproven(&pool).await {
+            seconds = 5;
+            if let Err((status, _)) = prove(&pool, id, &source, n).await {
+                tracing::warn!(%id,season=n,%status,"Could not check whether a requested season is over");
+                // Try again in ten minutes.
+                let _=sqlx::query("UPDATE seasons SET guide_checked_at=now()-interval '11 hours 50 minutes' WHERE tv_show_id=$1 AND season_number=$2").bind(id).bind(n).execute(&pool).await;
             }
         }
         tokio::time::sleep(Duration::from_secs(seconds)).await;

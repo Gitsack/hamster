@@ -78,6 +78,7 @@ fn app(
         .merge(hamster_recommendations::router())
         .merge(hamster_tags::router())
         .merge(hamster_watchlist::router())
+        .merge(hamster_notices::router())
         .merge(calendar::router())
         .merge(personal::router())
         .merge(watched::router())
@@ -119,6 +120,7 @@ fn app(
                 .merge(title_settings::router())
                 .merge(review::router())
                 .merge(reports::admin_router())
+                .merge(hamster_notices::admin_router())
                 .merge(storage::router())
                 .merge(hamster_versions::router())
                 .merge(hamster_tv::admin_router())
@@ -312,6 +314,14 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                     .into(),
             );
         }
+        let missing = hamster_notices::missing(&mut conn).await?;
+        if !missing.is_empty() {
+            return Err(format!(
+                "Missing request notice tables or columns: {}. Back up and run --migrate with HAMSTER_WRITABLE=true.",
+                missing.join(", ")
+            )
+            .into());
+        }
         hamster_auth::Sessions::Database
     } else {
         hamster_auth::Sessions::Preview
@@ -322,6 +332,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(hamster_tv::follow(pool.clone()));
         tokio::spawn(hamster_editions::run(pool.clone()));
         tokio::spawn(hamster_jobs::run(pool.clone()));
+        tokio::spawn(hamster_notices::run(pool.clone()));
         if enabled("HAMSTER_AUTO_IMPORT") {
             tokio::spawn(hamster_imports::run(pool.clone()));
         }

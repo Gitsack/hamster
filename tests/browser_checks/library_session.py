@@ -138,9 +138,13 @@ def check_library_session(page):
         sees(page, 'ann')
     fail['me'] = 503
     look_again(page)
-    sees(page, 'ann')
+    # Nobody sees them until the server knows who came back. One Retry brings back everything.
+    cover = page.locator('.withheld')
+    cover.get_by_role('alert').wait_for()
+    assert 'Only for' not in page.locator('body').inner_text()
     fail.clear()
-    failure.get_by_role('button').click()
+    cover.get_by_role('button', name='Retry').click()
+    cover.wait_for(state='detached')
     failure.wait_for(state='detached')
     sees(page, 'ann')
 

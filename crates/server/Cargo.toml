@@ -35,6 +35,7 @@ hamster-tags = { path = "../tags" }
 hamster-formats = { path = "../formats" }
 hamster-integrations = { path = "../integrations" }
 hamster-watchlist = { path = "../watchlist" }
+hamster-notices = { path = "../notices" }
 hamster-versions = { path = "../versions" }
 hamster-lists = { path = "../lists" }
 hamster-naming = { path = "../naming" }

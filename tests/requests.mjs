@@ -14,13 +14,17 @@ const group = {
 }
 const movie = { id: 9001, title: 'Paper Moons', release_date: '2024-02-03', overview: 'A film.' }
 const show = { id: 9002, name: 'Harbor Watch', first_air_date: '2023-01-01', overview: 'A show.' }
+const season = (season_number, name, episode_type) => ({
+  season_number,
+  episodes: [{ season_number, episode_number: 1, name, episode_type }],
+})
 const answers = {
   '/tmdb/search/movie': { results: [movie] },
   '/tmdb/movie/9001': movie,
   '/tmdb/search/tv': { results: [show] },
   '/tmdb/tv/9002': { ...show, seasons: [{ season_number: 1 }, { season_number: 2 }] },
-  '/tmdb/tv/9002/season/1': { episodes: [{ episode_number: 1, name: 'Tide' }] },
-  '/tmdb/tv/9002/season/2': { episodes: [{ episode_number: 1, name: 'Ebb' }] },
+  '/tmdb/tv/9002/season/1': season(1, 'Tide', 'finale'),
+  '/tmdb/tv/9002/season/2': season(2, 'Ebb', 'standard'),
   '/mb/release-group/': { 'release-groups': [group] },
   ['/mb/release-group/' + album]: group,
   '/mb/release': {

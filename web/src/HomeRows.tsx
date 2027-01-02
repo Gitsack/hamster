@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, ArrowDown, Bell, SlidersHorizontal, ChevronRight } from 'lucide-react'
+import { ArrowUp, ArrowDown, SlidersHorizontal, ChevronRight } from 'lucide-react'
 import { ContinuePlaying } from './Player'
 import { formatDate } from './formatDate'
 import { countdown } from './releaseDay'
@@ -8,7 +8,6 @@ import { DetailStrip } from './DetailStrip'
 import { CatalogCover } from './CatalogCover'
 import { CoverPreview } from './TrailerButton'
 import { Sheet } from './Sheet'
-import { isNewRequest } from './requestAlerts'
 import { preference } from './preferences'
 import type { Context } from './Tools'
 import type { Section } from './types'
@@ -16,15 +15,6 @@ import type { Section } from './types'
 type Pick = { title: string; id: string; art?: string | null; section: Section; tmdbId?: string }
 type Movie = Pick & { runtime?: number; year?: number; fit: boolean; rating?: number }
 type Release = Pick & { uid: string; startDate: string; hasFile: boolean }
-type Wanted = {
-  mediaType: string
-  externalId: string
-  createdAt: string
-  available: boolean
-  title?: string
-  status: string
-}
-
 export function Preview({ item, request }: { item: Pick; request: Context['request'] }) {
   return item.tmdbId && (item.section === 'movies' || item.section === 'tvshows') ? (
     <CoverPreview
@@ -162,15 +152,6 @@ function Upcoming({ context: { request, enabled } }: { context: Context }) {
     </DetailStrip>
   )
 }
-function useRequests({ user, request }: Context, path: string) {
-  return (
-    useQuery({
-      queryKey: ['recommendations', user.id, 'watchlist', path],
-      queryFn: ({ signal }) => request<{ items: Wanted[] }>(path, undefined, signal),
-      refetchInterval: 60000,
-    }).data?.items ?? []
-  )
-}
 
 const labels = {
   resume: 'Continue playing',
@@ -204,7 +185,6 @@ export function HomeRows({
   const key = 'hamster.home.' + context.user.id
   const [visible, update] = useState(() => readLayout(key))
   const [customize, edit] = useState(false)
-  const ready = useRequests(context, 'me/requests').filter((i) => isNewRequest(context.user.id, i))
   function save(order: Row[]) {
     update(order)
     preference(key, JSON.stringify(order))
@@ -224,15 +204,6 @@ export function HomeRows({
   return (
     <div className="home-rows">
       <div className="home-actions">
-        {ready.length > 0 && (
-          <a href="#/requests">
-            <Bell />
-            {ready.length === 1 && ready[0].title
-              ? ready[0].title
-              : ready.length + ' requests'}{' '}
-            ready
-          </a>
-        )}
         <button aria-label="Customize" title="Customize overview" onClick={() => edit(true)}>
           <SlidersHorizontal />
           Customize

@@ -42,8 +42,11 @@ def check_needs_you(page):
             return route.fulfill(json=state['counts'])
         if path == 'requests/pending':
             return route.fulfill(json=dict(items=state['waiting']))
-        if path == 'me/requests':
-            return route.fulfill(json=dict(items=[wanted(5, 'Silver Coast', 'available')]))
+        if path == 'me/notices':
+            return route.fulfill(json=dict(requests={}, items=[dict(id=ids[5], title='Silver Coast', answer='ready',
+                mediaType='movie', art=None, section='movies', item=ids[5], reason=None, seasons=[],
+                requests=[dict(id=ids[5], askedAt='1', marks=dict(ready=1))],
+                play=dict(kind='movie', files=[dict(id=ids[4], title='Silver Coast')]))]))
         if path == 'reports/count':
             return route.fulfill(json=dict(open=state['reports']))
         if path == 'system/health-summary':
@@ -96,22 +99,25 @@ def check_needs_you(page):
                 page.wait_for_load_state('networkidle')
                 assert not status.locator('.attention').count(), status.inner_text()
                 text = home.inner_text()
-                for once in ('failed download', 'stalled download', 'Television', 'to approve', 'Silver Coast ready'):
+                for once in ('failed download', 'stalled download', 'Television', 'to approve', 'Silver Coast'):
                     assert text.count(once) == 1, (once, text)
-                notice = page.locator('.home-actions a')
-                assert notice.all_inner_texts() == ['Silver Coast ready'] and notice.get_attribute('href') == '#/requests'
+                assert not panel.get_by_text('Silver Coast').count()
+                answers = page.get_by_role('region', name='Your requests')
+                answers.get_by_role('button', name='Play Silver Coast').wait_for()
 
                 assert page.evaluate('document.body.scrollWidth <= innerWidth'), width
                 box, row = panel.bounding_box(), playing.bounding_box()
-                assert box['y'] < row['y']
+                own = answers.bounding_box()
+                assert box['y'] < own['y'] < row['y']
                 for a in links.all():
                     assert a.evaluate('e => e.scrollWidth <= e.clientWidth')
                     assert a.bounding_box()['height'] >= (44 if width < 640 else 36)
                 assert box['height'] <= (240 if width < 640 else 150), box
                 if width == 1280:
-                    # The section stays beside the status panel, with the shelves right below.
+                    # The section stays beside the status panel, with the shelves right below the answers.
                     assert status.bounding_box()['x'] > box['x'] + box['width']
-                    assert 0 < row['y'] - box['y'] - box['height'] < 90, (box, row)
+                    assert 0 < own['y'] - box['y'] - box['height'] < 40, (box, own)
+                    assert 0 < row['y'] - own['y'] - own['height'] < 90, (own, row)
 
         # Tab walks the rows in order with a visible focus ring, and Enter opens each one.
         for n, (label, href) in enumerate(expected):
@@ -146,7 +152,7 @@ def check_needs_you(page):
         admin[0] = False
         asked.clear()
         opened('member')
-        page.locator('.home-actions a').get_by_text('Silver Coast ready').wait_for()
+        page.get_by_role('region', name='Your requests').get_by_text('Silver Coast').wait_for()
         status.get_by_role('link', name='3 failed downloads').wait_for()
         page.wait_for_load_state('networkidle')
         assert not panel.count() and not private & set(asked), asked

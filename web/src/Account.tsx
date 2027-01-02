@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { Api } from './api'
 import type { User } from './types'
 import './account.css'
+import { PushSettings } from './PushSettings'
 import { Services } from './Related'
 import { sortOptions } from './sort'
 
@@ -53,6 +54,7 @@ export default function Account({ request, writable, user }: Props) {
         refresh={() => profile.refetch()}
       />
       <Services request={request} writable={writable} />
+      <PushSettings request={request} user={user} writable={writable} />
       {user.localAccess ? (
         <p>Sign in with a password from the sidebar to manage account security.</p>
       ) : (
@@ -420,6 +422,8 @@ function Household({ request, user }: Pick<Props, 'request' | 'user'>) {
         setMessage('Saved. Previously enrolled browsers were signed out.')
       } else {
         await request('user/household', {})
+        // Enrolling replaced the session. Asking once lets this page continue as the new one.
+        void request('me').catch(() => {})
         setMessage('This browser will stay signed in for up to 30 days.')
       }
     } catch (err) {

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Plus, ChevronRight } from 'lucide-react'
 import type { Api } from './api'
 import { formatDate } from './formatDate'
+import { PushServer } from './PushSettings'
 import './integrations.css'
 
 const tabs = { webhooks: 'Webhooks', notifications: 'Notifications', mediaservers: 'Media servers' }
@@ -20,7 +21,7 @@ type RecordData = {
   librarySections?: string[]
 }
 type History = { id: string; name: string; eventType: string; createdAt: string; success: boolean }
-type Props = { request: Api; writable: boolean }
+type Props = { request: Api; writable: boolean; jobs: boolean }
 const events = [
   'grab',
   'download.completed',
@@ -72,12 +73,13 @@ export default function Integrations(props: Props) {
           </button>
         ))}
       </nav>
+      {page === 'notifications' && <PushServer {...props} />}
       <Panel key={page} page={page} {...props} />
     </section>
   )
 }
 
-function Panel({ page, request, writable }: Props & { page: Resource }) {
+function Panel({ page, request, writable }: Omit<Props, 'jobs'> & { page: Resource }) {
   const servers = page === 'mediaservers'
   const hooks = page === 'webhooks'
   const [edit, setEdit] = useState<RecordData>()

@@ -266,13 +266,18 @@ async fn store_feedback(
         action=excluded.action,title=excluded.title,year=excluded.year,poster_url=excluded.poster_url,
         genres=excluded.genres,created_at=excluded.created_at
         WHERE excluded.action <> 'interested' OR recommendation_feedback.action <> 'requested'")
-        .bind(user).bind(&t.media_type).bind(t.external_id).bind(action).bind(title)
+        .bind(user).bind(&t.media_type).bind(&t.external_id).bind(action).bind(title)
         .bind(d.year).bind(d.poster_url).bind(d.genres).execute(&mut *tx).await.map_err(db)?;
     if changed.rows_affected() == 0 {
         return Err((
             StatusCode::CONFLICT,
             Json(json!({"error":"Already requested. Manage your request in Requests."})),
         ));
+    }
+    if action == "requested" {
+        hamster_notices::asked(tx, user, &t.media_type, &t.external_id)
+            .await
+            .map_err(db)?;
     }
     sqlx::query("UPDATE for_you_pools SET stale=true WHERE user_id=$1 AND media_type=$2")
         .bind(user)

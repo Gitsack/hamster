@@ -68,6 +68,10 @@ export type Context = {
   /** False until the server has said whether it is writable. */
   ready: boolean
   user: User
+  /** Counts the pages opened since this document was loaded. */
+  visit: number
+  /** Asks the server who is signed in, and changes the account when it is someone else. */
+  identify: (signal: AbortSignal) => Promise<string>
   jobs: boolean
   enabled: Section[]
   refresh: () => void
@@ -116,6 +120,7 @@ export function ToolPage({ context, page }: { context: Context; page: Route }) {
               user={user}
               open={open}
               mine={page === 'Requests'}
+              context={context}
             />
           )}
           {page === 'Calendar' && <Calendar request={request} user={user} open={open} />}
@@ -164,7 +169,7 @@ export function ToolPage({ context, page }: { context: Context; page: Route }) {
           )}
           {page === 'Imports' && user.isAdmin && <Imports request={request} writable={writable} />}
           {page === 'Integrations' && user.isAdmin && (
-            <Integrations request={request} writable={writable} />
+            <Integrations request={request} writable={writable} jobs={context.jobs} />
           )}
           {page === 'Review' && user.isAdmin && <Review request={request} writable={writable} />}
           {page === 'Lists' && user.isAdmin && <Lists request={request} writable={writable} />}

@@ -9,6 +9,7 @@ import type { Context } from './Tools'
 import { DownloadSummary } from './DownloadSummary'
 import { DetailStrip } from './DetailStrip'
 import { SetupChecklist, useSetup } from './SetupChecklist'
+import { RequestNotices } from './RequestNotices'
 import { TimeAgo } from './TimeAgo'
 import './home.css'
 import { artworkBox, artworkUrl } from './artwork'
@@ -142,6 +143,8 @@ export default function Home({ context }: { context: Context }) {
       <div className="home-dashboard">
         {user.isAdmin && <SetupChecklist request={request} user={user} />}
         {user.isAdmin && <NeedsYou context={context} stuck={summary?.stuck} />}
+        {/* Personal answers, apart from the shared work above. */}
+        <RequestNotices context={context} heading="Your requests" />
         <HomeRows
           context={context}
           recent={

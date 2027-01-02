@@ -56,6 +56,7 @@ import './library.css'
 import { Sheet } from './Sheet'
 import Episodes from './Episodes'
 import { RefreshShow } from './TvRemoval'
+import { NoticeBadge, useReadOnOpen } from './RequestNotices'
 import { OpenReports, ReportItem, useOpenReports } from './ReportProblem'
 import { DetailHero } from './DetailHero'
 import SimilarTitles from './Related'
@@ -127,7 +128,8 @@ function LibraryNav({
   close,
   logout,
   reports,
-}: Pick<Props, 'page'> & {
+  context,
+}: Pick<Props, 'page' | 'context'> & {
   reports: number
   library: string
   user: NonNullable<Props['user']>
@@ -159,6 +161,8 @@ function LibraryNav({
         <Icon />
         <span>{label}</span>
         {key === 'Activity' && <OpenReports count={reports} />}
+        {/* Administrators reach their own requests through the watchlist. */}
+        {key === (user.isAdmin ? 'Watchlist' : 'Requests') && <NoticeBadge context={context} />}
       </a>
     )
   }
@@ -1643,6 +1647,7 @@ export default function App({
   }, [page, section])
   const library = useLastLibrary({ section, enabled, page })
   const reports = useOpenReports(context?.request, user)
+  useReadOnOpen(context, section, selectedId)
   const [scanning, setScanning] = useState(false)
   const views = useRef<Views>({})
   const [items, setItems] = useState<LibraryItem[]>([])
@@ -1669,6 +1674,7 @@ export default function App({
       library={library}
       user={user}
       reports={reports}
+      context={context}
       page={page}
       close={() => drawer.current?.close()}
       logout={() => logout().catch((err) => setFailure(message(err)))}

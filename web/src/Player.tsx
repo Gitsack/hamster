@@ -3,6 +3,7 @@ import type { Api } from './api'
 import type { Context } from './Tools'
 import { CatalogCover } from './CatalogCover'
 import { DetailStrip } from './DetailStrip'
+import { keepPlace, useIdentity } from './identity'
 import Subtitles from './Subtitles'
 import { browserProbe, decodable } from './playable'
 import { isRemoteArtwork } from './artwork'
@@ -1262,7 +1263,11 @@ export type Position = {
 export function playbackPath(i: Position) {
   return '/api/v1/playback/' + i.kind + '/' + i.id
 }
-function newer(src: string, i: Position, local?: Bookmark) {
+function newer(
+  src: string,
+  i: Pick<Position, 'at' | 'start' | 'transcode' | 'place'>,
+  local?: Bookmark
+) {
   return local && local.updated > Date.parse(i.at)
     ? local
     : {
@@ -1321,6 +1326,42 @@ export function useEntryPlayer() {
   return { place, start, saved: journal.find }
 }
 
+type PlayFile = Pick<Position, 'id' | 'title'> &
+  Partial<Pick<Position, 'at' | 'start' | 'transcode' | 'duration'>> & {
+    subtitle?: string | null
+    artist?: string | null
+    album?: string | null
+  }
+/** Starts the files of a title in order, where this person left off. */
+export function usePlayFiles() {
+  const { play, journal } = useContext(Commands)!
+  return (kind: Position['kind'], files: PlayFile[], art?: string | null) => {
+    const audio = kind === 'stream' || kind === 'audiobook'
+    const tracks = files.map((file) => ({
+      src: '/api/v1/playback/' + kind + '/' + file.id,
+      title: file.title,
+      subtitle: file.subtitle || '',
+      artist: file.artist ?? undefined,
+      album: file.album ?? undefined,
+      kind: audio ? ('audio' as const) : ('video' as const),
+      duration: file.duration ?? undefined,
+      art: art ?? undefined,
+    }))
+    const marks = files.map((file, i) => {
+      const { at, start, transcode = false } = file
+      const local = journal.find(tracks[i].src)
+      return at && start ? newer(tracks[i].src, { at, start, transcode }, local) : local
+    })
+    // Albums start at the top. An audiobook goes on with the part heard last.
+    let index = 0
+    if (kind !== 'stream')
+      marks.forEach((mark, i) => {
+        if (mark && mark.updated > (marks[index]?.updated ?? 0)) index = i
+      })
+    play({ tracks, index, resume: kind === 'stream' ? undefined : marks[index] })
+  }
+}
+
 /** Every playable row in order, for the menu of a title with a main button of its own. */
 export function PlayAll({ item }: { item: ItemDetail }) {
   const { play } = useContext(Commands)!
@@ -1356,6 +1397,7 @@ export function ContinuePlaying({ context }: { context: Context }) {
   // A card that arrives late in front of the others would start out of view.
   const row = isLoading || !data ? [] : continueRow(data, next)
   const items = row.filter((i) => enabled.includes(i.section))
+  const identity = useIdentity(context, items.length > 0)
 
   function play(i: RowEntry) {
     if (i.kind !== 'book') player.start(i)
@@ -1394,9 +1436,27 @@ export function ContinuePlaying({ context }: { context: Context }) {
   }
 
   if (!items.length) return null
+  const retry = identity.failed && (
+    <>
+      <span className="resume-problem">Couldn’t load</span>
+      <button
+        className="resume-retry"
+        aria-label="Retry Continue playing"
+        aria-disabled={identity.checking}
+        onClick={(event) => {
+          if (identity.checking) return
+          // The button is gone afterwards. Keyboard users go on in the row.
+          keepPlace(event.currentTarget.closest('section')!.querySelector('ul'))
+          void identity.check()
+        }}
+      >
+        Retry
+      </button>
+    </>
+  )
   return (
     <>
-      <DetailStrip variant="recent" title="Continue playing">
+      <DetailStrip variant="recent" title="Continue playing" actions={retry}>
         {items.map((i) => {
           const src = playbackPath(i)
           const resume = player.place(i)
@@ -1404,7 +1464,7 @@ export function ContinuePlaying({ context }: { context: Context }) {
           const { name, detail, spoken, status } = cardText(i, start, resume?.place)
           const place = i.kind === 'book' ? bookPlace({ start, place: resume?.place }) : clock(start)
           return (
-            <li key={src} className="home-continue">
+            <li key={src} className="home-continue" {...identity.veil}>
               <button
                 className="resume-title"
                 aria-label={

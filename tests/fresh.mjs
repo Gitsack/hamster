@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
+import { checkNotices, checkPartialNotices } from './notices.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -109,10 +110,11 @@ try {
       [clientId, { localPath: env.HAMSTER_DOWNLOAD_ROOT }]
     )
     // Exercise a populated pre-versions schema in this disposable database only.
-    const run = (flag, expected, message) => {
-      const result = spawnSync(binary, [flag], { env, encoding: 'utf8', timeout: 15000 })
+    const run = (flag, expected, message, overrides = {}) => {
+      const result = spawnSync(binary, flag ? [flag] : [], { env: { ...env, ...overrides }, encoding: 'utf8', timeout: 15000 })
       assert.equal(result.status, expected, result.stderr)
       if (message) assert.match(result.stderr, message)
+      return result
     }
     const count = async () => (await fresh.query('SELECT count(*)::int AS n FROM adonis_schema')).rows[0].n
     run('--check', 0)
@@ -140,12 +142,21 @@ try {
           UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename=$1
           ORDER BY 1, 2`, [table])
       ).rows
-    const added = ['user_watched', 'problem_reports', 'webhooks', 'notification_providers']
+    const added = [
+      'user_watched',
+      'problem_reports',
+      'webhooks',
+      'notification_providers',
+      'request_answers',
+      'push_devices',
+      'seasons',
+    ]
     const addedSchema = async () => Promise.all(added.map(tableDefinition))
     const expectedSchema = await addedSchema()
-    assert.ok(expectedSchema.every((rows) => rows.length > 10))
+    assert.ok(expectedSchema.every((rows) => rows.length > 5))
     const dropAdded = () =>
-      fresh.query(`DROP TABLE user_watched, problem_reports;
+      fresh.query(`DROP TABLE user_watched, problem_reports, request_answers, push_devices;
+        ALTER TABLE seasons DROP COLUMN final_episode, DROP COLUMN guide_checked_at;
         ALTER TABLE webhooks DROP COLUMN on_problem_reported;
         ALTER TABLE notification_providers DROP COLUMN on_problem_reported`)
     await dropAdded()
@@ -157,6 +168,7 @@ try {
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.equal(await fileIndexes(), 3)
     assert.deepEqual(await addedSchema(), expectedSchema)
+    await checkPartialNotices(fresh, run, async () => assert.deepEqual(await addedSchema(), expectedSchema))
     await fresh.query('DROP TABLE hamster_sessions')
     await dropAdded()
     await fresh.query('UPDATE hamster_schema SET version=67')
@@ -274,7 +286,33 @@ try {
   assert.equal((await api('me')).email, email)
   assert.equal((await (await browser('me', standard)).json()).email, email)
   assert.equal((await (await browser('me', extended)).json()).email, memberEmail)
-  assert.equal((await browser('logout', standard, {})).status, 204)
+  // A page names the session it was opened for. With the cookie of another one nothing happens.
+  const named = (path, cookie, session, body, method = body ? 'POST' : 'GET') =>
+    fetch(base + '/api/v1/' + path, {
+      method,
+      headers: { 'X-Hamster': '1', 'X-Hamster-Session': session, 'Content-Type': 'application/json', ...(cookie && { cookie }) },
+      body: JSON.stringify(body),
+    })
+  const nameOf = async (cookie) => (await (await browser('me', cookie)).json()).session
+  const [mine, theirs] = [await nameOf(standard), await nameOf(extended)]
+  assert.ok(mine && theirs && mine !== theirs)
+  for (const args of [['logout', {}], ['me/notices/read', { requests: [] }], ['me'],
+    ['me/push', { endpoint: 'x' }, 'DELETE'], ['user/household']]) {
+    const refused = await named(args[0], extended, mine, ...args.slice(1))
+    assert.equal(refused.status, 412, args[0])
+    assert.equal(refused.headers.get('set-cookie'), null)
+  }
+  assert.equal((await named('me', extended, theirs)).status, 200)
+  assert.equal((await named('me', standard, 'local')).status, 412)
+  const left = await named('logout', standard, mine, {})
+  assert.equal(left.status, 204)
+  assert.equal(left.headers.get('set-cookie'), null, 'A late answer cannot take the next cookie')
+  assert.equal((await browser('me', standard)).status, 401)
+  const again = await browser('login', null, { email, password })
+  assert.equal((await again.clone().json()).user.session, await nameOf(again.headers.get('set-cookie').split(';')[0]))
+  const plain = await browser('logout', again.headers.get('set-cookie').split(';')[0], {})
+  assert.equal(plain.status, 204)
+  assert.match(plain.headers.get('set-cookie'), /^hamster_session=; Max-Age=0/)
   await api('settings/local-access', { enabled: false }, 'PUT')
   assert.equal((await browser('me', extended)).status, 401)
   const authDb = new pg.Client({ connectionString: url.href })
@@ -305,6 +343,11 @@ try {
     const who = await identity.json()
     assert.equal(who.id, member.id)
     assert.equal(who.localAccess, true)
+    // The account of the network is not the one a page was opened for either.
+    assert.equal(who.session, 'local:' + member.id)
+    assert.equal((await local('me', { 'X-Hamster-Session': who.session })).status, 200)
+    assert.equal((await local('me', { 'X-Hamster-Session': 'local' })).status, 412)
+    assert.equal((await local('me/notices/read', { 'X-Hamster': '1', 'X-Hamster-Session': mine }, 'POST')).status, 412)
     assert.equal((await api('me')).email, email)
     assert.equal((await local('capabilities')).status, 200)
     assert.equal((await local('users')).status, 403)
@@ -341,7 +384,38 @@ try {
     await api('settings/network-access', { enabled: true, userId: member.id }, 'PUT')
     assert.equal((await api('settings/network-access')).options.userId, member.id)
     assert.equal((await (await local('me')).json()).id, member.id)
+    // An administrator changes the network's account while a page is still open for the member.
+    const admin = await api('me')
+    const profile = (fullName, name) =>
+      named('user/profile', undefined, name, { fullName, librarySorts: {} }, 'PUT')
+    assert.equal((await profile('Member', who.session)).status, 200)
+    await api('settings/network-access', { enabled: true, userId: admin.id }, 'PUT')
+    const stored = async () => {
+      const tables = ['users', 'recommendation_feedback', 'request_answers', 'app_settings', 'push_devices']
+      const rows = {}
+      for (const table of tables)
+        rows[table] = (await authDb.query(`SELECT to_jsonb(t) AS row FROM ${table} t ORDER BY 1`)).rows
+      return rows
+    }
+    const before = await stored()
+    for (const [path, body, method] of [
+      ['user/profile', { fullName: 'Stale', librarySorts: {} }, 'PUT'],
+      ['for-you/feedback', { mediaType: 'movie', externalId: '987654', action: 'requested', title: 'Stale' }],
+      ['me/notices/read', { requests: [] }],
+      ['settings/network-access', { enabled: true, userId: member.id }, 'PUT'],
+      ['me'],
+    ]) for (const name of [who.session, 'local'])
+      assert.equal((await named(path, undefined, name, body, method)).status, 412, path)
+    assert.deepEqual(await stored(), before, 'A page of the earlier account changes nothing')
+    const now = await (await local('me')).json()
+    assert.deepEqual([now.id, now.session], [admin.id, 'local:' + admin.id])
+    assert.equal((await profile(admin.fullName, now.session)).status, 200)
+    // Back to the member, whose page then works again.
+    await api('settings/network-access', { enabled: true, userId: member.id }, 'PUT')
+    assert.equal((await profile('Member', now.session)).status, 412)
+    assert.equal((await profile('', who.session)).status, 200)
     await api('settings/network-access', { enabled: false }, 'PUT')
+    assert.equal((await profile('Stale', who.session)).status, 401)
     assert.equal((await local('me')).status, 401)
   } finally {
     await authDb.end()
@@ -479,6 +553,10 @@ try {
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkRequests(api, base, fixtures, viewer, password)
+    await checkNotices(api, base, fixtures, viewer, password, async (values) => {
+      Object.assign(env, values)
+      await restart()
+    })
   } finally {
     await fixtures.end()
   }

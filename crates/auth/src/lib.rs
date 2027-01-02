@@ -244,10 +244,11 @@ async fn logout(
         .into_response())
 }
 
+/// Set on requests that a trusted network signed in, without a password.
 #[derive(Clone)]
-struct LocalAccess;
+pub struct LocalAccess;
 
-async fn require_session(req: Request, next: Next) -> Result<Response, StatusCode> {
+pub async fn require_session(req: Request, next: Next) -> Result<Response, StatusCode> {
     if req.extensions().get::<LocalAccess>().is_some() {
         return Err(StatusCode::FORBIDDEN);
     }

@@ -53,6 +53,12 @@ async fn private_requests_and_shared_missing_titles() -> Result<(), sqlx::Error>
         .await?;
     for name in [
         "recommendation_feedback",
+        "request_answers",
+        "push_devices",
+        "movie_files",
+        "episode_files",
+        "book_files",
+        "user_watched",
         "quality_profiles",
         "root_folders",
         "user_settings",
@@ -171,7 +177,8 @@ async fn private_requests_and_shared_missing_titles() -> Result<(), sqlx::Error>
     );
     // Declining answers everyone who asked for that season and nothing else.
     let decline = async |admin: bool, season: i32| {
-        let body = json!({"mediaType":"tv","externalId":"123","season":season});
+        let body =
+            json!({"mediaType":"tv","externalId":"123","season":season,"reason":" Not for us. "});
         router()
             .with_state(pool.clone())
             .layer(Extension(User {
@@ -205,6 +212,13 @@ async fn private_requests_and_shared_missing_titles() -> Result<(), sqlx::Error>
     }
     let review = get(admin, "/requests/pending").await["items"].to_string();
     assert!(!review.contains("Skyline"), "{review}");
+    let reasons = async || {
+        sqlx::query_scalar::<_, Option<String>>("SELECT reason FROM request_answers")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(reasons().await, vec![Some("Not for us.".to_owned()); 2]);
     // Asking again is a new request.
     for user in [a, b] {
         call(&pool, user, "DELETE", "/me/requests/tv/123", 204).await;
@@ -299,6 +313,12 @@ async fn library_status_covers_a_page_in_one_query() -> Result<(), sqlx::Error> 
         .await?;
     for name in [
         "recommendation_feedback",
+        "request_answers",
+        "push_devices",
+        "movie_files",
+        "episode_files",
+        "book_files",
+        "user_watched",
         "quality_profiles",
         "root_folders",
         "user_settings",
@@ -486,6 +506,7 @@ async fn members_only_see_their_own_requests(pool: &PgPool) -> Result<(), sqlx::
         .bind("movie")
         .bind("7")
         .bind(None::<i32>)
+        .bind("")
         .execute(pool)
         .await?;
     let mine = lookup(pool, a, "movies", &["7"]).await["items"].clone();

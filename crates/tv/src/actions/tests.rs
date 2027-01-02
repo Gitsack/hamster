@@ -279,9 +279,9 @@ async fn manual_episodes_and_scoped_requests() -> Result<(), sqlx::Error> {
         {"season_number":2,"episode_number":3,"name":"Tomorrow","air_date":"2999-01-01"}
     ]});
     let mut tx = pool.begin().await?;
-    sync(&mut tx, other, 2, &guide).await.unwrap();
+    sync(&mut tx, other, 2, &guide, None).await.unwrap();
     advance(&mut tx, token, other).await.unwrap();
-    sync(&mut tx, other, 2, &guide).await.unwrap();
+    sync(&mut tx, other, 2, &guide, None).await.unwrap();
     let flags: Vec<bool> = sqlx::query_scalar(
         "SELECT requested FROM episodes WHERE tv_show_id=$1 ORDER BY episode_number",
     )
@@ -311,5 +311,104 @@ async fn manual_episodes_and_scoped_requests() -> Result<(), sqlx::Error> {
         false
     );
     pool.close().await;
+    Ok(())
+}
+
+#[test]
+fn only_the_provider_ends_a_season() {
+    use crate::follow::over;
+    let seasons = json!([{"season_number":1,"air_date":"2020-01-01"},{"season_number":2,"air_date":"2021-01-01"},
+        {"season_number":3,"air_date":"2999-01-01"},{"season_number":4,"air_date":null}]);
+    let show = |status: &str| json!({"status":status,"seasons":seasons});
+    let running = show("Returning Series");
+    assert!(over(&running, 1), "season 2 has aired");
+    assert!(!over(&running, 2), "season 3 is only announced");
+    assert!(!over(&running, 4));
+    assert!(over(&show("Ended"), 4) && over(&show("Canceled"), 2));
+    assert!(!over(&json!({}), 1));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn a_guide_proves_the_last_episode() -> Result<(), sqlx::Error> {
+    use crate::follow::{sync, unproven};
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await?;
+    sqlx::query("SET search_path TO pg_temp, pg_catalog")
+        .execute(&pool)
+        .await?;
+    for name in [
+        "tv_shows",
+        "seasons",
+        "episodes",
+        "episode_files",
+        "users",
+        "recommendation_feedback",
+    ] {
+        sqlx::query(&format!(
+            "CREATE TEMP TABLE {name} (LIKE public.{name} INCLUDING DEFAULTS INCLUDING INDEXES)"
+        ))
+        .execute(&pool)
+        .await?;
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tv_shows(title,tmdb_id,created_at) VALUES('Harbor Watch','77',now()) RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let guide = |types: &[&str]| {
+        let episodes: Vec<_> = types.iter().enumerate()
+            .map(|(i, t)| json!({"season_number":1,"episode_number":i + 1,"name":"Part","episode_type":t}))
+            .collect();
+        json!({"season_number":1,"episodes":episodes})
+    };
+    // What the guide lists, what the show says, and the episode that is proven to be last.
+    let running = Some(false);
+    for (types, over, last) in [
+        (&["standard", "standard"][..], running, None),
+        (&["standard", "mid_season"], running, None),
+        (&["standard", "finale"], running, Some(2)),
+        // Checked by hand, without asking for the show: keep what was proven.
+        (&["standard", "standard"], None, Some(2)),
+        (&["standard", "finale", "standard"], None, None),
+        (&["standard", "finale", "standard"], running, None),
+        (&["standard", "finale", "standard"], Some(true), Some(3)),
+        // The provider took it back.
+        (&["standard", "standard", "standard"], running, None),
+    ] {
+        let mut tx = pool.begin().await?;
+        sync(&mut tx, id, 1, &guide(types), over).await.unwrap();
+        tx.commit().await?;
+        let found: (Option<i32>, bool) =
+            sqlx::query_as("SELECT final_episode,guide_checked_at IS NOT NULL FROM seasons")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(found, (last, true), "{types:?} {over:?}");
+    }
+
+    // The provider is asked only about requested seasons that look complete.
+    let next = async || unproven(&pool).await.unwrap().map(|(_, _, n)| n);
+    let run = async |sql: &str| {
+        sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+    };
+    run("UPDATE episodes SET has_file=true; UPDATE seasons SET guide_checked_at=NULL").await;
+    assert_eq!(next().await, None, "nobody asked");
+    run("INSERT INTO users(email,password,created_at) VALUES('a@example.test','',now());
+        INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,created_at) SELECT id,'tv','77','requested',now() FROM users").await;
+    assert_eq!(next().await, Some(1));
+    run("UPDATE seasons SET guide_checked_at=now()-interval '1 hour'").await;
+    assert_eq!(next().await, None, "checked a moment ago");
+    run("INSERT INTO episode_files(tv_show_id,episode_id,relative_path,size_bytes,created_at) SELECT tv_show_id,id,'a',1,now() FROM episodes LIMIT 1").await;
+    assert_eq!(next().await, Some(1), "a file arrived since");
+    run("UPDATE seasons SET guide_checked_at=now()-interval '11 hours 50 minutes'").await;
+    assert_eq!(next().await, None, "the last attempt failed");
+    run("UPDATE seasons SET guide_checked_at=now()-interval '13 hours'").await;
+    assert_eq!(next().await, Some(1));
+    run("UPDATE seasons SET final_episode=3").await;
+    assert_eq!(next().await, None);
+    run("UPDATE seasons SET final_episode=NULL; UPDATE episodes SET has_file=false WHERE episode_number=2").await;
+    assert_eq!(next().await, None);
     Ok(())
 }
