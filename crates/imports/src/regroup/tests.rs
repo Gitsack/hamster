@@ -812,6 +812,7 @@ async fn library_scan_prefers_the_album_named_in_the_path() -> Result<(), sqlx::
         scan::Scan {
             kind: Kind::Track,
             root_id: root,
+            after: None,
         },
         walk,
     )
