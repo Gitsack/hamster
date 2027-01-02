@@ -765,3 +765,123 @@ async fn client_folders() {
         .unwrap();
     fs::remove_dir_all(&base).unwrap();
 }
+
+/// "Just finished" must not hide a download that nobody gets into the library.
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn a_settling_download_is_reported_once_it_waits_too_long() {
+    use std::fs;
+    let _turn = TURN.lock().await;
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(database, "hamster_smoke");
+    let id = Uuid::new_v4();
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(id.to_string());
+    let (src, dst) = (base.join("incoming"), base.join("library"));
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir(&dst).unwrap();
+    fs::write(src.join("River.2022.mkv"), "original").unwrap();
+    let release = format!("River.2022.{id}");
+    for sql in [
+        "INSERT INTO users(id,email,password,created_at) VALUES ($1,$1::text||'@example.invalid','',now())",
+        "INSERT INTO movies(id,title,year,created_at) VALUES ($1,'River',2022,now())",
+        "INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,created_at) VALUES ($1,'movie',$1::text,'requested',now())",
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO root_folders(id,name,path,created_at) VALUES ($1,'Test',$2,now())")
+        .bind(id)
+        .bind(dst.to_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE movies SET root_folder_id=$1 WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // What the queue and the counts say to an administrator and to the member who asked,
+    // and what Needs you says.
+    let reported = async || {
+        let mut found = vec![];
+        for is_admin in [true, false] {
+            let user = User {
+                id,
+                full_name: None,
+                email: String::new(),
+                is_admin,
+            };
+            let sql = hamster_jobs::scoped(
+                concat!(
+                    include_str!("../../jobs/src/classified.sql"),
+                    " SELECT stuck FROM classified WHERE movie_id=$1"
+                ),
+                &user,
+                2,
+            );
+            let mut query = sqlx::query_scalar::<_, bool>(&sql).bind(id);
+            if !is_admin {
+                query = query.bind(id);
+            }
+            found.push(query.fetch_one(&pool).await.unwrap());
+        }
+        let dashboard: Value = sqlx::query_scalar(include_str!("../../server/src/dashboard.sql"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        found.push(dashboard["stuck"].to_string().contains(&release));
+        found
+    };
+    let mut late = vec![];
+    for offline in [false, true] {
+        sqlx::query("INSERT INTO downloads(id,movie_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,updated_at,completed_at) VALUES ($1,$1,'movies',$2,'importing',100,0,$3,now(),now(),now())")
+            .bind(id)
+            .bind(&release)
+            .bind(src.join("River.2022.mkv").to_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Asked right away, by the worker or by an administrator.
+        let Outcome::Waiting(why) = attempt(&pool, &src, &dst, id, None).await.unwrap() else {
+            panic!("imported too early")
+        };
+        assert_eq!(why.code, "settling");
+        explain(&pool, id, &why).await;
+        assert_eq!(reported().await, [false; 3], "offline {offline}");
+        sqlx::query("UPDATE downloads SET completed_at=now()-interval '11 minutes',updated_at=now()-interval '11 minutes' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        if offline {
+            // The worker keeps trying, but an outage is no reason it would save.
+            fs::remove_dir(&dst).unwrap();
+            let error = attempt(&pool, &src, &dst, id, None).await.unwrap_err();
+            assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        late.push(reported().await);
+        sqlx::query("DELETE FROM downloads WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Nobody came back to it, and the library folder went offline.
+    assert_eq!(late, [[true; 3]; 2]);
+    for table in ["movies", "root_folders", "users"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE id=$1"))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    fs::remove_dir_all(base).unwrap();
+}

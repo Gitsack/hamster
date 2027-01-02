@@ -16,8 +16,9 @@ WITH classified AS (
         -- The monitor watches progress and sets this flag. See monitor.rs.
         status='downloading' AND coalesce(nzb_info @> '{"stalled":true}'::jsonb,false) AS stalled,
         -- Imports only: transfers that stop moving are 'stalled'.
-        -- The importer's reason decides, like importStep() in queue.ts. Time only counts without one.
-        status='importing' AND coalesce(nzb_info#>>'{import,code}'<>'settling',
-            coalesce(greatest(completed_at,updated_at),'-infinity') < now() - interval '10 minutes') AS stuck
+        -- A reason from the importer counts at once, like in importStep() in queue.ts. 'settling' only
+        -- says that the download just finished. It stays when later attempts save no reason.
+        status='importing' AND (coalesce(nzb_info#>>'{import,code}','settling')<>'settling'
+            OR coalesce(greatest(completed_at,updated_at),'-infinity') < now() - interval '10 minutes') AS stuck
     FROM downloads d
 )

@@ -206,6 +206,8 @@ test('a finished download names its next step', () => {
   assert.equal(step(undefined, true).blocked, true)
   // Files still being written need patience, not a person.
   assert.equal(step('settling').blocked, false)
+  // Unless nothing happened since. The server says so after ten minutes.
+  assert.deepEqual(step('settling', true), { action: 'import', blocked: true, files: true })
   assert.equal(step('choose').action, 'choose')
   assert.equal(step('pack').action, 'match')
   assert.equal(step('unlinked').action, 'manual')

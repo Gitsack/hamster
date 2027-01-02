@@ -175,7 +175,8 @@ export function importStep(row: Entry): ImportStep {
   // Trying again cannot succeed while the library has a file or a twin is queued.
   if (code === 'exists' || code === 'duplicate')
     return { action: 'remove', blocked: true, files: false }
-  const blocked = code ? code !== 'settling' : !!row.stuck
+  // Same rule as in classified.sql, which also reports a download that settles for too long.
+  const blocked = !!row.stuck || (!!code && code !== 'settling')
   return { action: 'import', blocked, files: true }
 }
 

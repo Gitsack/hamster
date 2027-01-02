@@ -280,7 +280,7 @@ function Panel({
                   ? ''
                   : row.enabled
                     ? offline
-                      ? 'Unreachable'
+                      ? 'Unreachable at last sync'
                       : 'Enabled'
                     : 'Disabled'
           const line = (
@@ -340,6 +340,9 @@ function Panel({
             if (page === 'settings') void cache.invalidateQueries({ queryKey: ['capabilities'] })
             if (page === 'rootfolders')
               void cache.invalidateQueries({ queryKey: ['system', 'health-summary'] })
+            // A disabled client no longer counts as unreachable.
+            if (page === 'downloadclients')
+              void cache.invalidateQueries({ queryKey: ['activityCounts'] })
             void query.refetch()
           }}
         />

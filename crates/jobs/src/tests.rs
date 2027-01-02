@@ -693,32 +693,73 @@ async fn members_see_only_their_requests_without_internals() {
         }
     }
 
-    // The count and the rows agree on which imports need someone. The importer's reason decides
-    // at once. Members are not told the reason, so for them only time counts.
+    // The counts, the rows and the dashboard name the same imports, for the operator and for the
+    // member who asked. A reason counts at once, except for a download that just finished. Ten
+    // minutes later that one counts as well.
     sqlx::raw_sql(
-        r#"INSERT INTO downloads(title,status,movie_id,nzb_info,created_at,updated_at)
-         SELECT 'Private.Eyes.'||name,'importing',movie_id,info::jsonb,now(),now()-age::interval
-         FROM downloads, (VALUES ('Fresh-GRP',NULL,'0'),
-           ('Choose-GRP','{"import":{"code":"choose","message":"Several files"}}','0'),
-           ('Settling-GRP','{"import":{"code":"settling","message":"Just finished"}}','1 hour')) v(name,info,age)
-         WHERE title='Private.Eyes.Stuck-GRP'"#,
+        r#"INSERT INTO downloads(id,title,status,movie_id,nzb_info,created_at,updated_at)
+         SELECT pg_temp.k(n),'Private.Eyes.'||name,'importing',pg_temp.k(11),info::jsonb,now(),now()-age::interval
+         FROM (VALUES (51,'Fresh-GRP',NULL,'0'),
+           (52,'Choose-GRP','{"import":{"code":"choose","message":"Several files"}}','0'),
+           (53,'Settling-GRP','{"import":{"code":"settling","message":"Just finished"}}','0'),
+           (54,'Settled-GRP','{"import":{"code":"settling","message":"Just finished"}}','11 minutes')) v(n,name,info,age)"#,
     )
     .execute(&pool)
     .await
     .unwrap();
-    for (user, stuck, moving) in [(3, 2, 2), (2, 2, 2), (1, 0, 0)] {
-        let stats = get(user, "/activity/counts").await;
-        assert_eq!(stats["stuckImporting"], stuck, "user {user}");
-        assert_eq!(stats["importing"], stuck + moving, "user {user}");
+    let id = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let ids = |list: &Value, stuck: bool| -> Vec<String> {
+        let mut ids: Vec<_> = list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["stuck"] == stuck)
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let blocked = [47, 52, 54].map(id);
+    let moving = [51, 53].map(id);
+    for user in [3, 2] {
         let list = get(user, "/queue/history?status=importing").await;
-        let rows = list["data"].as_array().unwrap();
-        assert_eq!(rows.len(), stuck + moving, "user {user}");
-        assert_eq!(
-            rows.iter().filter(|row| row["stuck"] == true).count(),
-            stuck,
-            "user {user}"
-        );
+        assert_eq!(ids(&list, true), blocked, "user {user}");
+        assert_eq!(ids(&list, false), moving, "user {user}");
+        let stats = get(user, "/activity/counts").await;
+        assert_eq!(stats["stuckImporting"], 3, "user {user}");
+        assert_eq!(stats["importing"], 5, "user {user}");
+        // However short the page, the ones that need someone are on it first.
+        let page = get(user, "/queue/history?status=importing&limit=3").await;
+        assert_eq!(ids(&page, true), blocked, "user {user}");
+        // Only the operator reads why.
+        let told = list.to_string().contains("Several files");
+        assert_eq!(told, user == 3);
+        assert_eq!(list["data"][0].get("import").is_some(), user == 3);
     }
+    let stats = get(1, "/activity/counts").await;
+    assert_eq!(
+        (&stats["importing"], &stats["stuckImporting"]),
+        (&json!(0), &json!(0))
+    );
+    let dashboard: Value = sqlx::query_scalar(include_str!("../../server/src/dashboard.sql"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut named: Vec<_> = dashboard["stuck"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|title| title.as_str().unwrap())
+        .collect();
+    named.sort();
+    assert_eq!(
+        named,
+        [
+            "Private.Eyes.Choose-GRP",
+            "Private.Eyes.Settled-GRP",
+            "Private.Eyes.Stuck-GRP"
+        ]
+    );
 }
 
 #[tokio::test]

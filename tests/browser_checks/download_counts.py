@@ -9,18 +9,20 @@ def check_download_counts(page):
         key = 'm' + str(n)
         return dict(id='d' + str(n), title=title, status=status, progress=40, createdAt='2026-12-28T10:00:00Z',
                     media=dict(movieId=key, movieTitle=title), **more)
+    settling = 'The download just finished. It can be imported in a minute.'
     mixed = [
         entry(1, 'Harbor Lights', 'downloading'), entry(2, 'Night Train', 'downloading'),
         entry(3, 'City Lights', 'queued'), entry(4, 'Silver Coast', 'downloading', stalled=True, idleSeconds=7300),
-        entry(5, 'Old Mill', 'importing', stuck=False), entry(6, 'Basalt', 'importing', stuck=True),
+        entry(5, 'Old Mill', 'importing', stuck=False, **{'import': dict(code='settling', message=settling)}),
+        entry(6, 'Basalt', 'importing', stuck=True, **{'import': dict(code='choose', message='Choose a file.')}),
         entry(7, 'Lost Signal', 'failed', severity='error'), entry(8, 'Private Eyes', 'failed', severity='error'),
         entry(9, 'Skyline', 'failed', severity='error'),
         entry(10, 'Winter Road', 'failed', severity='warning'), entry(11, 'Quiet Bay', 'failed', severity='info'),
     ]
     active = ('queued', 'downloading', 'paused')
-    needs = lambda r: bool(r.get('stalled') or r.get('stuck') or r.get('severity') == 'error')
     # Two of the four share a name, so only the ID tells which one is down.
-    configured = [dict(id=key, name=name, type=kind, enabled=enabled, priority=1, settings={}) for key, name, kind, enabled in (
+    configured = [dict(id=key, name=name, type=kind, enabled=enabled, priority=1,
+                       host='127.0.0.1', port=8080) for key, name, kind, enabled in (
         ('c1', 'Basement', 'sabnzbd', True), ('c2', 'Basement', 'transmission', True),
         ('c3', 'A torrent client with quite a long name', 'qbittorrent', True), ('c4', 'Old box', 'nzbget', False))]
     state = dict(rows=mixed, admin=True, clients=[])
@@ -48,10 +50,18 @@ def check_download_counts(page):
         if path == 'queue/history':
             severity = params.get('severity', ['all'])[0]
             found = [r for r in rows if r['status'] == params['status'][0]
-                     and (severity == 'all' or needs(r) == (severity == 'attention'))]
+                     and (severity == 'all' or (r['severity'] == 'error') == (severity == 'attention'))]
+            if not state['admin']:
+                # Members are not told the importer's reason.
+                found = [{k: v for k, v in r.items() if k != 'import'} for r in found]
             return route.fulfill(json=dict(data=found, meta=dict(lastPage=1, currentPage=1, total=len(found))))
         if path == 'downloadclients':
             return route.fulfill(json=configured)
+        if path.startswith('downloadclients/') and route.request.method == 'PUT':
+            client = next(c for c in configured if c['id'] == path.split('/')[1])
+            client['enabled'] = route.request.post_data_json['enabled']
+            state['clients'] = [c for c in state['clients'] if c['enabled']]
+            return route.fulfill(json=client)
         if path == 'requests/pending':
             return route.fulfill(json=dict(items=[]))
         if path == 'reports/count':
@@ -210,6 +220,18 @@ def check_download_counts(page):
         opened('', '.needs-you')
         assert panel.get_by_role('heading').text_content() == 'Needs you 1' and not trigger.count()
 
+        # "Just finished" is no excuse for hours, and the row no longer says it.
+        state.update(rows=[entry(12, 'Lantern', 'importing', stuck=True, **{'import': dict(code='settling', message=settling)})])
+        for admin in (True, False):
+            state.update(admin=admin)
+            opened('movies', '.download-trigger')
+            assert figures() == [('1', True)], (admin, figures())
+            opened('tools/activity', '.activity-group')
+            group('Needs attention 1').get_by_text('Lantern', exact=True).wait_for()
+            assert page.locator('.activity-nav a').first.inner_text().split() == ['Queue', '1', 'needs', 'attention']
+            assert not page.get_by_text(settling).count() and not page.get_by_role('heading', name='Ready to import').count()
+        state.update(admin=True)
+
         # An unreachable client counts the same everywhere.
         state.update(rows=[], clients=[configured[1], configured[2]])
         opened('', '.needs-you')
@@ -229,10 +251,20 @@ def check_download_counts(page):
             rows = page.locator('.setting-row')
             rows.filter(has_text='Unreachable').first.wait_for()
             badges = rows.locator('> [data-enabled]')
-            assert badges.all_inner_texts() == ['Enabled', 'Unreachable', 'Unreachable', 'Disabled']
+            late = 'Unreachable at last sync'
+            assert badges.all_inner_texts() == ['Enabled', late, late, 'Disabled']
             assert [is_red(e) for e in badges.all()] == [False, True, True, False]
             page.get_by_text('Unreachable at last sync · ' + names, exact=True).wait_for()
             assert page.evaluate('document.body.scrollWidth <= innerWidth'), width
+        # Disabling one updates the warning and the header with the row, not at the next poll.
+        rows.nth(1).click()
+        editor = page.get_by_role('dialog', name='Edit client')
+        editor.locator('[name=enabled]').uncheck()
+        with page.expect_response('**/api/v1/activity/counts'):
+            editor.get_by_role('button', name='Save').click()
+        page.get_by_text('Unreachable at last sync · ' + configured[2]['name'], exact=True).wait_for()
+        assert badges.all_inner_texts() == ['Enabled', 'Disabled', late, 'Disabled']
+        assert figures() == [('1', True)], figures()
 
         # Nothing, or only routine failures: no figure at all.
         state.update(clients=[], rows=mixed[9:])

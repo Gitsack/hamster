@@ -120,7 +120,9 @@ function reason(row: Entry, admin: boolean, failed: boolean) {
       : 'This download is not moving. An administrator can try another release.'
   if (row.status === 'importing' && !row.eventType) {
     if (!admin) return 'Downloaded. It still has to be added to the library.'
-    if (row.import?.message) return row.import.message
+    // "Just finished" is no longer true for a stuck one.
+    if (row.import?.message && !(row.stuck && row.import.code === 'settling'))
+      return row.import.message
     return row.stuck ? 'Downloaded, but not in your library yet.' : 'Ready for your library.'
   }
   if (row.errorMessage) return row.errorMessage

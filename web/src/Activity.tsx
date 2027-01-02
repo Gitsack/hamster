@@ -87,7 +87,7 @@ export function ActivityNavigation({
         {stuck > 0 && (
           <span data-alert="true">
             {stuck}
-            <span className="sr"> need attention</span>
+            <span className="sr">{stuck === 1 ? ' needs' : ' need'} attention</span>
           </span>
         )}
       </a>

@@ -1,5 +1,6 @@
 , page AS (
-    SELECT * FROM filtered ORDER BY
+    -- Imports that need someone come first, so a long backlog never pushes them off the page.
+    SELECT * FROM filtered ORDER BY stuck DESC,
       CASE WHEN $3 THEN created_at END ASC,
       CASE WHEN NOT $3 THEN coalesce(completed_at,updated_at,started_at,created_at) END DESC, id
     LIMIT $4 OFFSET $5

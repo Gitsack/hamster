@@ -28,14 +28,15 @@ WITH asked AS MATERIALIZED (
 ), downloads AS (
     SELECT r.* FROM downloads d
     LEFT JOIN episodes e ON e.id=d.episode_id
-    -- A release name is an internal too. Members see the title they asked for.
+    -- A release name is an internal too. Members see the title they asked for. The code of an
+    -- import's reason only decides whether it is stuck. for_member() drops it from the rows.
     CROSS JOIN LATERAL jsonb_populate_record(d,jsonb_build_object(
         'title',coalesce((SELECT title FROM movies WHERE id=d.movie_id),
             (SELECT title FROM tv_shows WHERE id=coalesce(d.tv_show_id,e.tv_show_id)),
             (SELECT title FROM albums WHERE id=d.album_id),
             (SELECT title FROM books WHERE id=d.book_id),'Download'),
         'external_id',NULL,'output_path',NULL,'indexer_id',NULL,
-        'nzb_info',CASE WHEN jsonb_typeof(d.nzb_info)='object' THEN d.nzb_info-'import' END)) r
+        'nzb_info',CASE WHEN jsonb_typeof(d.nzb_info)='object' THEN d.nzb_info #- '{import,message}' END)) r
     -- A download belongs to exactly one of these, and one key keeps this a hash join.
     WHERE coalesce(d.movie_id,d.episode_id,d.album_id,d.book_id) IN (SELECT id FROM wanted)
 ), download_clients AS (SELECT * FROM download_clients WHERE false
