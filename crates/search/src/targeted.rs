@@ -253,7 +253,7 @@ impl Context {
             profile,
             profile_id,
             formats,
-            scorer: Default::default(),
+            scorer: hamster_formats::ReleaseScorer::for_title(&title),
             title: normalize(&title),
             query,
             aliases,
@@ -353,6 +353,8 @@ fn movie_conflict(query: &str, title: &str, name: &str) -> bool {
         .and_then(year)
         .is_some_and(|actual| actual != expected)
 }
+#[cfg(test)]
+mod poor_source_tests;
 #[cfg(test)]
 #[test]
 fn distinguishes_episode_and_remake_from_movie() {

@@ -9,6 +9,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
+macro_rules! re {
+    ($pattern:literal) => {{
+        static PATTERN: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(concat!("(?i)", $pattern)).unwrap());
+        &*PATTERN
+    }};
+}
+macro_rules! first {
+ ($title:expr, $($pattern:literal => $value:expr),+ $(,)?)=>{
+ [$( (re!($pattern),$value) ),+].into_iter().find(|(re,_)|re.is_match($title)).map(|(_,value)|value)
+ }
+}
+
+mod poor_source;
 mod scoring;
 pub use scoring::{ReleaseScorer, evaluate_release};
 use scoring::{custom_scores, matches_format};
