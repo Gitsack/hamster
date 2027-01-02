@@ -77,6 +77,7 @@ export type ItemDetail = LibraryItem &
       path: string
       size: number | string
       quality: unknown
+      qualityOrigin?: { from: 'release' | 'file'; source?: string | null } | null
       summary: string | null
     } | null
   }

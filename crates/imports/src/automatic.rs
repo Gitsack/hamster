@@ -503,7 +503,7 @@ async fn single_file_worker() {
         .await
         .unwrap();
     sqlx::query("INSERT INTO movies(id,title,year,root_folder_id,created_at) VALUES ($1,'River',2022,$1,now())").bind(id).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO downloads(id,movie_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$1,'movies','River','downloading',100,0,$2,now(),now()-interval '2 minutes')").bind(id).bind(path.to_str()).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO downloads(id,movie_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$1,'movies','River.2022.1080p.WEB-DL.H.264-GRP','downloading',100,0,$2,now(),now()-interval '2 minutes')").bind(id).bind(path.to_str()).execute(&pool).await.unwrap();
     let tick = || async {
         attempt(&pool, &src, &dst, id, None)
             .await
@@ -572,6 +572,22 @@ async fn single_file_worker() {
         .await
         .unwrap();
     assert_eq!(status, "completed");
+    type Recorded = (Option<String>, Option<serde_json::Value>);
+    let recorded = async |table: &str| {
+        let sql = format!("SELECT quality,quality_origin FROM {table}_files WHERE {table}_id=$1");
+        sqlx::query_as::<_, Recorded>(&sql)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    // The file is renamed, so its quality is kept from the release name.
+    let (quality, origin) = recorded("movie").await;
+    assert_eq!(quality.as_deref(), Some("Web 1080p"));
+    assert_eq!(
+        origin.unwrap(),
+        json!({"from":"release","name":"River.2022.1080p.WEB-DL.H.264-GRP","source":"WEB","resolution":"1080p"})
+    );
     super::cleanup::exercise(&pool, id, &src, &dst, "River.2022.mkv").await;
     // A normalized SAB filename must not become a loose video in the TV root.
     let episode = src.join("North Sea S01E02.mkv");
@@ -587,7 +603,7 @@ async fn single_file_worker() {
     ] {
         sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
     }
-    let download: Uuid = sqlx::query_scalar("INSERT INTO downloads(episode_id,tv_show_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$1,'tv','North Sea','importing',100,0,$2,now(),now()-interval '2 minutes') RETURNING id")
+    let download: Uuid = sqlx::query_scalar("INSERT INTO downloads(episode_id,tv_show_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,completed_at) VALUES ($1,$1,'tv','North.Sea.S01E02.720p.x264-GRP','importing',100,0,$2,now(),now()-interval '2 minutes') RETURNING id")
         .bind(id).bind(episode.to_str()).fetch_one(&pool).await.unwrap();
     assert_eq!(
         attempt(&pool, &src, &dst, download, None).await.unwrap(),
@@ -601,6 +617,10 @@ async fn single_file_worker() {
             .unwrap();
     assert_eq!(relative, "North Sea (2026)/Season 01/North Sea S01E02.mkv");
     assert_eq!(fs::read(dst.join(&relative)).unwrap(), b"original");
+    // The release names no source, so none is made up.
+    let (quality, origin) = recorded("episode").await;
+    assert_eq!(quality.as_deref(), Some("720p"));
+    assert!(origin.unwrap()["source"].is_null());
     super::cleanup::exercise(&pool, download, &src, &dst, &relative).await;
     assert!(!dst.join("North Sea S01E02.mkv").exists());
     sqlx::query("DELETE FROM downloads WHERE id=$1")

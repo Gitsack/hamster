@@ -43,7 +43,7 @@ async fn list(
     authorize(&user, false)?;
     let sql = match section.as_str() {
         "movies" => {
-            "SELECT json_build_object('id',id,'path',relative_path,'size',size_bytes) FROM movie_files WHERE movie_id=$1 ORDER BY relative_path,id"
+            "SELECT json_build_object('id',id,'path',relative_path,'size',size_bytes,'quality',quality,'origin',to_jsonb(f)->'quality_origin') FROM movie_files f WHERE movie_id=$1 ORDER BY relative_path,id"
         }
         "books" => {
             "SELECT json_build_object('id',id,'path',relative_path,'size',size_bytes) FROM book_files WHERE book_id=$1 ORDER BY relative_path,id"
@@ -52,7 +52,7 @@ async fn list(
             "SELECT json_build_object('id',id,'path',relative_path,'size',size_bytes) FROM track_files WHERE album_id=$1 ORDER BY relative_path,id"
         }
         "tvshows" => {
-            "SELECT json_build_object('id',f.id,'path',f.relative_path,'size',f.size_bytes,'episodeId',e.id,'label',concat('S',e.season_number,' E',e.episode_number,' · ',e.title)) FROM episode_files f JOIN episodes e ON e.id=f.episode_id AND f.tv_show_id=e.tv_show_id WHERE e.tv_show_id=$1 ORDER BY e.season_number,e.episode_number,f.id"
+            "SELECT json_build_object('id',f.id,'path',f.relative_path,'size',f.size_bytes,'quality',f.quality,'origin',to_jsonb(f)->'quality_origin','episodeId',e.id,'label',concat('S',e.season_number,' E',e.episode_number,' · ',e.title)) FROM episode_files f JOIN episodes e ON e.id=f.episode_id AND f.tv_show_id=e.tv_show_id WHERE e.tv_show_id=$1 ORDER BY e.season_number,e.episode_number,f.id"
         }
         _ => return Err(fail(StatusCode::NOT_FOUND, "Unsupported library.")),
     };

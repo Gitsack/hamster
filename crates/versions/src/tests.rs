@@ -213,7 +213,7 @@ async fn creates_and_plays_a_smaller_copy() -> Result<(), sqlx::Error> {
     assert_eq!(tv["versions"][0]["status"], "ready");
     assert_eq!(fs::read(tmp.path().join("TV.mkv")).unwrap(), original);
     assert_eq!(fs::read(tmp.path().join("Second.mkv")).unwrap(), original);
-    sqlx::query(r#"UPDATE movie_files SET quality='BluRay',media_info='{"codec":"ffv1"}' WHERE movie_id=$1"#).bind(movie).execute(&pool).await?;
+    sqlx::query(r#"UPDATE movie_files SET quality='BluRay',quality_origin='{"from":"release","name":"Source.2022.BluRay-GRP"}',media_info='{"codec":"ffv1"}' WHERE movie_id=$1"#).bind(movie).execute(&pool).await?;
     sqlx::query("UPDATE episode_files SET size_bytes=$1")
         .bind(original.len() as i64)
         .execute(&pool)
@@ -253,7 +253,7 @@ async fn creates_and_plays_a_smaller_copy() -> Result<(), sqlx::Error> {
             "movie_id"
         };
         let query = format!(
-            "SELECT relative_path,size_bytes,quality,media_info::text,version_label FROM {table} WHERE {key}=$1"
+            "SELECT relative_path,size_bytes,concat(quality,quality_origin),media_info::text,version_label FROM {table} WHERE {key}=$1"
         );
         let read = || {
             sqlx::query_as::<_, (String, i64, Option<String>, Option<String>, Option<String>)>(
@@ -285,6 +285,11 @@ async fn creates_and_plays_a_smaller_copy() -> Result<(), sqlx::Error> {
         let after = read().await?;
         assert_eq!(after.0, secondary);
         assert_eq!(after.4.as_deref(), Some("Mobile"));
+        assert_eq!(
+            after.2.as_deref(),
+            Some(""),
+            "An encode has no release name"
+        );
         assert!(change("promote", secondary).await.is_err());
         assert!(
             swap::unlink(State(pool.clone()), Path(uid), body("unlink", path))

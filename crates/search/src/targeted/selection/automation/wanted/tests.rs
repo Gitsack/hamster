@@ -194,6 +194,45 @@ async fn missing_page_searches_are_capped_recorded_and_never_send_in_manual_mode
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+async fn cutoff_lists_no_file_because_of_a_guessed_source() -> Result<(), sqlx::Error> {
+    let (pool, _serial) = temporary_library().await?;
+    sqlx::raw_sql("INSERT INTO quality_profiles(name,cutoff,items,upgrade_allowed,created_at)
+            SELECT 'HD',2,jsonb_agg(jsonb_build_object('id',id,'allowed',id IN (1,2,5,7))),true,now() FROM unnest(ARRAY[1,2,4,5,7,3,6,8,9]) id;
+        INSERT INTO movies(title,year,quality_profile_id,monitored,has_file,created_at)
+            SELECT t,2024,id,true,true,now() FROM quality_profiles,unnest(ARRAY['1080p','720p','2160p','Web 1080p','CAM 1080p']) t;
+        INSERT INTO movie_files(movie_id,relative_path,quality,size_bytes,created_at) SELECT id,'North Harbor (2024).mkv',title,1,now() FROM movies;
+        INSERT INTO movies(title,year,quality_profile_id,monitored,has_file,created_at)
+            SELECT t,2024,id,true,true,now() FROM quality_profiles,unnest(ARRAY['Old.720p.x264.mkv','Old.1080p.x264.mkv']) t;
+        INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at) SELECT id,title,1,now() FROM movies WHERE title LIKE 'Old%';
+        INSERT INTO tv_shows(title,quality_profile_id,monitored,created_at) SELECT 'Skyline',id,true,now() FROM quality_profiles;
+        INSERT INTO episodes(tv_show_id,season_id,season_number,episode_number,title,has_file,created_at)
+            SELECT id,id,1,n,'Part',true,now() FROM tv_shows,generate_series(1,2) n;
+        INSERT INTO episode_files(episode_id,tv_show_id,relative_path,quality,size_bytes,created_at)
+            SELECT id,tv_show_id,'x.mkv',CASE episode_number WHEN 1 THEN '720p' ELSE 'HDTV 720p' END,1,now() FROM episodes;")
+        .execute(&pool)
+        .await?;
+    let list = async |sections: &str| {
+        let filter = Filter {
+            sections: sections.into(),
+            q: String::new(),
+            sort: "Name (A–Z)".into(),
+            offset: 0,
+        };
+        let found = cutoff(State(pool.clone()), Query(filter)).await.unwrap().0;
+        let rows = found["items"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["quality"].clone())
+            .collect::<Vec<_>>()
+    };
+    // A saved quality without a source stays out. A file that only has its name to go by is
+    // listed when it is below the cutoff from any source, so 720p but not 1080p.
+    assert_eq!(list("movies").await, ["720p, source unknown", "Web 1080p"]);
+    assert_eq!(list("tvshows").await, ["HDTV 720p"]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
 async fn cutoff_lists_only_files_a_search_could_improve() -> Result<(), sqlx::Error> {
     let (pool, _serial) = temporary_library().await?;
     sqlx::raw_sql("INSERT INTO quality_profiles(name,cutoff,items,upgrade_allowed,created_at) VALUES

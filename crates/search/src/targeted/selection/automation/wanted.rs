@@ -61,12 +61,17 @@ fn below(rows: Vec<(Uuid, Value, i32, String, Value)>, offset: usize) -> Value {
         } else {
             "tv"
         };
-        let name = names.entry((media, file)).or_insert_with_key(|(_, file)| {
-            hamster_formats::evaluate_release(file, media, 0, &Value::Null, &[])["quality"]["name"]
-                .take()
+        let read = names.entry((media, file)).or_insert_with_key(|(_, file)| {
+            readings(file, |name| {
+                hamster_formats::evaluate_release(name, media, 0, &Value::Null, &[])
+            })
         });
-        if below_cutoff(order, name, cutoff).is_some() {
-            item["quality"] = name.clone();
+        if let Some((_, best)) = below_cutoff(order, read, cutoff) {
+            let quality = &best["quality"];
+            item["quality"] = match (read.len(), quality["resolution"].as_str()) {
+                (2.., Some(resolution)) => json!(format!("{resolution}, source unknown")),
+                _ => quality["name"].clone(),
+            };
             item["cutoff"] = json!(VIDEO.get((cutoff as usize).wrapping_sub(1)));
             items.push(item);
         }
@@ -233,3 +238,5 @@ async fn run_all(pool: PgPool, user: User, items: Vec<Uuid>, gap: Duration) {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upgrade_tests;

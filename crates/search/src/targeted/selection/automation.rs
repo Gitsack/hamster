@@ -406,10 +406,47 @@ fn quality_order(items: &Value) -> Vec<u64> {
         .filter_map(|v| v["id"].as_u64())
         .collect()
 }
-/// The position of a file's quality, when the profile places it after the cutoff.
-fn below_cutoff(order: &[u64], quality: &Value, cutoff: i32) -> Option<usize> {
+/// What a file can be, from its saved quality or else its name. Without a source, scoring would
+/// guess Web or HDTV, and a guess must never replace a file. So a saved "1080p" is unknown, and
+/// a file name without a source counts as every one it could be. If scoring reads any of these as
+/// another source, such as "Cam" in a title, the rest prove nothing and the file is unknown.
+fn readings(file: &str, mut evaluate: impl FnMut(&str) -> Value) -> Vec<Value> {
+    if matches!(file, "2160p" | "1080p" | "720p" | "480p") {
+        return vec![];
+    }
+    let read = evaluate(file);
+    let quality = &read["quality"];
+    if !quality["source"].is_null() || quality["resolution"].is_null() {
+        return vec![read];
+    }
+    let mut reads = vec![];
+    for source in ["BluRay", "WEB", "HDTV"] {
+        let read = evaluate(&format!("{source}.{file}"));
+        if read["quality"]["source"] != source {
+            return vec![];
+        }
+        // Not every source exists at every resolution, such as HDTV at 2160p.
+        if !read["quality"]["name"].is_null() {
+            reads.push(read);
+        }
+    }
+    reads
+}
+/// The best position a file can have, when the profile places it after the cutoff in any case.
+fn below_cutoff<'a>(
+    order: &[u64],
+    readings: &'a [Value],
+    cutoff: i32,
+) -> Option<(usize, &'a Value)> {
     let stop = order.iter().position(|&id| id == cutoff as u64)?;
-    rank_of(order, quality).filter(|&rank| rank > stop)
+    let ranks: Option<Vec<_>> = readings
+        .iter()
+        .map(|read| Some((rank_of(order, &read["quality"]["name"])?, read)))
+        .collect();
+    ranks?
+        .into_iter()
+        .min_by_key(|(rank, _)| *rank)
+        .filter(|(rank, _)| *rank > stop)
 }
 fn rank_of(order: &[u64], quality: &Value) -> Option<usize> {
     let id = VIDEO.iter().position(|&s| quality == s)? as u64 + 1;
@@ -434,15 +471,12 @@ impl Guard {
         let section = ctx.scope.item.section;
         let order = quality_order(&ctx.profile["items"]);
         let upgrade = if let (Some(baseline), Some(cutoff)) = (&check.row.6, check.row.7) {
-            let current = hamster_formats::evaluate_release(
-                baseline,
-                section.media_type(),
-                0,
-                &ctx.profile,
-                &ctx.formats,
-            );
-            match below_cutoff(&order, &current["quality"]["name"], cutoff) {
-                Some(rank) => Some((current["score"].as_i64().ok_or_else(stale)?, rank)),
+            let current = readings(baseline, |name| {
+                let media = section.media_type();
+                hamster_formats::evaluate_release(name, media, 0, &ctx.profile, &ctx.formats)
+            });
+            match below_cutoff(&order, &current, cutoff) {
+                Some((rank, current)) => Some((current["score"].as_i64().ok_or_else(stale)?, rank)),
                 None => {
                     return Err(error(
                         StatusCode::CONFLICT,

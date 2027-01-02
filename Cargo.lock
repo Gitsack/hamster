@@ -703,6 +703,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "hamster-auth",
+ "hamster-formats",
  "hamster-integrations",
  "hamster-jobs",
  "hamster-playback",

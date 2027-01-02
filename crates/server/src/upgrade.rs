@@ -79,6 +79,11 @@ pub async fn check(pool: &PgPool, migrate: bool) -> Result<(), Box<dyn std::erro
             .execute(&mut *tx)
             .await?;
     }
+    if migrate && !has_quality_origin(&mut tx).await? {
+        sqlx::raw_sql(include_str!("quality-origin.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
     // Additive lookup indexes. Only take the table locks when one is missing.
     if migrate
         && sqlx::query_scalar::<_, bool>(
@@ -127,6 +132,15 @@ pub async fn has_sessions(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::E
     sqlx::query_scalar("SELECT to_regclass('public.hamster_sessions') IS NOT NULL")
         .fetch_one(conn)
         .await
+}
+
+pub async fn has_quality_origin(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*)=2 FROM pg_attribute WHERE attname='quality_origin' AND NOT attisdropped
+         AND attrelid IN ('public.movie_files'::regclass,'public.episode_files'::regclass)",
+    )
+    .fetch_one(conn)
+    .await
 }
 
 // Preserve the ledger on upgraded installations so the previous image can

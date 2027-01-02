@@ -13,6 +13,9 @@ mod scoring;
 pub use scoring::{ReleaseScorer, evaluate_release};
 use scoring::{custom_scores, matches_format};
 
+mod recorded;
+pub use recorded::{StatedQuality, stated_quality};
+
 pub fn router() -> Router<PgPool> {
     Router::new()
         .route("/customformats", get(list).post(create))

@@ -5,6 +5,7 @@ mod client_files;
 pub use automatic::run;
 mod files;
 mod links;
+mod origin;
 mod packs;
 mod regroup;
 mod release;
@@ -554,6 +555,9 @@ async fn save(
         query = query.bind(plan.part)
     }
     let file = query.fetch_one(&mut *tx).await.map_err(db)?;
+    origin::record(&mut tx, &plan, file, download)
+        .await
+        .map_err(db)?;
     let mut update = format!(
         "UPDATE {} SET has_file=true,requested=false,updated_at=now()",
         s.table

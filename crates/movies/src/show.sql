@@ -21,7 +21,7 @@ SELECT json_build_object(
     ) END,
     'movieFile', CASE WHEN f.id IS NOT NULL THEN json_build_object(
         'id', f.id, 'path', f.relative_path, 'size', f.size_bytes::text,
-        'quality', f.quality, 'mediaInfo', f.media_info, 'versionLabel', f.version_label,
+        'quality', f.quality, 'qualityOrigin', nullif(to_jsonb(f)->'quality_origin','null')-'name', 'mediaInfo', f.media_info, 'versionLabel', f.version_label,
         'downloadUrl', '/api/v1/files/movies/' || f.id::text || '/download'
     ) END
 )
