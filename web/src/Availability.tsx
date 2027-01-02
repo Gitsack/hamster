@@ -1,26 +1,30 @@
-import { CheckCircle2, CircleDashed, CircleDot } from 'lucide-react'
+import { CheckCircle2, CircleDashed, CircleDot, Clock } from 'lucide-react'
+import { releaseLabel } from './releaseDay'
 import type { LibraryItem } from './types'
 
-export type Owned = Partial<Pick<LibraryItem, 'partial' | 'hasFile' | 'requested'>>
+export type Owned = Partial<
+  Pick<LibraryItem, 'partial' | 'hasFile' | 'requested' | 'upcoming' | 'releaseDate' | 'year'>
+>
 
-export function Availability({ movie }: { movie: Owned }) {
-  const label = movie.partial
-    ? 'Partial'
-    : movie.hasFile
-      ? 'Available'
-      : movie.requested
-        ? 'Requested'
-        : 'Missing'
-  const Icon = movie.partial ? CircleDot : movie.hasFile ? CheckCircle2 : CircleDashed
+function state(movie: Owned) {
+  if (movie.partial) return { label: 'Partial', name: 'partial', Icon: CircleDot }
+  if (movie.hasFile) return { label: 'Available', name: 'complete', Icon: CheckCircle2 }
+  if (movie.upcoming) return { label: 'Upcoming', name: 'upcoming', Icon: Clock }
+  return {
+    label: movie.requested ? 'Requested' : 'Missing',
+    name: 'missing',
+    Icon: CircleDashed,
+  }
+}
+
+/** `dated` adds the release date of an upcoming film. Lists show it beside the title. */
+export function Availability({ movie, dated }: { movie: Owned; dated?: boolean }) {
+  const { label, name, Icon } = state(movie)
+  const full = [label, name === 'upcoming' && releaseLabel(movie)].filter(Boolean).join(' · ')
   return (
-    <span
-      className={
-        'availability ' + (movie.partial ? 'partial' : movie.hasFile ? 'complete' : 'missing')
-      }
-      title={label}
-    >
+    <span className={'availability ' + name} title={full}>
       <Icon />
-      <span>{label}</span>
+      <span>{dated ? full : label}</span>
     </span>
   )
 }

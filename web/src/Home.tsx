@@ -29,7 +29,7 @@ type Addition = {
   imported: string
 }
 type Dashboard = {
-  shelves: Record<Shelf, { owned: number; wanted: number; creators: number }>
+  shelves: Record<Shelf, { owned: number; wanted: number; upcoming: number; creators: number }>
   recent: Addition[]
   clients: number
   indexers: number
@@ -133,7 +133,7 @@ export default function Home({ context }: { context: Context }) {
     (key) =>
       enabled.includes(key) &&
       summary &&
-      (summary.shelves[key].owned || summary.shelves[key].wanted)
+      (summary.shelves[key].owned || summary.shelves[key].wanted || summary.shelves[key].upcoming)
   )
   const recent =
     summary?.recent.filter((item) => enabled.includes(item.section) && item.title) ?? []
@@ -186,7 +186,7 @@ export default function Home({ context }: { context: Context }) {
             {summary && !visible.length && <p>Nothing in the library yet.</p>}
             {summary &&
               visible.map((key) => {
-                const { owned, wanted, creators } = summary.shelves[key]
+                const { owned, wanted, upcoming, creators } = summary.shelves[key]
                 const { noun, detail, icon: Icon } = shelves[key]
                 return (
                   <div key={key} className="home-shelf">
@@ -206,6 +206,7 @@ export default function Home({ context }: { context: Context }) {
                           <a href="#/tools/missing">{wanted.toLocaleString()} wanted</a>
                         </div>
                       )}
+                      {upcoming > 0 && <small>{upcoming.toLocaleString()} upcoming</small>}
                     </div>
                   </div>
                 )

@@ -22,11 +22,24 @@ const profileMedia: Partial<Record<Section, string>> = {
   authors: 'books',
 }
 
-/** Titles a search can fill. The server refuses the ones that already have their file. */
+/** Titles a search can fill. Files on disk and unreleased films have nothing to find. */
 function searchable(section: Section, items: LibraryItem[]) {
   if (section === 'artists' || section === 'authors') return []
   if (section === 'tvshows') return items.filter((item) => !item.hasFile || item.partial)
-  return items.filter((item) => !item.hasFile && !item.partial)
+  return items.filter((item) => !item.hasFile && !item.partial && !item.upcoming)
+}
+
+/** Why a selection leaves nothing to search. */
+function nothingToFind(items: LibraryItem[]) {
+  const upcoming = items.filter((item) => item.upcoming).length
+  return (
+    'Nothing to find: ' +
+    (upcoming === items.length
+      ? 'not released yet'
+      : upcoming
+        ? 'files already there or not released yet'
+        : 'files already there')
+  )
 }
 
 function Menu({
@@ -165,6 +178,9 @@ export function BulkBar({
   const [searching, setSearching] = useState<LibraryItem[]>()
   const child = section === 'albums' || section === 'books'
   const missing = searchable(section, selected)
+  const searches = section !== 'artists' && section !== 'authors'
+  const reason = searches && selected.length && !missing.length ? nothingToFind(selected) : ''
+  const reasonId = useId()
   const idle = busy || !selected.length
   const count = (n: number) => n.toLocaleString() + ' ' + nouns[section][n === 1 ? 0 : 1]
 
@@ -177,8 +193,8 @@ export function BulkBar({
       for (const ids of inBatches(selected.map((item) => item.id))) changed += await send(ids)
       setNotice(done(changed))
     } catch (e) {
-      const reason = e instanceof Error ? e.message : 'Update failed.'
-      setError(changed ? count(changed) + ' changed, then: ' + reason : reason)
+      const message = e instanceof Error ? e.message : 'Update failed.'
+      setError(changed ? count(changed) + ' changed, then: ' + message : message)
     } finally {
       setBusy(false)
       refresh()
@@ -276,15 +292,11 @@ export function BulkBar({
         <Menu label="Tags" icon={<Tag />} disabled={idle}>
           <TagChoices context={context} choose={(choice, add) => void tag(choice, add)} />
         </Menu>
-        {section !== 'artists' && section !== 'authors' && (
+        {searches && (
           <button
             disabled={busy || !missing.length}
             aria-haspopup="dialog"
-            title={
-              selected.length && !missing.length
-                ? 'The selected titles have their files'
-                : undefined
-            }
+            aria-describedby={reason ? reasonId : undefined}
             onClick={() => {
               setNotice('')
               setError('')
@@ -297,6 +309,13 @@ export function BulkBar({
           </button>
         )}
       </div>
+      {/* Visible, because a disabled button shows no tooltip on touch. It stays mounted so
+          screen readers announce it when it changes. */}
+      {searches && (
+        <p id={reasonId} className="bulk-reason" role="status">
+          {reason}
+        </p>
+      )}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
       <button

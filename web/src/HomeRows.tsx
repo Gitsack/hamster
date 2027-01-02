@@ -15,7 +15,13 @@ import type { Section } from './types'
 
 type Pick = { title: string; id: string; art?: string | null; section: Section; tmdbId?: string }
 type Movie = Pick & { runtime?: number; year?: number; fit: boolean; rating?: number }
-type Release = Pick & { uid: string; startDate: string; hasFile: boolean }
+type Release = Pick & {
+  uid: string
+  startDate: string
+  hasFile: boolean
+  /** Only sent for films. */
+  daysUntil?: number | null
+}
 type Wanted = {
   mediaType: string
   externalId: string
@@ -138,7 +144,10 @@ function Upcoming({ context: { request, enabled } }: { context: Context }) {
     queryKey: ['calendar', path],
     queryFn: ({ signal }) => request<Release[]>(path, undefined, signal),
   })
-  const items = data?.filter((i) => enabled.includes(i.section) && !i.hasFile).slice(0, 24)
+  // The range starts on the UTC day. By then a film may be out for a day on the server clock.
+  const items = data
+    ?.filter((i) => enabled.includes(i.section) && !i.hasFile && (i.daysUntil ?? 0) >= 0)
+    .slice(0, 24)
   if (!items?.length) return null
   return (
     <DetailStrip
@@ -156,7 +165,7 @@ function Upcoming({ context: { request, enabled } }: { context: Context }) {
           key={item.uid}
           item={item}
           request={request}
-          note={countdown(item.startDate) ?? formatDate(item.startDate)}
+          note={countdown(item.startDate, item.daysUntil) ?? formatDate(item.startDate)}
         />
       ))}
     </DetailStrip>

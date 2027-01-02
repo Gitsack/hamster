@@ -56,8 +56,12 @@ SELECT k.key,e.id,coalesce(e.files,0),coalesce(e.total,0),
             WHEN 'authors' THEN d.book_id IN (SELECT b.id FROM books b WHERE b.author_id=e.id)
         END
         ORDER BY d.created_at DESC LIMIT 1),
-    mine.state
+    mine.state,
+    -- An unreleased film in the library, as in crates/movies/src/index.sql.
+    CASE WHEN NOT coalesce(m.has_file,false) AND coalesce(m.release_date>current_date,m.year>extract(year FROM current_date),false)
+        THEN jsonb_build_object('releaseDate',m.release_date,'year',m.year) END
 FROM keys k LEFT JOIN entry e ON e.key=k.key
+LEFT JOIN movies m ON $1='movies' AND m.id=e.id
 -- The same states as My requests. A request made from the library may carry its local ID.
 LEFT JOIN LATERAL (
     SELECT CASE

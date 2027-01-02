@@ -2,7 +2,9 @@
 -- the client folds neighbours into groups without splitting them by sort order.
 WITH missing(section,id,item_id,title,subtitle,art,"tmdbId",group_id,group_title,season,number,last_search_at) AS (
     SELECT 'movies',id,id,title,year::text,poster_url,tmdb_id,id,title,NULL::integer,NULL::integer,NULL::timestamptz FROM movies
+    -- Films known to be unreleased are upcoming, as in crates/movies/src/index.sql.
     WHERE (requested OR monitored) AND NOT has_file
+        AND NOT coalesce(release_date>current_date,year>extract(year FROM current_date),false)
     UNION ALL
     SELECT 'tvshows',t.id,e.id,t.title,concat('S',e.season_number,' E',e.episode_number,' · ',e.title),t.poster_url,t.tmdb_id,
         t.id,t.title,e.season_number,e.episode_number,e.last_search_at

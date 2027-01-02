@@ -6,8 +6,14 @@ export function distance(date?: string | null) {
   return (Date.parse(date?.slice(0, 10) ?? '') - day) / 86400000
 }
 
-export function countdown(date?: string | null) {
-  const days = distance(date)
+/** When an upcoming film is due. Some only have a year. */
+export function releaseLabel(item: { releaseDate?: string | null; year?: number | null }) {
+  return formatDate(item.releaseDate?.slice(0, 10)) || String(item.year ?? '')
+}
+
+/** Films bring their own `days` from the server, which also decides if they are upcoming. */
+export function countdown(date?: string | null, days?: number | null) {
+  days ??= distance(date)
   if (days === 0) return 'Today'
   if (days === 1) return 'Tomorrow'
   if (days > 30) return formatDate(date!.slice(0, 10))

@@ -4,6 +4,7 @@ import {
   monthGrid,
   calendarMatches,
   releaseStatus,
+  outToday,
   type Availability,
   type Status,
 } from './calendarDates'
@@ -59,14 +60,18 @@ type Release = {
   hasFile: boolean
   requested: boolean
   downloading: boolean
+  /** Only sent for films. */
+  upcoming?: boolean | null
+  daysUntil?: number | null
 }
 type Props = { request: Api; open: (section: Section, id: string) => void }
 
-function StatusLabel({ status }: { status: Status }) {
+function StatusLabel({ status, out }: { status: Status; out?: boolean }) {
   const { icon: Icon, label } = statuses[status]
   return (
     <span className="release-status" data-status={status}>
       <Icon /> {label}
+      {out && ' · Out today'}
     </span>
   )
 }
@@ -118,7 +123,7 @@ function ReleaseRow({ item, today, open, request }: { item: Release; today: stri
           <small>
             <Icon />
             {label}
-            <StatusLabel status={releaseStatus(item, today)} />
+            <StatusLabel status={releaseStatus(item, today)} out={outToday(item)} />
           </small>
           <strong>{item.title}</strong>
           {item.description && <span>{item.description}</span>}
@@ -358,6 +363,7 @@ export default function Calendar({ request, open, user }: Props & { user: User }
               const items = (byDay.get(day) ?? []).map((item) => ({
                 ...item,
                 status: releaseStatus(item, today),
+                out: outToday(item),
               }))
               const present = statusOrder.filter((s) => items.some((item) => item.status === s))
               const tip = items.length ? tips + day : undefined
@@ -389,7 +395,7 @@ export default function Calendar({ request, open, user }: Props & { user: User }
                         className="release-entry"
                         key={item.uid}
                         data-status={item.status}
-                        title={item.title + ' · ' + label}
+                        title={item.title + ' · ' + label + (item.out ? ' · Out today' : '')}
                       >
                         {index === 0 && item.art && <ReleaseArt item={item} />}
                         <Icon />
@@ -414,7 +420,7 @@ export default function Calendar({ request, open, user }: Props & { user: User }
                     <span className="release-tip" role="tooltip" id={tip} hidden={tipHidden}>
                       {items.map((item) => (
                         <span key={item.uid}>
-                          <span>{item.title}</span> <StatusLabel status={item.status} />
+                          <span>{item.title}</span> <StatusLabel status={item.status} out={item.out} />
                         </span>
                       ))}
                     </span>

@@ -309,7 +309,7 @@ export default function Missing({ context }: { context: Context }) {
       <p>
         {upgrades
           ? 'Followed movies and episodes whose file is below the cutoff of their quality profile.'
-          : 'Wanted titles without a file. Upcoming episodes appear after they air.'}
+          : 'Wanted titles without a file. Upcoming movies and episodes appear once they are released.'}
       </p>
       {(list.error || order.error) && (
         <p role="alert">

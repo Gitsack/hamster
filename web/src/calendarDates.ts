@@ -41,12 +41,25 @@ export function calendarMatches<
 export type Status = 'owned' | 'downloading' | 'missing' | 'upcoming' | 'unrequested'
 
 // Dates have no time, so a release due today is still upcoming rather than overdue.
+// Films carry the server's own answer, which counts them as released on the day.
 export function releaseStatus(
-  item: { startDate: string; hasFile: boolean; downloading?: boolean; requested?: boolean },
+  item: { startDate: string; hasFile: boolean; downloading?: boolean; requested?: boolean; upcoming?: boolean | null },
   today: string
 ): Status {
   if (item.downloading) return 'downloading'
   if (item.hasFile) return 'owned'
-  if (item.startDate >= today) return 'upcoming'
+  if (item.upcoming ?? item.startDate >= today) return 'upcoming'
   return item.requested ? 'missing' : 'unrequested'
+}
+
+/**
+ * A film released today that is not here yet is neither overdue nor upcoming. Say why.
+ * The day comes from the server, like `upcoming`. The browser may be a day off.
+ */
+export function outToday(
+  item: Parameters<typeof releaseStatus>[0] & { mediaType: string; daysUntil?: number | null }
+) {
+  return (
+    item.mediaType === 'movie' && item.daysUntil === 0 && !item.hasFile && !item.downloading
+  )
 }

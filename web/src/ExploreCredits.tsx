@@ -94,7 +94,7 @@ export function ExploreCredits({
                 {owned} of {items.length} on disk
               </span>
               <button aria-pressed={missing} onClick={() => toggle(!missing)}>
-                Missing only
+                {kind === 'movies' ? 'Not on disk' : 'Missing only'}
               </button>
             </div>
           )}

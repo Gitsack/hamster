@@ -73,7 +73,7 @@ def check_discovery(page):
     page.get_by_role('link',name='Under two hours').click()
     page.get_by_role('button',name='Surprise me').click()
     page.get_by_role('link',name='Test collection').click()
-    page.get_by_role('button',name='Missing only').click()
+    page.get_by_role('button',name='Not on disk').click()
     assert page.locator('.explore-grid .poster-open').count()==1
     page.get_by_role('button',name='Missing sequel',exact=True).click()
     page.get_by_role('link',name='Actor 0',exact=True).click()

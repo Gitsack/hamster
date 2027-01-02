@@ -1,19 +1,22 @@
 -- Count files, not entire artist discographies or author bibliographies.
+-- Films known to be unreleased are upcoming, as in crates/movies/src/index.sql.
 WITH shelves AS (
     SELECT 'movies' AS section, count(*) FILTER (WHERE has_file) AS owned,
-        count(*) FILTER (WHERE NOT has_file AND (requested OR monitored)) AS wanted, 0 AS creators FROM movies
+        count(*) FILTER (WHERE NOT has_file AND (requested OR monitored) AND NOT unreleased) AS wanted,
+        count(*) FILTER (WHERE NOT has_file AND (requested OR monitored) AND unreleased) AS upcoming, 0 AS creators
+    FROM (SELECT *,coalesce(release_date>current_date,year>extract(year FROM current_date),false) AS unreleased FROM movies) m
     UNION ALL
     SELECT 'tvshows', count(*) FILTER (WHERE has_file),
-        count(*) FILTER (WHERE requested AND NOT has_file AND (air_date IS NULL OR air_date <= current_date)),
+        count(*) FILTER (WHERE requested AND NOT has_file AND (air_date IS NULL OR air_date <= current_date)), 0,
         count(DISTINCT tv_show_id) FILTER (WHERE has_file)
     FROM episodes
     UNION ALL
-    SELECT 'books', count(*) FILTER (WHERE has_file), count(*) FILTER (WHERE requested AND NOT has_file),
+    SELECT 'books', count(*) FILTER (WHERE has_file), count(*) FILTER (WHERE requested AND NOT has_file), 0,
         count(DISTINCT author_id) FILTER (WHERE has_file)
     FROM books
     UNION ALL
     SELECT 'albums', count(*) FILTER (WHERE f.album_id IS NOT NULL),
-        count(*) FILTER (WHERE a.requested AND f.album_id IS NULL),
+        count(*) FILTER (WHERE a.requested AND f.album_id IS NULL), 0,
         count(DISTINCT artist_id) FILTER (WHERE f.album_id IS NOT NULL)
     FROM albums a LEFT JOIN (SELECT DISTINCT album_id FROM track_files) f ON f.album_id=a.id
 ), recent AS (
@@ -46,7 +49,7 @@ WITH shelves AS (
     LEFT JOIN books b ON i.section='books' AND b.id=i.id
 )
 SELECT json_build_object(
-    'shelves',(SELECT json_object_agg(section,json_build_object('owned',owned,'wanted',wanted,'creators',creators)) FROM shelves),
+    'shelves',(SELECT json_object_agg(section,json_build_object('owned',owned,'wanted',wanted,'upcoming',upcoming,'creators',creators)) FROM shelves),
     'recent',coalesce((SELECT json_agg(additions ORDER BY imported DESC) FROM additions WHERE title IS NOT NULL),'[]'),
     'clients',(SELECT count(*) FROM download_clients WHERE enabled),
     'indexers',(SELECT count(*) FROM indexers WHERE enabled),

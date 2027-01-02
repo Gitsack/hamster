@@ -141,6 +141,8 @@ export function asItem(section: Section, row: RecordData): LibraryItem {
     requested: !!row.requested,
     monitored: !!row.monitored,
     hasFile: !!row.hasFile,
+    upcoming: !!row.upcoming,
+    releaseDate: row.releaseDate ?? null,
     addedAt: row.addedAt ?? '',
   }
   if (section === 'tvshows' || section === 'albums') {
@@ -285,7 +287,10 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
   if (section === 'movies') fact('Status', enumLabel(data.status))
   if (section === 'movies' || section === 'tvshows') {
     const date = data.firstAired || data.releaseDate
-    if (date) fact(section === 'movies' ? 'Released' : 'First aired', formatDate(date.slice(0, 10)))
+    if (date) {
+      const label = section === 'tvshows' ? 'First aired' : data.upcoming ? 'Releases' : 'Released'
+      fact(label, formatDate(date.slice(0, 10)))
+    }
   }
   fact(
     'Quality profile',
@@ -325,6 +330,8 @@ export function asDetail(section: Section, data: RecordData, item?: LibraryItem)
     posterUrl: detail.posterUrl ?? base.posterUrl,
     requested: data.requested ?? base.requested,
     monitored: data.monitored ?? base.monitored,
+    upcoming: detail.upcoming,
+    releaseDate: detail.releaseDate ?? base.releaseDate,
     rating: detail.rating ?? base.rating,
     genres: detail.genres.length ? detail.genres : base.genres,
     creator: detail.creator ?? base.creator,

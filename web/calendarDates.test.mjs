@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { key, monthGrid, calendarMatches, releaseStatus } from './src/calendarDates.ts'
+import { key, monthGrid, calendarMatches, outToday, releaseStatus } from './src/calendarDates.ts'
 
 test('calendar grid contains complete local weeks across leap years and year boundaries', () => {
   const leap = monthGrid(new Date(2024, 1, 29))
@@ -39,4 +39,52 @@ test('calendar status separates overdue requests from upcoming and unrequested r
   assert.equal(status('2024-04-01'), 'upcoming')
   assert.equal(status('2024-04-01', { hasFile: true }), 'owned')
   assert.equal(status('2024-03-14', { hasFile: true, downloading: true }), 'downloading')
+})
+test('films follow the server, and one released today says so', () => {
+  const film = (more) => ({
+    mediaType: 'movie',
+    startDate: '2024-03-15',
+    hasFile: false,
+    upcoming: false,
+    daysUntil: 0,
+    ...more,
+  })
+  const status = (more) => releaseStatus(film(more), '2024-03-15')
+  const out = (more) => outToday(film(more))
+  assert.equal(status({ requested: true }), 'missing')
+  assert.equal(status({}), 'unrequested')
+  assert.ok(out({ requested: true }) && out({}))
+  assert.equal(status({ startDate: '2024-03-16', upcoming: true }), 'upcoming')
+  assert.equal(status({ startDate: '2024-03-16', hasFile: true }), 'owned')
+  // Files, transfers, other days and other media keep their plain status.
+  for (const more of [
+    { hasFile: true },
+    { downloading: true },
+    { startDate: '2024-03-14', daysUntil: -1 },
+    { startDate: '2024-03-16', daysUntil: 1, upcoming: true },
+    { mediaType: 'album', upcoming: null, daysUntil: null },
+  ])
+    assert.equal(out(more), false)
+  assert.equal(status({ mediaType: 'album', upcoming: null }), 'upcoming')
+})
+test('a film agrees with itself when the browser is a day behind or ahead of the server', () => {
+  // The server is on the 15th.
+  const film = (startDate, daysUntil) => ({
+    mediaType: 'movie',
+    startDate,
+    hasFile: false,
+    requested: true,
+    upcoming: daysUntil > 0,
+    daysUntil,
+  })
+  for (const browser of ['2024-03-14', '2024-03-15', '2024-03-16']) {
+    const read = (item) => [releaseStatus(item, browser), outToday(item)]
+    assert.deepEqual(read(film('2024-03-14', -1)), ['missing', false], browser)
+    assert.deepEqual(read(film('2024-03-15', 0)), ['missing', true], browser)
+    assert.deepEqual(read(film('2024-03-16', 1)), ['upcoming', false], browser)
+  }
+  // Other media still follow the browser's day.
+  const book = { mediaType: 'book', startDate: '2024-03-15', hasFile: false, requested: true }
+  assert.equal(releaseStatus(book, '2024-03-14'), 'upcoming')
+  assert.equal(releaseStatus(book, '2024-03-16'), 'missing')
 })

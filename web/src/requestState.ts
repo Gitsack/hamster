@@ -11,6 +11,8 @@ export type Entry = {
   total: number
   /** Only sent to members. Null when they have not asked for the title. */
   request?: Asked | null
+  /** A film in the library that is not released yet, and when it is due. */
+  upcoming?: { releaseDate: string | null; year: number | null }
 }
 
 /** What approvals cover. Artists and authors arrive with an album or book. */
@@ -29,22 +31,42 @@ const labels: Record<Status, string> = {
   downloading: 'Downloading',
   missing: 'Missing',
 }
+/** Everything the badges show, for names read aloud. */
+export function statusText(entry?: Entry) {
+  const asked = openRequest(entry)
+  const text = [statusLabel(entry), isUpcoming(entry) && asked && requestLabel(asked)]
+  return text.filter(Boolean).join(' · ') || undefined
+}
+export function requestLabel(asked: Asked | 'requested') {
+  return asked === 'requested' ? labels.requested : askedLabels[asked]
+}
 export const askedLabels: Record<Asked, string> = {
   pending: 'Awaiting approval',
   approved: 'Approved',
   declined: 'Declined',
 }
 
+/** Files and transfers say more than a release date. */
+export function isUpcoming(entry?: Entry) {
+  return !!entry?.upcoming && (entry.status === 'requested' || entry.status === 'missing')
+}
+
 /** The request answers more than Requested or Missing would, but never hides files or a transfer. */
 export function statusLabel(entry?: Entry) {
   if (!entry) return
+  if (isUpcoming(entry)) return 'Upcoming'
   return entry.request && (entry.status === 'requested' || entry.status === 'missing')
     ? askedLabels[entry.request]
     : labels[entry.status]
 }
 
-/** An open request next to what is already on disk, such as a show with missing seasons. */
-export function openRequest(entry?: Entry) {
+/**
+ * The request next to another state: a show with missing seasons, or a film that is not
+ * out yet. For a film this also says that the library wants it, whoever asked.
+ */
+export function openRequest(entry?: Entry): Asked | 'requested' | undefined {
+  if (isUpcoming(entry))
+    return entry?.request ?? (entry?.status === 'requested' ? 'requested' : undefined)
   return entry?.status === 'partial' && entry.request ? entry.request : undefined
 }
 

@@ -35,7 +35,8 @@ pub(super) fn label(files: i32, total: i32, wanted: bool, downloading: bool) -> 
     }
 }
 
-/// Key, entry, files on disk, files expected, wanted, transfer, and the member's own request.
+/// Key, entry, files on disk, files expected, wanted, transfer, the member's own request, and
+/// when an unreleased film is due.
 type Row = (
     String,
     Option<Uuid>,
@@ -44,6 +45,7 @@ type Row = (
     bool,
     Option<Uuid>,
     Option<String>,
+    Option<Value>,
 );
 
 pub(super) async fn lookup(
@@ -71,7 +73,7 @@ pub(super) async fn lookup(
         .await
         .map_err(db)?;
     let mut items = serde_json::Map::new();
-    for (key, id, files, total, wanted, download, request) in rows {
+    for (key, id, files, total, wanted, download, request, upcoming) in rows {
         if id.is_none() && !wanted && request.is_none() {
             continue;
         }
@@ -79,6 +81,10 @@ pub(super) async fn lookup(
         let transfer = download.filter(|_| user.is_admin || request.is_some());
         let mut item = json!({"status":label(files,total,wanted,download.is_some()),"libraryId":id,
                 "downloadId":transfer,"files":files,"total":total});
+        // Beside the status, which still says whether the film was asked for.
+        if let Some(due) = upcoming {
+            item["upcoming"] = due;
+        }
         if !user.is_admin {
             item["request"] = json!(request);
         }

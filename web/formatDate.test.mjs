@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 // West of Greenwich, where reading a calendar day as UTC shows the day before.
 process.env.TZ = 'America/Los_Angeles'
 const { formatDate } = await import('./src/formatDate.ts')
-const { countdown } = await import('./src/releaseDay.ts')
+const { countdown, releaseLabel } = await import('./src/releaseDay.ts')
 const { asDetail } = await import('./src/catalog.ts')
 const { enumLabel } = await import('./src/labels.ts')
 
@@ -53,6 +53,16 @@ test('every library date shares the short format', () => {
   assert.equal(show.rows[0].meta, short(2019, 8, 1))
 })
 
+test('an upcoming film shows its date, or its year without one', () => {
+  assert.equal(releaseLabel({ releaseDate: '2999-03-02', year: 2999 }), short(2999, 2, 2))
+  assert.equal(releaseLabel({ releaseDate: null, year: 2999 }), '2999')
+  assert.equal(releaseLabel({}), '')
+  const film = { id: '1', title: 'Far', releaseDate: '2999-03-02' }
+  const facts = (upcoming) => asDetail('movies', { ...film, upcoming }).facts
+  assert.deepEqual(facts(true), [{ label: 'Releases', value: short(2999, 2, 2) }])
+  assert.deepEqual(facts(false), [{ label: 'Released', value: short(2999, 2, 2) }])
+})
+
 test('stored values read as words', () => {
   assert.equal(enumLabel('album'), 'Album')
   assert.equal(enumLabel('ep'), 'EP')
@@ -61,4 +71,21 @@ test('stored values read as words', () => {
   assert.equal(enumLabel(null), '')
   const album = asDetail('albums', { id: '1', albumType: 'album' })
   assert.deepEqual(album.facts, [{ label: 'Release', value: 'Album' }])
+})
+
+test('films count down on the server clock around midnight, in both directions', (t) => {
+  // It is 23:30 on March 14 here, and the server is already on March 15.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2024, 2, 14, 23, 30) })
+  assert.equal(countdown('2024-03-15'), 'Tomorrow')
+  assert.equal(countdown('2024-03-15', 0), 'Today')
+  assert.equal(countdown('2024-03-16', 1), 'Tomorrow')
+  assert.equal(countdown('2024-03-14', -1), undefined)
+  // It is 00:30 on March 16 here, and the server is still on March 15.
+  t.mock.timers.setTime(new Date(2024, 2, 16, 0, 30).getTime())
+  assert.equal(countdown('2024-03-16'), 'Today')
+  assert.equal(countdown('2024-03-15', 0), 'Today')
+  assert.equal(countdown('2024-03-16', 1), 'Tomorrow')
+  assert.equal(countdown('2024-03-18', 3), 'In 3 days')
+  // Other media send no day count.
+  assert.equal(countdown('2024-03-17', null), 'Tomorrow')
 })

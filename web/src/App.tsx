@@ -62,6 +62,7 @@ import SimilarTitles from './Related'
 import { SettingsFinder } from './SettingsFinder'
 import { TabBar } from './TabBar'
 import { Availability } from './Availability'
+import { releaseLabel } from './releaseDay'
 import { settingsArea, settingsGroups, titleFor } from './Settings'
 import { ToolPage, ItemFiles, ItemTags, EditionActions } from './Tools'
 import { pageHref, pages, type Page } from './navigation'
@@ -665,7 +666,7 @@ function Details({
           status={
             !isCreator(section) && (
               <>
-                {(!transfer || data.hasFile) && <Availability movie={data} />}
+                {(!transfer || data.hasFile) && <Availability movie={data} dated />}
                 {transfer && <TransferStatus transfer={transfer} title={data.title} />}
               </>
             )
@@ -1000,7 +1001,7 @@ function LibraryCard({
     ? movie.progress
     : [
         movie.subtitle,
-        movie.year,
+        movie.upcoming ? releaseLabel(movie) : movie.year,
         duration(movie.runtime),
         movie.seasonCount
           ? movie.seasonCount + ' season' + (movie.seasonCount === 1 ? '' : 's')
@@ -1088,6 +1089,7 @@ type Group =
   | 'Available'
   | 'Partial'
   | 'Missing'
+  | 'Upcoming'
   | 'Monitored'
   | 'Unmonitored'
   | 'Requested'
@@ -1100,7 +1102,8 @@ const groups: Record<
   Downloading: (movie, transfers) => transfers.has(movie.id),
   Available: (movie) => movie.hasFile && !movie.partial,
   Partial: (movie) => !!movie.partial,
-  Missing: (movie) => !movie.hasFile && !movie.partial,
+  Missing: (movie) => !movie.hasFile && !movie.partial && !movie.upcoming,
+  Upcoming: (movie) => !!movie.upcoming,
   Monitored: (movie) => movie.monitored,
   Unmonitored: (movie) => !movie.monitored,
   Requested: (movie) => movie.requested,
@@ -1326,6 +1329,8 @@ function Collection({
       : ['All', 'Available', 'Missing', 'Requested']
     if (section === 'tvshows' || section === 'albums') keys.splice(2, 0, 'Partial')
     if (watch || group === 'Unwatched') keys.splice(keys.indexOf('Missing'), 0, 'Unwatched')
+    if (group === 'Upcoming' || matches.some((movie) => movie.upcoming))
+      keys.splice(keys.indexOf('Missing') + 1, 0, 'Upcoming')
     if (transfers.size || group === 'Downloading') keys.push('Downloading')
     return keys.map((name) => ({
       name,

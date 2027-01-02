@@ -602,6 +602,7 @@ function Catalog({
             </button>
             <div className="discover-state">
               <StatusBadge entry={state} />
+              <RequestBadge entry={state} />
               <StatusAction
                 section={kind}
                 title={hit.title}

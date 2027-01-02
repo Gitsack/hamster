@@ -218,6 +218,19 @@
 .library-collection .grid .availability.missing {
   color: #ffd596;
 }
+.library-collection .grid .availability.upcoming {
+  color: #d5c8ff;
+}
+/* The word says more than a clock would. Compact covers only have room for the icon. */
+.library-collection .grid:not(.compact) .availability.upcoming span {
+  position: static;
+  clip-path: none;
+  width: auto;
+  height: auto;
+}
+.library-collection .grid:not(.compact) .availability.upcoming svg {
+  display: none;
+}
 .library-collection .grid .score {
   color: white;
 }
@@ -329,6 +342,11 @@
   .library-collection .grid .library-caption {
     padding: 9px;
   }
+  /* Leaves room for a rating on the same cover at 320px. */
+  .library-collection .grid .availability.upcoming {
+    font-size: 11px;
+    padding-inline: 4px;
+  }
   .library-collection .list .movie {
     grid-template-columns: 44px minmax(0, 1fr) auto;
     gap: 10px;
@@ -337,7 +355,7 @@
   .library-collection .list .library-score {
     display: none;
   }
-  .library-collection .list .availability span {
+  .library-collection .list .availability:not(.upcoming) span {
     position: absolute;
     clip-path: inset(50%);
     width: 1px;

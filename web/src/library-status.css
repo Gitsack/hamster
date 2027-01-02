@@ -35,6 +35,9 @@
 .library-status[data-status='partial'] {
   --tone: oklch(0.56 0.12 70);
 }
+.library-status[data-status='upcoming'] {
+  --tone: oklch(0.5 0.17 285);
+}
 .library-status[data-status='declined'] {
   --tone: oklch(0.5 0.02 285.938);
 }
@@ -90,6 +93,10 @@ a.library-status:is(:hover, :focus-visible) {
   height: 28px;
   padding: 0;
   font-size: 0;
+}
+/* A film that is not out yet keeps its request in a second badge below. */
+.poster-tile .library-status + .library-status {
+  top: 40px;
 }
 .poster-tile .library-status svg {
   width: 14px;

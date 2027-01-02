@@ -97,6 +97,14 @@ body:has(.player) .bulk-bar {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+/* Why Find matches is off. Empty, it leaves the layout but stays announced. */
+.bulk-bar > .bulk-reason {
+  color: var(--dim);
+  text-align: end;
+}
+.bulk-bar > .bulk-reason:empty {
+  position: absolute;
+}
 .bulk-bar button:disabled {
   cursor: default;
 }
@@ -121,6 +129,13 @@ body:has(.player) .bulk-bar {
   .bulk-bar > p {
     flex-basis: 100%;
   }
+  /* Takes the room left beside the button, on two lines if it must. */
+  .bulk-bar > .bulk-reason {
+    flex: 1 1 100px;
+    align-self: center;
+    line-height: 1.35;
+    text-align: start;
+  }
 }
 .bulk-actions small {
   color: var(--dim);
@@ -134,6 +149,9 @@ body:has(.player) .bulk-bar {
   }
   .bulk-bar > :is(.bulk-count, p) {
     padding-left: 8px;
+  }
+  .bulk-bar > .bulk-reason {
+    padding-right: 8px;
   }
   .bulk-actions {
     display: grid;
