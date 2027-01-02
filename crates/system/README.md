@@ -11,6 +11,15 @@ The Rust download monitor runs when both `HAMSTER_WRITABLE=1` and `HAMSTER_JOBS=
 3. In writable mode open **Server → System → Create backup**. Only one backup can run at a time per process. Downloads serve only the Rust server's custom-format archives. Media files and environment configuration are separate. Manual archives remain until an operator removes them.
 4. Protect the archives as credentials. Store an encrypted copy separately. Test restores before relying on a backup.
 
+## Cleared reading positions
+
+Clearing the place in an EPUB deletes the place. The account keeps the ID of the file and the time of the clearing, so that a save delayed on another device does not restore it. No other member or administrator sees this in Hamster. It is removed:
+
+- by the next saved playback or reading position of that account after 30 days, or after the file left the library. An account that is no longer used keeps it until then.
+- with the account.
+
+Database archives contain these entries like the rest of the account, and keep them until the archive is deleted. Whoever can open an archive can match the ID to a title. Delete archives you no longer need. Restoring an archive also restores the reading positions of its time, and forgets later clearings.
+
 ## Offline restore drill
 
 Use a trusted archive on an isolated PostgreSQL instance disconnected from the running app. The example uses a fresh database and the operator's configured PostgreSQL connection. Verify the destination host first and use a database name that does not exist. Stop on any error.

@@ -30,6 +30,7 @@ class EpubLibrary:
         self.marks = []
         self.next = []
         self.saves = 0
+        self.cleared = None
 
     def read(self, path):
         return self.texts.get(path) or (FIXTURE / path).read_text()
@@ -38,6 +39,10 @@ class EpubLibrary:
         file = dict(id=FILE, path='Mara Lind/The Quiet Harbour.epub', size=14000, format='EPUB')
         return dict(id=BOOK, kind='book', title=TITLE, authorId=BOOK, authorName='Mara Lind',
                     hasFile=True, requested=False, file=file, bookFile=file)
+
+    def clear(self):
+        """What removing the position on another device does."""
+        self.cleared, self.marks = datetime.now(timezone.utc), []
 
     def handle(self, route):
         path = unquote(urlsplit(route.request.url).path).removeprefix('/api/v1/')
@@ -56,6 +61,11 @@ class EpubLibrary:
             mark = route.request.post_data_json
             self.saves += 1
             assert (mark['kind'], mark['id'], mark['transcode']) == ('book', FILE, False), mark
+            if self.cleared and mark.get('known', self.cleared.isoformat()) != self.cleared.isoformat():
+                age = (datetime.now(timezone.utc) - self.cleared).total_seconds() * 1000
+                return route.fulfill(status=409, json=dict(error='Cleared', cleared=self.cleared.isoformat(), age=age))
+            if not mark['start'] and not mark.get('place'):
+                self.clear()
             self.marks = [dict(id=FILE, kind='book', item=BOOK, title=TITLE, subtitle='Mara Lind',
                 section='books', at=datetime.now(timezone.utc).isoformat(), transcode=False, start=mark['start'],
                 duration=mark['duration'], place=mark['place'])] if mark['start'] else []

@@ -5,6 +5,7 @@ import { CatalogCover } from './CatalogCover'
 import { DetailStrip } from './DetailStrip'
 import Subtitles from './Subtitles'
 import { browserProbe, decodable } from './playable'
+import { ApiError } from './apiError'
 import { isRemoteArtwork } from './artwork'
 import { chapterAt, chapterEnded, nextChapter, previousChapter } from './chapters'
 import { clock } from './clock'
@@ -67,6 +68,8 @@ type Bookmark = {
   transcode: boolean
   updated: number
   place?: string
+  /** The server has had this place in an EPUB. Once it no longer does, it was removed elsewhere. */
+  synced?: boolean
 }
 const retention = 30 * 24 * 60 * 60 * 1000
 const validPath = (src: string) =>
@@ -89,7 +92,8 @@ function historyFor(
     start: number,
     transcode: boolean,
     duration?: number,
-    place?: string
+    place?: string,
+    turned?: number
   ) => void
 ) {
   const key = 'hamster.playback.v1.' + userId
@@ -186,10 +190,35 @@ function historyFor(
       recent = recent.filter((b) => b.src !== src)
       save()
     },
+    /** The server never drops a place in an EPUB by itself, so follow what it says. */
+    reconcile(positions: Position[]) {
+      const before = JSON.stringify(recent)
+      recent = recent.flatMap((b) => {
+        if (!b.place) return b
+        const position = positions.find((p) => playbackPath(p) === b.src)
+        if (!position) return b.synced ? [] : b
+        const synced = position.place === b.place || Date.parse(position.at) >= b.updated
+        return synced ? { ...b, synced } : b
+      })
+      if (JSON.stringify(recent) !== before) save()
+    },
+    /** The server refused this place, because it was cleared after the reader got there. */
+    drop(src: string, place?: string) {
+      recent = recent.filter((b) => b.src !== src || b.place !== place)
+      save()
+    },
     played(src: string) {
       held.delete(src)
     },
-    mark(src: string, start: number, transcode: boolean, total = 0, ended = false, place?: string) {
+    mark(
+      src: string,
+      start: number,
+      transcode: boolean,
+      total = 0,
+      ended = false,
+      place?: string,
+      turned?: number
+    ) {
       if (!validPath(src) || !Number.isFinite(start) || (!ended && start < 1)) return
       if (held.has(src)) return
       // The server applies the same rule to mark a movie or episode as watched.
@@ -199,7 +228,7 @@ function historyFor(
       if (!finished) recent.unshift({ src, start, transcode, updated: Date.now(), place })
       recent = recent.slice(0, 50)
       // A file that breaks off early is over, but it was not watched.
-      publish(src, finished && !watched ? 0 : start, transcode, total || undefined, place)
+      publish(src, finished && !watched ? 0 : start, transcode, total || undefined, place, turned)
       // Finishing a book must not drop a queue of music.
       if (finished && saved?.tracks.at(-1)?.src === src && saved.index === saved.tracks.length - 1)
         saved = undefined
@@ -222,6 +251,8 @@ const Commands = createContext<{
   findPosition: (src: string) => Bookmark | undefined
   /** False while the server's positions are still on their way. */
   positionsReady: boolean
+  /** Drops the position on this device and shows that everywhere. */
+  forget: (src: string) => void
   play: (queue: Queue) => void
   append?: (track: Track) => void
 } | null>(null)
@@ -243,39 +274,59 @@ export function Playback({
   const cache = useQueryClient()
   const send = useRef(sync)
   send.current = sync
+  const [, redraw] = useState(0)
   const [journal] = useState(() => {
     // Coalesce slow writes, retaining the final position after pause or completion.
     const pending = new Map<
       string,
-      { start: number; transcode: boolean; duration?: number; place?: string }
+      { start: number; transcode: boolean; duration?: number; place?: string; turned?: number }
     >()
+    // Clearings of a place in an EPUB on any device, as this one heard of them. A page turned
+    // before that must not bring the place back, however late its save arrives.
+    const clearings = new Map<string, { id: string; at: number }>()
     let writing = false
     async function flush() {
       writing = true
       while (pending.size) {
-        const [src, mark] = pending.entries().next().value!
+        const [src, { turned, ...mark }] = pending.entries().next().value!
         pending.delete(src)
+        // The server forgets clearings after as long, so it could no longer tell. The place stays
+        // on this device.
+        if (turned && Date.now() - turned >= retention) continue
+        const clearing = clearings.get(src)
+        if (turned && clearing && turned <= clearing.at) {
+          journal.drop(src, mark.place)
+          redraw((n) => n + 1)
+          continue
+        }
+        const known = turned ? { known: clearing?.id ?? '' } : {}
         const [, , , , kind, id] = src.split('/')
         try {
           if (send.current) {
-            await send.current('user/resume', { userId, kind, id, ...mark }, undefined, 'PUT')
+            await send.current('user/resume', { userId, kind, id, ...mark, ...known }, undefined, 'PUT')
             const watched = !!mark.duration && mark.start >= mark.duration * 0.9
             // Only a finished episode changes what comes next.
             void cache.invalidateQueries({ queryKey: ['resume', userId], exact: !watched })
             if (watched)
               void cache.invalidateQueries({ queryKey: ['watched', userId] })
           }
-        } catch {
+        } catch (error) {
           /* Local history works when the server is unreachable. */
+          if (!turned || !(error instanceof ApiError) || error.status !== 409) continue
+          const { cleared, age } = error.body as { cleared: string; age: number }
+          clearings.set(src, { id: cleared, at: Date.now() - age })
+          // Judge it again, unless the reader has moved on.
+          if (!pending.has(src)) pending.set(src, { turned, ...mark })
         }
       }
       writing = false
     }
-    return historyFor(userId, (src, start, transcode, duration, place) => {
+    const journal = historyFor(userId, (src, start, transcode, duration, place, turned) => {
       if (!send.current || !/\/[0-9a-f-]{36}$/i.test(src)) return
-      pending.set(src, { start, transcode, duration, place })
+      pending.set(src, { start, transcode, duration, place, turned })
       if (!writing) void flush()
     })
+    return journal
   })
   const [restore, setRestore] = useState(journal.saved)
   const { data: positions, isError: unknownPositions } = useQuery({
@@ -286,7 +337,15 @@ export function Playback({
   function findPosition(src: string) {
     const local = journal.find(src)
     const position = positions?.find((p) => src === playbackPath(p))
+    if (positions && !position && local?.synced) return
     return position ? newer(src, position, local) : local
+  }
+  useEffect(() => {
+    if (positions) journal.reconcile(positions)
+  }, [positions, journal])
+  function forget(src: string) {
+    journal.remove(src)
+    redraw((n) => n + 1)
   }
   const [queue, setQueue] = useState<Queue>()
   const [minimized, setMinimized] = useState(false)
@@ -324,6 +383,7 @@ export function Playback({
         play,
         journal,
         findPosition,
+        forget,
         positionsReady: !sync || !!positions || unknownPositions,
         append: queue ? append : undefined,
       }}
@@ -577,6 +637,64 @@ export function ReadButton({
   )
 }
 
+/** Starts an EPUB over. The only way to drop its place once it has left Continue playing. */
+export function ClearPlace({
+  context: { request, user },
+  file,
+  title,
+  cleared,
+}: {
+  context: Context
+  file: string
+  title: string
+  cleared: () => void
+}) {
+  const { findPosition, forget } = useContext(Commands)!
+  const cache = useQueryClient()
+  const busy = useRef(false)
+  const [error, setError] = useState(false)
+  const src = readerPath(file)
+  const mark = findPosition(src)
+  if (!mark?.place) return null
+  async function clear() {
+    if (
+      busy.current ||
+      !window.confirm(
+        `Clear your reading position in “${title}”? You are at ${bookPlace(mark!)}. ` +
+          'It will open from the beginning on all your devices. The book stays in the library.'
+      )
+    )
+      return
+    busy.current = true
+    setError(false)
+    try {
+      await request(
+        'user/resume',
+        { userId: user.id, kind: 'book', id: file, start: 0, transcode: false },
+        undefined,
+        'PUT'
+      )
+      // Moves the focus before this button goes.
+      cleared()
+      forget(src)
+      await cache.invalidateQueries({ queryKey: ['resume', user.id] })
+    } catch {
+      setError(true)
+    } finally {
+      busy.current = false
+    }
+  }
+  return (
+    <>
+      <button onClick={() => void clear()}>
+        <RotateCcw />
+        Clear reading position
+      </button>
+      {error && <p role="alert">Couldn’t clear the reading position. Try again.</p>}
+    </>
+  )
+}
+
 /** The page of a comic or PDF, or how much of an EPUB has been read. */
 const bookPlace = (mark: Pick<Bookmark, 'start' | 'place'>) =>
   mark.place ? Math.round(mark.start) + '%' : 'page ' + mark.start
@@ -600,9 +718,9 @@ export function useBookmark(file: string) {
     page: mark?.place ? undefined : mark?.start,
     place: mark?.place,
     /** The same for an EPUB, whose pages depend on the screen and the text size. */
-    savePlace: (percent: number, place: string, ended: boolean) => {
+    savePlace: (percent: number, place: string, ended: boolean, turned: number) => {
       journal.played(src)
-      journal.mark(src, percent, false, 100, ended, place)
+      journal.mark(src, percent, false, 100, ended, place, turned)
     },
     // The first and the last page leave nothing to continue.
     save: (page: number, total: number) => {
@@ -1254,7 +1372,7 @@ export type Position = {
   show?: string | null
   seasonNumber?: number | null
   episodeNumber?: number | null
-  /** The show was removed from the dashboard after this position was saved. */
+  /** Left off the dashboard: its show was removed there, or the place in an EPUB is too old. */
   hidden?: boolean
   /** Set for EPUBs, whose start is a percentage. */
   place?: string

@@ -3,7 +3,7 @@ import { fileSize } from './FileRow'
 import { useQueryClient } from '@tanstack/react-query'
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { ReleaseDialog } from './ReleaseDialog'
-import { PlayAll } from './Player'
+import { ClearPlace, PlayAll } from './Player'
 import { reportsPath } from './ReportProblem'
 import { TvRemoval } from './TvRemoval'
 import {
@@ -335,9 +335,14 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
   const props = { request, writable, item, section, refresh }
   const menuId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
   const [loaded, setLoaded] = useState(false)
+  const [notice, setNotice] = useState('')
   return (
     <>
+      <span className="sr" role="status">
+        {notice}
+      </span>
       <button
         className="detail-icon more-actions"
         aria-label="More actions"
@@ -349,6 +354,7 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
       </button>
       <div
         className="item-tools"
+        ref={menu}
         id={menuId}
         popover="auto"
         role="group"
@@ -356,6 +362,7 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
         onBeforeToggle={(e) => {
           if (e.newState !== 'open') return
           setLoaded(true)
+          setNotice('')
           const rect = trigger.current!.getBoundingClientRect()
           const above = rect.bottom > innerHeight - 310 && rect.top > innerHeight - rect.bottom
           const menu = e.currentTarget.style
@@ -382,6 +389,18 @@ function ItemTools({ context, item, section, releases }: ItemProps & { releases?
               section={section}
             />
           </Suspense>
+        )}
+        {writable && section === 'books' && item.readerFile && (
+          <ClearPlace
+            context={context}
+            file={item.readerFile}
+            title={item.title}
+            cleared={() => {
+              menu.current?.hidePopover()
+              trigger.current?.focus()
+              setNotice('Reading position cleared')
+            }}
+          />
         )}
         {manage && (
           <button aria-haspopup="dialog" onClick={() => setEditing(true)}>

@@ -3,11 +3,12 @@ use axum::{
     Extension, Json, Router,
     extract::{Query, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
 };
 use hamster_auth::User;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
@@ -15,7 +16,7 @@ pub fn router() -> Router<PgPool> {
     Router::new()
         .route("/finder", get(find))
         .route("/tonight", get(tonight))
-        .route("/user/resume", get(resume).put(bookmark))
+        .route("/user/resume", get(resume).put(save))
         .route("/user/next", get(next))
 }
 
@@ -86,6 +87,9 @@ pub(crate) struct Mark {
     transcode: bool,
     /// Where the text of an EPUB continues: chapter and character, such as `3:1204`.
     place: Option<String>,
+    /// The last clearing of this place the reader has heard of, or empty. When there was another
+    /// one, the answer is 409 with that clearing and its age, and nothing is saved.
+    known: Option<String>,
     /// Also take the show of an episode off the dashboard until it is watched again.
     #[serde(default)]
     pub(crate) hide: bool,
@@ -98,9 +102,36 @@ fn valid_place(place: &str) -> bool {
         .is_some_and(|(chapter, character)| number(chapter) && number(character))
 }
 
+async fn save(
+    State(pool): State<PgPool>,
+    Extension(user): Extension<User>,
+    Json(mark): Json<Mark>,
+) -> Result<Response, StatusCode> {
+    let (account, file) = (user.id, mark.id);
+    let saved = bookmark(State(pool.clone()), Extension(user), Json(mark)).await;
+    if saved != Err(StatusCode::CONFLICT) {
+        return saved.map(IntoResponse::into_response);
+    }
+    // An age, because the clock of the reader may be off.
+    let (cleared, age): (String, f64) = sqlx::query_as(
+        "SELECT c,(extract(epoch FROM clock_timestamp()-c::timestamptz)*1000)::float8
+         FROM (SELECT preferences->'clearedPlaces'->>$2::uuid::text c FROM users WHERE id=$1) u WHERE c IS NOT NULL",
+    )
+    .bind(account)
+    .bind(file)
+    .fetch_one(&pool)
+    .await
+    .map_err(problem)?;
+    let body =
+        json!({"error": "This reading position was cleared.", "cleared": cleared, "age": age});
+    Ok((StatusCode::CONFLICT, Json(body)).into_response())
+}
+
 // Serialize a user's changes in one UPDATE, retaining at most 50 recent
-// positions. A zero position removes the entry, and so does finishing a movie or
-// episode, which marks it as watched. Never accept a URL or title.
+// positions. The place in an EPUB stays until it is removed, the book is finished
+// or its file is gone; resume.sql keeps old ones off the dashboard. A zero position
+// removes the entry, and so does finishing a movie or episode, which marks it as
+// watched. Never accept a URL or title.
 pub(crate) async fn bookmark(
     State(pool): State<PgPool>,
     Extension(user): Extension<User>,
@@ -118,6 +149,7 @@ pub(crate) async fn bookmark(
             .place
             .as_deref()
             .is_some_and(|place| mark.kind != "book" || !valid_place(place))
+        || mark.known.as_ref().is_some_and(|known| known.len() > 64)
         || (mark.hide && mark.start > 0.)
     {
         return Err(StatusCode::BAD_REQUEST);
@@ -146,24 +178,60 @@ pub(crate) async fn bookmark(
             .await
             .map_err(problem)?;
     }
-    sqlx::query("UPDATE users u SET preferences=jsonb_set(coalesce(preferences,'{}'),'{resume}',coalesce((
+    // Readers send their place along when they finish a book. Without one it is cleared by hand.
+    let cleared = mark.kind == "book" && mark.start == 0. && mark.place.is_none();
+    note_clearings(&mut tx, user.id, cleared.then_some(mark.id)).await?;
+    let saved = sqlx::query("UPDATE users u SET preferences=jsonb_set(coalesce(preferences,'{}'),'{resume}',coalesce((
         SELECT jsonb_agg(entry ORDER BY stamp DESC) FROM (
-            SELECT x AS entry,(x->>'at')::timestamptz AS stamp FROM jsonb_array_elements(coalesce(u.preferences->'resume','[]')) x
-              WHERE x->>'id'<>$2::uuid::text AND (x->>'at')::timestamptz>now()-interval '30 days'
-            UNION ALL
-            SELECT jsonb_strip_nulls(jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'duration',$6::float8,'place',$7::text,'at',now())),now()
-              WHERE $4>0
-            ORDER BY stamp DESC LIMIT 50
-        ) r
-    ),'[]')) WHERE u.id=$1")
+            SELECT entry,stamp,row_number() OVER (ORDER BY stamp DESC) AS n FROM (
+                SELECT x AS entry,(x->>'at')::timestamptz AS stamp FROM jsonb_array_elements(coalesce(u.preferences->'resume','[]')) x
+                  WHERE x->>'id'<>$2::uuid::text
+                UNION ALL
+                SELECT jsonb_strip_nulls(jsonb_build_object('id',$2::uuid,'kind',$3::text,'start',$4::float8,'transcode',$5::boolean,'duration',$6::float8,'place',$7::text,'at',now())),now()
+                  WHERE $4>0
+            ) a
+        ) r WHERE (n<=50 AND stamp>now()-interval '30 days')
+            OR (entry ? 'place' AND EXISTS(SELECT FROM book_files f WHERE f.id::text=entry->>'id'))
+    ),'[]')) WHERE u.id=$1 AND ($8::text IS NULL OR coalesce(u.preferences->'clearedPlaces'->>$2::uuid::text,$8)=$8)")
     .bind(user.id).bind(mark.id).bind(mark.kind).bind(if finished { 0. } else { mark.start }).bind(mark.transcode)
-    .bind(mark.duration.filter(|d| *d > 0.)).bind(mark.place)
+    .bind(mark.duration.filter(|d| *d > 0.)).bind(mark.place).bind(&mark.known)
     .execute(&mut *tx).await.map_err(problem)?;
+    if mark.known.is_some() && saved.rows_affected() == 0 {
+        return Err(StatusCode::CONFLICT);
+    }
     if mark.hide && episode {
         hide_show(&mut tx, user.id, mark.id).await?;
     }
     tx.commit().await.map_err(problem)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// Another device may still have the book open, or a save on its way, even the first one.
+// Remember when an EPUB was cleared, so that only pages turned after that count. Each save
+// also forgets what is older than 30 days, as the reader does not send older pages, and
+// what belonged to a file that is gone.
+async fn note_clearings(
+    conn: &mut PgConnection,
+    user: Uuid,
+    cleared: Option<Uuid>,
+) -> Result<(), StatusCode> {
+    sqlx::query(
+        "WITH epub AS (SELECT id FROM book_files WHERE id=$2 AND relative_path ILIKE '%.epub')
+         UPDATE users SET preferences=jsonb_set(coalesce(preferences,'{}'),'{clearedPlaces}',(
+            SELECT coalesce(jsonb_object_agg(c.key,c.value),'{}')
+            FROM jsonb_each_text(coalesce(preferences->'clearedPlaces','{}')) c JOIN book_files f ON f.id=c.key::uuid
+            WHERE c.value::timestamptz>now()-interval '30 days'
+         ) || (SELECT coalesce(jsonb_object_agg(id,clock_timestamp()),'{}') FROM epub))
+         WHERE id=$1 AND (EXISTS(SELECT FROM epub) OR EXISTS(
+            SELECT FROM jsonb_each_text(coalesce(preferences->'clearedPlaces','{}')) c
+            WHERE c.value::timestamptz<=now()-interval '30 days' OR NOT EXISTS(SELECT FROM book_files f WHERE f.id=c.key::uuid)))",
+    )
+    .bind(user)
+    .bind(cleared)
+    .execute(conn)
+    .await
+    .map_err(problem)?;
+    Ok(())
 }
 
 // Kept beside the positions: one date per show, compared with later activity.
@@ -230,6 +298,7 @@ pub(crate) fn mark(user_id: Uuid, kind: &str, id: Uuid, start: f64, duration: Op
         duration,
         transcode: false,
         place: None,
+        known: None,
         hide: false,
     }
 }
@@ -296,6 +365,7 @@ mod tests {
                 duration: None,
                 transcode: false,
                 place: None,
+                known: None,
                 hide: false,
             })
         };
@@ -369,6 +439,336 @@ mod tests {
             assert_eq!(films.len(), size);
         }
         Ok(())
+    }
+
+    /// Two readers, an EPUB, a comic and 60 tracks.
+    async fn shelf() -> (PgPool, Vec<Uuid>) {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        for table in [
+            "users",
+            "authors",
+            "books",
+            "book_files",
+            "albums",
+            "tracks",
+            "track_files",
+        ] {
+            sqlx::raw_sql(&format!(
+                "CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)"
+            ))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO users(email,password,preferences,created_at) VALUES ('a@test','x','{\"theme\":\"dark\"}',now()),('b@test','x','{}',now());
+            INSERT INTO authors(name,created_at) VALUES ('Mara Lind',now());
+            INSERT INTO books(author_id,title,created_at) SELECT id,t,now() FROM authors,unnest(ARRAY['Harbour','Comic']) t;
+            INSERT INTO book_files(book_id,relative_path,size_bytes,created_at) SELECT id,title||CASE title WHEN 'Comic' THEN '.cbz' ELSE '.epub' END,1,now() FROM books;
+            INSERT INTO albums(artist_id,title,created_at) VALUES (gen_random_uuid(),'Album',now());
+            INSERT INTO tracks(album_id,title,track_number,created_at) SELECT id,'Song '||n,n,now() FROM albums,generate_series(1,60) n;
+            INSERT INTO track_files(album_id,track_id,relative_path,size_bytes,created_at) SELECT album_id,id,title,1,now() FROM tracks;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let users = sqlx::query_scalar("SELECT id FROM users ORDER BY email")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        (pool, users)
+    }
+
+    fn reader(id: Uuid) -> Extension<User> {
+        Extension(User {
+            id,
+            email: String::new(),
+            is_admin: false,
+            full_name: None,
+        })
+    }
+
+    async fn book(pool: &PgPool, title: &str) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM book_files WHERE split_part(relative_path,'.',1)=$1")
+            .bind(title)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn read(pool: &PgPool, user: Uuid, title: &str, start: f64, place: Option<&str>) {
+        let mut mark = mark(user, "book", book(pool, title).await, start, Some(100.));
+        mark.place = place.map(str::to_owned);
+        let saved = bookmark(State(pool.clone()), reader(user), Json(mark)).await;
+        assert_eq!(saved, Ok(StatusCode::NO_CONTENT));
+    }
+
+    /// Plays that many different tracks, one after another.
+    async fn listen(pool: &PgPool, user: Uuid, count: i64) {
+        let tracks: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM track_files LIMIT $1")
+            .bind(count)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        for track in tracks {
+            let mark = mark(user, "stream", track, 30., None);
+            let saved = bookmark(State(pool.clone()), reader(user), Json(mark)).await;
+            assert_eq!(saved, Ok(StatusCode::NO_CONTENT));
+        }
+    }
+
+    async fn wait(pool: &PgPool, time: &str) {
+        sqlx::query(
+            "UPDATE users SET preferences=jsonb_set(preferences,'{resume}',(
+                SELECT jsonb_agg(x||jsonb_build_object('at',(x->>'at')::timestamptz-$1::text::interval) ORDER BY n)
+                FROM jsonb_array_elements(preferences->'resume') WITH ORDINALITY r(x,n)))
+             WHERE jsonb_array_length(preferences->'resume')>0",
+        )
+        .bind(time)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    async fn positions(pool: &PgPool, user: Uuid) -> Vec<Value> {
+        resume(State(pool.clone()), reader(user)).await.unwrap().0
+    }
+
+    /// The place of a title and whether the dashboard leaves it out.
+    async fn place(pool: &PgPool, user: Uuid, title: &str) -> Option<(Value, bool)> {
+        let rows = positions(pool, user).await;
+        let row = rows.iter().find(|row| row["title"] == title)?;
+        Some((row["place"].clone(), row["hidden"] == true))
+    }
+
+    async fn on_dashboard(pool: &PgPool, user: Uuid) -> usize {
+        let rows = positions(pool, user).await;
+        rows.iter().filter(|row| row["hidden"] != true).count()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn epub_places_outlive_thirty_days() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        read(&pool, me, "Harbour", 42., Some("3:1204")).await;
+        read(&pool, me, "Comic", 7., None).await;
+        read(&pool, users[1], "Harbour", 10., Some("1:5")).await;
+        wait(&pool, "29 days 23 hours").await;
+        listen(&pool, me, 1).await;
+        let kept = |hidden| Some((Value::from("3:1204"), hidden));
+        assert_eq!(place(&pool, me, "Harbour").await, kept(false));
+        assert_eq!(on_dashboard(&pool, me).await, 3);
+
+        // Reading it does not depend on whether anything was played since.
+        wait(&pool, "2 hours").await;
+        assert_eq!(place(&pool, me, "Harbour").await, kept(true));
+        listen(&pool, me, 1).await;
+        assert_eq!(place(&pool, me, "Harbour").await, kept(true));
+        // Everything else still expires, and only the track is left to continue.
+        assert_eq!(place(&pool, me, "Comic").await, None);
+        assert_eq!(on_dashboard(&pool, me).await, 1);
+        let theirs = place(&pool, users[1], "Harbour").await;
+        assert_eq!(theirs, Some((Value::from("1:5"), true)));
+
+        // Reading on brings it back to the dashboard.
+        read(&pool, me, "Harbour", 43., Some("3:1500")).await;
+        let moved = Some((Value::from("3:1500"), false));
+        assert_eq!(place(&pool, me, "Harbour").await, moved);
+        assert_eq!(on_dashboard(&pool, me).await, 2);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn epub_places_outlive_fifty_newer_positions() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        read(&pool, me, "Harbour", 42., Some("3:1204")).await;
+        read(&pool, me, "Comic", 7., None).await;
+        listen(&pool, me, 48).await;
+        let kept = |hidden| Some((Value::from("3:1204"), hidden));
+        assert_eq!(place(&pool, me, "Harbour").await, kept(false));
+        assert_eq!(on_dashboard(&pool, me).await, 50);
+        listen(&pool, me, 60).await;
+        assert_eq!(place(&pool, me, "Harbour").await, kept(true));
+        assert_eq!(place(&pool, me, "Comic").await, None);
+        assert_eq!(on_dashboard(&pool, me).await, 50);
+        assert_eq!(positions(&pool, me).await.len(), 51);
+        assert!(positions(&pool, users[1]).await.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn removed_epub_places_stay_removed() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        for user in &users {
+            read(&pool, *user, "Harbour", 42., Some("3:1204")).await;
+        }
+        // Once pushed out by newer positions, once by age.
+        listen(&pool, me, 60).await;
+        assert_eq!(on_dashboard(&pool, me).await, 50);
+        assert!(place(&pool, me, "Harbour").await.unwrap().1);
+        read(&pool, me, "Harbour", 0., None).await;
+        listen(&pool, me, 1).await;
+        assert_eq!(place(&pool, me, "Harbour").await, None);
+        assert_eq!(on_dashboard(&pool, me).await, 50);
+        read(&pool, me, "Harbour", 42., Some("3:1204")).await;
+        wait(&pool, "40 days").await;
+        listen(&pool, me, 1).await;
+        // Removing the position, or finishing the book, sends a zero.
+        read(&pool, me, "Harbour", 0., None).await;
+        listen(&pool, me, 2).await;
+        assert_eq!(place(&pool, me, "Harbour").await, None);
+        assert!(place(&pool, users[1], "Harbour").await.is_some());
+
+        // An expired place goes with its file.
+        sqlx::query("DELETE FROM book_files WHERE relative_path='Harbour.epub'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        listen(&pool, users[1], 1).await;
+        let left: i32 = sqlx::query_scalar(
+            "SELECT jsonb_array_length(preferences->'resume') FROM users WHERE id=$1",
+        )
+        .bind(users[1])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn saves_from_before_a_clearing_are_refused() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        let file = book(&pool, "Harbour").await;
+        let send = |user, start, place: Option<&str>, known: Option<&str>| {
+            let mut mark = mark(user, "book", file, start, Some(100.));
+            mark.place = place.map(str::to_owned);
+            mark.known = known.map(str::to_owned);
+            save(State(pool.clone()), reader(user), Json(mark))
+        };
+        for user in &users {
+            let saved = send(*user, 42., Some("3:1204"), Some("")).await.unwrap();
+            assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+        }
+        // Finishing the book is not a clearing.
+        send(me, 0., Some("9:1"), Some("")).await.unwrap();
+        let again = send(me, 42., Some("3:1204"), Some("")).await.unwrap();
+        assert_eq!(again.status(), StatusCode::NO_CONTENT);
+
+        send(me, 0., None, None).await.unwrap();
+        let mut known = String::new();
+        for _ in 0..2 {
+            // The first round knows of no clearing, the second only of the one before.
+            let refused = send(me, 42., Some("3:1204"), Some(&known)).await.unwrap();
+            assert_eq!(refused.status(), StatusCode::CONFLICT);
+            let body = axum::body::to_bytes(refused.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert!(
+                (0. ..60000.).contains(&body["age"].as_f64().unwrap()),
+                "{body}"
+            );
+            assert_eq!(place(&pool, me, "Harbour").await, None);
+            known = body["cleared"].as_str().unwrap().to_owned();
+            let saved = send(me, 5., Some("1:9"), Some(&known)).await.unwrap();
+            assert_eq!(saved.status(), StatusCode::NO_CONTENT);
+            assert_eq!(
+                place(&pool, me, "Harbour").await,
+                Some(("1:9".into(), false))
+            );
+            // Clients that do not take part keep working.
+            let plain = send(me, 6., Some("1:10"), None).await.unwrap();
+            assert_eq!(plain.status(), StatusCode::NO_CONTENT);
+            send(me, 0., None, None).await.unwrap();
+        }
+        // Clearing what is not there, such as the page of a comic, leaves no trace.
+        read(&pool, me, "Comic", 7., None).await;
+        read(&pool, me, "Comic", 0., None).await;
+        let traces = "SELECT count(*) FROM users,jsonb_object_keys(preferences->'clearedPlaces')";
+        let count: i64 = sqlx::query_scalar(traces).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1);
+        // The other reader was never asked about it.
+        let theirs = send(users[1], 43., Some("3:1300"), Some("")).await.unwrap();
+        assert_eq!(theirs.status(), StatusCode::NO_CONTENT);
+    }
+
+    /// Whose clearing of the book is still remembered.
+    async fn noted(pool: &PgPool, users: &[Uuid]) -> Vec<bool> {
+        sqlx::query_scalar(
+            "SELECT coalesce(preferences->'clearedPlaces','{}')<>'{}' FROM users WHERE id=ANY($1) ORDER BY email",
+        )
+        .bind(users)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL pointing to a migrated test database"]
+    async fn clearings_are_forgotten_after_thirty_days() {
+        let (pool, users) = shelf().await;
+        let me = users[0];
+        let file = book(&pool, "Harbour").await;
+        let late = async |user| {
+            let mut mark = mark(user, "book", file, 42., Some(100.));
+            mark.place = Some("3:1204".to_owned());
+            mark.known = Some(String::new());
+            bookmark(State(pool.clone()), reader(user), Json(mark)).await
+        };
+        let age = async |time: &str| {
+            sqlx::query("UPDATE users SET preferences=jsonb_set(preferences,'{clearedPlaces}',(
+                SELECT jsonb_object_agg(key,now()-$1::text::interval) FROM jsonb_each(preferences->'clearedPlaces')))")
+                .bind(time)
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        // The first save has not arrived when the book is cleared. It must not come back with it.
+        for user in &users {
+            read(&pool, *user, "Harbour", 0., None).await;
+            assert_eq!(late(*user).await, Err(StatusCode::CONFLICT));
+        }
+        read(&pool, me, "Comic", 7., None).await;
+
+        age("29 days 23 hours").await;
+        listen(&pool, me, 1).await;
+        assert_eq!(noted(&pool, &users).await, [true, true]);
+        assert_eq!(late(me).await, Err(StatusCode::CONFLICT));
+
+        // Any save of an account forgets its own, and nothing else.
+        age("30 days 1 hour").await;
+        listen(&pool, me, 1).await;
+        assert_eq!(noted(&pool, &users).await, [false, true]);
+        assert_eq!(positions(&pool, me).await.len(), 2);
+        assert_eq!(late(me).await, Ok(StatusCode::NO_CONTENT));
+        listen(&pool, me, 2).await;
+        let kept = Some((Value::from("3:1204"), false));
+        assert_eq!(place(&pool, me, "Harbour").await, kept);
+        assert_eq!(positions(&pool, me).await.len(), 4);
+        // An old one does not get in the way of the save that forgets it.
+        assert_eq!(late(users[1]).await, Ok(StatusCode::NO_CONTENT));
+        assert_eq!(noted(&pool, &users).await, [false, false]);
+
+        // The file goes, and the next save of anything forgets that it was cleared.
+        read(&pool, me, "Harbour", 0., None).await;
+        assert_eq!(noted(&pool, &users).await, [true, false]);
+        sqlx::query("DELETE FROM book_files WHERE id=$1")
+            .bind(file)
+            .execute(&pool)
+            .await
+            .unwrap();
+        listen(&pool, me, 1).await;
+        assert_eq!(noted(&pool, &users).await, [false, false]);
+        assert_eq!(place(&pool, me, "Comic").await, Some((Value::Null, false)));
     }
 
     #[tokio::test]

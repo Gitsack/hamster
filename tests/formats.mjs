@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,7 +19,7 @@ const releases = [
 ]
 const escape = (text) => text.replaceAll('&', '&amp;')
 
-export async function checkFormats(api, base, db, env, viewer) {
+export async function checkFormats(api, base, db, env, viewer, password) {
   const mock = createServer((req, res) => {
     const items = releases
       .map(
@@ -233,6 +233,72 @@ export async function checkFormats(api, base, db, env, viewer) {
       const [reading] = await api('user/resume', undefined, 'GET', 200, viewer.token)
       assert.deepEqual([reading.start, reading.duration, reading.place], [42, 100, '1:1204'])
       await api('user/resume', { ...mark, place: '1:x' }, 'PUT', 400, viewer.token)
+      // A month later, playing something else keeps the exact place for another device.
+      await db.query(
+        `UPDATE users SET preferences=jsonb_set(preferences,'{resume,0,at}',to_jsonb(now()-interval '31 days'))
+          WHERE id=$1`,
+        [viewer.user.id]
+      )
+      const other = await db.query('SELECT id FROM book_files WHERE id<>$1 LIMIT 1', [bookFile.id])
+      const unrelated = { ...place, id: other.rows[0].id }
+      await api('user/resume', { ...unrelated, start: 2 }, 'PUT', 204, viewer.token)
+      const device = await api('login', { email: viewer.user.email, password })
+      assert.notEqual(device.token, viewer.token)
+      const reopened = await api('user/resume', undefined, 'GET', 200, device.token)
+      const kept = reopened.find((row) => row.id === bookFile.id)
+      assert.deepEqual([kept?.start, kept?.place, kept?.hidden], [42, '1:1204', true])
+      assert.deepEqual(await api('user/resume'), [])
+      // Cleared there, it is gone for both sessions. The book, its file and other readers are not.
+      const admin = { ...mark, userId: (await api('me')).id, place: '2:7' }
+      await api('user/resume', admin, 'PUT', 204)
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, device.token)
+      for (const session of [viewer.token, device.token]) {
+        const rows = await api('user/resume', undefined, 'GET', 200, session)
+        assert.deepEqual(rows.map((row) => row.id), [unrelated.id])
+      }
+      assert.equal((await api('user/resume'))[0].place, '2:7')
+      // The first session still had the book open. What it sends from before is refused.
+      const late = (known) =>
+        fetch(base + '/api/v1/user/resume', {
+          method: 'PUT',
+          headers: { Authorization: 'Bearer ' + viewer.token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...mark, known }),
+        })
+      const refused = await late('')
+      assert.equal(refused.status, 409)
+      const clearing = await refused.json()
+      assert(clearing.age >= 0 && clearing.age < 60000)
+      assert.equal((await api('user/resume', undefined, 'GET', 200, device.token)).length, 1)
+      // Pages turned since then are saved.
+      assert.equal((await late(clearing.cleared)).status, 204)
+      const [resumed] = await api('user/resume', undefined, 'GET', 200, device.token)
+      assert.equal(resumed.place, '1:1204')
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, device.token)
+      // A first save may still be on its way when the book is cleared. Clearings last 30 days.
+      const forget = (days) =>
+        db.query(
+          `UPDATE users SET preferences=jsonb_set(preferences,'{clearedPlaces}',CASE WHEN $2::int IS NULL THEN '{}'
+            ELSE jsonb_build_object($3::text,now()-make_interval(days=>$2::int)) END) WHERE id=$1`,
+          [viewer.user.id, days, bookFile.id]
+        )
+      await forget(null)
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, device.token)
+      assert.equal((await late('')).status, 409)
+      await forget(29)
+      assert.equal((await late('')).status, 409)
+      await forget(31)
+      await api('user/resume', { ...unrelated, start: 3 }, 'PUT', 204, device.token)
+      const { rows: kept30 } = await db.query(
+        "SELECT preferences->'clearedPlaces' AS cleared FROM users WHERE id=$1",
+        [viewer.user.id]
+      )
+      assert.deepEqual(kept30[0].cleared, {})
+      assert.equal((await late('')).status, 204)
+      await api('user/resume', { ...place, start: 0 }, 'PUT', 204, device.token)
+      await api('user/resume', { ...admin, start: 0, place: undefined }, 'PUT', 204)
+      assert.equal((await api('books/' + shelf.books[1].id)).bookFile.id, bookFile.id)
+      await stat(join(shelfDir, path))
+      await api('user/resume', { ...unrelated, start: 0 }, 'PUT', 204, viewer.token)
       await api('user/resume', { ...place, start: 0 }, 'PUT', 204, viewer.token)
       assert.deepEqual(await api('user/resume', undefined, 'GET', 200, viewer.token), [])
     }
