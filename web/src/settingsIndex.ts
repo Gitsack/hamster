@@ -10,7 +10,7 @@ const destinations: Destination[] = [
     'root directory paths storage movies tv music books enable TMDB API key',
   ],
   ['Naming', 'File naming', 'media rename patterns tracks episodes'],
-  ['Playback', 'Playback & subtitles', 'media video transcoding ffmpeg captions language'],
+  ['Playback', 'Playback & subtitles', 'media video transcoding ffmpeg captions language subtitle provider'],
   ['Versions', 'Video versions', 'media copies alternate profiles'],
   ['Tags', 'Tags', 'media labels'],
   ['Quality', 'Quality profiles', 'cutoff upgrades resolution'],

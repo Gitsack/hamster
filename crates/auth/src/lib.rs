@@ -245,7 +245,7 @@ async fn logout(
 }
 
 #[derive(Clone)]
-struct LocalAccess;
+pub struct LocalAccess;
 
 async fn require_session(req: Request, next: Next) -> Result<Response, StatusCode> {
     if req.extensions().get::<LocalAccess>().is_some() {

@@ -27,7 +27,7 @@ pub struct Media {
     pub modified: Option<SystemTime>,
 }
 
-fn content_type(path: &Path) -> &'static str {
+pub(crate) fn content_type(path: &Path) -> &'static str {
     // Never serve arbitrary active content inline from a media directory.
     match path
         .extension()
@@ -72,8 +72,9 @@ fn content_type(path: &Path) -> &'static str {
 }
 
 // Pin each directory by descriptor. Never re-open a validated path by name.
+/// Open `relative` below `root` one component at a time, without following links.
 // NONBLOCK prevents an imported FIFO from tying up a worker indefinitely.
-fn confined(root: &Path, relative: &Path) -> io::Result<Media> {
+fn descend(root: &Path, relative: &Path, directory: bool) -> io::Result<std::fs::File> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
     if !root.is_absolute()
         || root.parent().is_none()
@@ -81,11 +82,6 @@ fn confined(root: &Path, relative: &Path) -> io::Result<Media> {
     {
         return Err(invalid());
     }
-    let name = relative
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(invalid)?
-        .to_owned();
     let mut fd: std::fs::File = rustix::fs::open(
         root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -98,11 +94,44 @@ fn confined(root: &Path, relative: &Path) -> io::Result<Media> {
             return Err(invalid());
         };
         let mut flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        if parts.peek().is_some() {
+        if directory || parts.peek().is_some() {
             flags |= OFlags::DIRECTORY;
         }
         fd = openat(&fd, segment, flags, Mode::empty())?.into();
     }
+    Ok(fd)
+}
+
+/// Names in the folder that holds `relative`, up to a sane limit.
+pub async fn siblings(root: &str, relative: &str) -> Result<Vec<String>, StatusCode> {
+    let (path, relative) = (root.to_owned(), relative.to_owned());
+    let list = move || -> io::Result<Vec<String>> {
+        let parent = Path::new(&relative).parent().unwrap_or(Path::new(""));
+        let folder = descend(Path::new(&path), parent, true)?;
+        let mut names = Vec::new();
+        for entry in rustix::fs::Dir::read_from(&folder)?.take(10_000) {
+            if let Ok(name) = entry?.file_name().to_str()
+                && !matches!(name, "." | "..")
+            {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    };
+    hamster_storage::run(root, list)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::NOT_FOUND)
+}
+
+fn confined(root: &Path, relative: &Path) -> io::Result<Media> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let name = relative
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(invalid)?
+        .to_owned();
+    let fd = descend(root, relative, false)?;
     let meta = fd.metadata()?;
     if !meta.is_file() {
         return Err(invalid());

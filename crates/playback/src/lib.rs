@@ -67,6 +67,12 @@ impl Kind {
     }
 
     async fn lookup(self, db: &PgPool, id: Uuid) -> Result<(file::Media, Value), StatusCode> {
+        let (root, path, metadata) = self.locate(db, id).await?;
+        Ok((file::open(root, path).await?, metadata))
+    }
+
+    /// Library folder, path below it and stored media details of a file.
+    async fn locate(self, db: &PgPool, id: Uuid) -> Result<(String, String, Value), StatusCode> {
         let sql = match self {
             Self::Movie => {
                 "SELECT r.path, f.relative_path, f.media_info
@@ -99,7 +105,7 @@ impl Kind {
             .ok_or(StatusCode::NOT_FOUND)?;
         let mut metadata = metadata.unwrap_or_default();
         hamster_catalog::decode_legacy(&mut metadata);
-        Ok((file::open(root, path).await?, metadata))
+        Ok((root, path, metadata))
     }
 }
 

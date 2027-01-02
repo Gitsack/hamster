@@ -658,6 +658,8 @@ function Player(
       // Escape first closes an open menu or leaves full screen.
       const menu = event.target instanceof Element && event.target.closest('select')
       if (event.key !== 'Escape' || document.fullscreenElement || (menu && pickerOpen(menu))) return
+      // It also belongs to a menu or dialog that is open over the video.
+      if (document.querySelector('dialog[open], .player :popover-open')) return
       setMinimized(true)
     }
     const frame = requestAnimationFrame(() => container.current?.focus())
@@ -1218,7 +1220,9 @@ function Transport({
           />
         </div>
         <div className="play-mode playback-modes">
-          {video && <Subtitles src={track.src} offset={offset} video={media} />}
+          {video && (
+            <Subtitles src={track.src} title={track.title} offset={offset} video={media} />
+          )}
           {setSpeed && <PlayerSpeed speed={speed} change={setSpeed} />}
           {(!video || sleep) && (
             <PlayerSleep

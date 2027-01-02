@@ -306,6 +306,12 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                     .into(),
             );
         }
+        if !upgrade::has_subtitles(&mut conn).await? {
+            return Err(
+                "Missing subtitle tables. Back up and run --migrate with HAMSTER_WRITABLE=true."
+                    .into(),
+            );
+        }
         if !reports::has_table(&mut conn).await? {
             return Err(
                 "Missing problem reports table. Back up and run --migrate with HAMSTER_WRITABLE=true."

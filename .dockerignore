@@ -2,6 +2,7 @@
 !crates/
 !Cargo.toml
 !Cargo.lock
+!version.txt
 !web/
 web/node_modules/
 web/dist/

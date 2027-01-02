@@ -16,6 +16,9 @@ import type { ItemDetail, DetailRow } from './types'
 import type { Api } from './api'
 import type { Context } from './Tools'
 import { useWatchedEpisodes, WatchedToggle } from './WatchedControls'
+import { SubtitlesButton } from './SubtitleDialog'
+import { useSeasonSubtitles } from './subtitleQueries'
+import { missingLanguages, missingText } from './subtitleTracks'
 import { markable } from './watched'
 import { seasonsOf } from './seasons'
 import { SeasonBrowser } from './SeasonBrowser'
@@ -42,12 +45,15 @@ function Episode({
   guide,
   managing,
   watched,
+  lacks,
   context,
   find,
 }: {
   item: ItemDetail
   row: DetailRow
   watched: boolean
+  /** Preferred subtitle languages this file does not have. */
+  lacks: string[]
   context?: Context
   guide: Guide
   managing: boolean
@@ -84,7 +90,7 @@ function Episode({
         <strong>{row.title}</strong>
         <small>
           <Icon aria-label={state} data-state={state} />
-          {[code(row), row.meta, watched && 'Watched'].filter(Boolean).join(' · ')}
+          {[code(row), row.meta, watched && 'Watched', missingText(lacks)].filter(Boolean).join(' · ')}
         </small>
       </span>
       {row.overview && <ChevronDown />}
@@ -171,6 +177,13 @@ function Episode({
         ) : (
           <small>{state}</small>
         )}
+        {!managing && row.media && (
+          <SubtitlesButton
+            src={row.media.src}
+            title={code(row) + ' ' + row.title}
+            missing={lacks}
+          />
+        )}
         {context?.writable && !managing && row.episodeId && (row.available || watched) && (
           <WatchedToggle
             context={context}
@@ -215,11 +228,20 @@ export default function Episodes({
   const { watched } = useWatchedEpisodes(item.id, context)
   const seen = (row: DetailRow) => !!row.episodeId && !!watched?.has(row.episodeId)
   const seasons = seasonsOf(rows)
+  const focus = seasons.find((s) => s.number === selected) ?? seasons[0]
+  const season = focus?.episodes ?? []
+  const subtitles = useSeasonSubtitles(
+    item.id,
+    focus?.number,
+    season.some((row) => row.media)
+  )
   if (!seasons.length && !request) return null
   const managing = !!request && (manage || !seasons.length)
-  const focus = seasons.find((s) => s.number === selected) ?? seasons[0]
   const current = focus?.number ?? 1
-  const season = focus?.episodes ?? []
+  const lacks = (row: DetailRow) => {
+    const found = subtitles.languages?.[row.media?.src.split('/').pop() ?? '']
+    return found ? missingLanguages(subtitles.preferred, found) : []
+  }
   const marks = markable(season)
   const seasonSeen = marks.length > 0 && marks.every(seen)
   const words = query.toLowerCase().trim().split(/\s+/)
@@ -365,6 +387,7 @@ export default function Episodes({
               guide={guide}
               managing={managing}
               watched={seen(row)}
+              lacks={lacks(row)}
               context={context}
               item={item}
               row={row}

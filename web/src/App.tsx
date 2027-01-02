@@ -55,6 +55,7 @@ import './app.css'
 import './library.css'
 import { Sheet } from './Sheet'
 import Episodes from './Episodes'
+import { MovieSubtitles } from './SubtitleDialog'
 import { RefreshShow } from './TvRemoval'
 import { OpenReports, ReportItem, useOpenReports } from './ReportProblem'
 import { DetailHero } from './DetailHero'
@@ -676,8 +677,16 @@ function Details({
           request={request}
           tmdbId={data.tmdbId}
           notice={
-            context?.writable &&
-            item && <ReportItem request={context.request} item={item} section={section} />
+            item && (
+              <div className="detail-links">
+                {section === 'movies' && item.media && (
+                  <MovieSubtitles src={item.media.src} title={item.title} />
+                )}
+                {context?.writable && (
+                  <ReportItem request={context.request} item={item} section={section} />
+                )}
+              </div>
+            )
           }
           contents={
             item &&

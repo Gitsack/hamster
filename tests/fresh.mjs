@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
 import { checkRegroup } from './regroup.mjs'
+import { checkSubtitles } from './subtitles.mjs'
+import { startOpenSubtitles } from './opensubtitles.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -32,6 +34,7 @@ const binary = fileURLToPath(new URL('../target/debug/hamster-server', import.me
 const clientId = randomUUID()
 const email = 'admin@example.test'
 const password = randomUUID()
+const openSubtitles = await startOpenSubtitles()
 const env = {
   ...process.env,
   DATABASE_URL: '',
@@ -45,6 +48,8 @@ const env = {
   HAMSTER_WRITABLE: 'true',
   HAMSTER_JOBS: 'false',
   HAMSTER_NOTIFICATIONS: 'false',
+  HAMSTER_OPENSUBTITLES_URL: openSubtitles.url,
+  HAMSTER_OPENSUBTITLES_KEY: openSubtitles.state.key,
   TMDB_API_KEY: '',
   ...(await startProviders()),
   HAMSTER_MEDIA_ROOT: join(dir, 'media'),
@@ -130,22 +135,31 @@ try {
     // The tables in schema.sql and the upgrades must stay identical.
     const tableDefinition = async (table) =>
       (
-        await fresh.query(`
-          SELECT a.attname AS name, format_type(a.atttypid,a.atttypmod) AS def, a.attnotnull AS required,
+        await fresh.query(
+          `SELECT a.attname AS name, format_type(a.atttypid,a.atttypmod) AS def, a.attnotnull AS required,
             pg_get_expr(d.adbin,d.adrelid) AS value
           FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum
           WHERE a.attrelid=to_regclass($1) AND a.attnum>0 AND NOT a.attisdropped
           UNION ALL SELECT conname, pg_get_constraintdef(oid), NULL, NULL FROM pg_constraint
           WHERE conrelid=to_regclass($1)
-          UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename=$1
-          ORDER BY 1, 2`, [table])
+          UNION ALL SELECT indexname, indexdef, NULL, NULL FROM pg_indexes WHERE tablename=$1::text
+          ORDER BY 1, 2`,
+          [table]
+        )
       ).rows
-    const added = ['user_watched', 'problem_reports', 'webhooks', 'notification_providers']
+    const added = [
+      'user_watched',
+      'downloaded_subtitles',
+      'subtitle_timings',
+      'problem_reports',
+      'webhooks',
+      'notification_providers',
+    ]
     const addedSchema = async () => Promise.all(added.map(tableDefinition))
     const expectedSchema = await addedSchema()
     assert.ok(expectedSchema.every((rows) => rows.length > 10))
     const dropAdded = () =>
-      fresh.query(`DROP TABLE user_watched, problem_reports;
+      fresh.query(`DROP TABLE user_watched, downloaded_subtitles, subtitle_timings, problem_reports;
         ALTER TABLE webhooks DROP COLUMN on_problem_reported;
         ALTER TABLE notification_providers DROP COLUMN on_problem_reported`)
     await dropAdded()
@@ -478,6 +492,7 @@ try {
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
     await checkFormats(api, base, fixtures, env, viewer)
     await checkRegroup(api, base, fixtures, env, viewer)
+    await checkSubtitles(api, base, openSubtitles, viewer, token, result.fileId, join(media, source))
     await checkRequests(api, base, fixtures, viewer, password)
   } finally {
     await fixtures.end()
@@ -492,6 +507,15 @@ try {
   await restored.connect()
   try {
     assert.equal((await restored.query('SELECT * FROM hamster_sessions')).rowCount, 0)
+    assert.match(
+      (await restored.query('SELECT content FROM downloaded_subtitles')).rows[0].content,
+      /Hallo Fluss/
+    )
+    // The backup holds no OpenSubtitles.com password or token, only the switches.
+    const { rows: saved } = await restored.query(
+      "SELECT value FROM app_settings WHERE key='subtitleProvider'"
+    )
+    assert.deepEqual(saved[0].value, { enabled: false, members: true })
     assert.equal(
       (await restored.query('SELECT title FROM movies WHERE id=$1', [movie.id])).rows[0].title,
       'Bright River'

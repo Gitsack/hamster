@@ -21,6 +21,8 @@ jobs:
           context: .
           load: true
           tags: ${{ env.HAMSTER_RUST_IMAGE }}
+          build-args: |
+            HAMSTER_OPENSUBTITLES_KEY=${{ vars.HAMSTER_OPENSUBTITLES_KEY }}
           labels: |
             org.opencontainers.image.source=https://github.com/Gitsack/hamster
             org.opencontainers.image.revision=${{ github.sha }}
