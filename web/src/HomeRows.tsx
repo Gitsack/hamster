@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, ArrowDown, Bell, SlidersHorizontal, ChevronRight } from 'lucide-react'
 import { ContinuePlaying } from './Player'
+import { episodeName } from './calendarDates'
 import { formatDate } from './formatDate'
 import { countdown } from './releaseDay'
 import { DetailStrip } from './DetailStrip'
@@ -15,7 +16,7 @@ import type { Section } from './types'
 
 type Pick = { title: string; id: string; art?: string | null; section: Section; tmdbId?: string }
 type Movie = Pick & { runtime?: number; year?: number; fit: boolean; rating?: number }
-type Release = Pick & { uid: string; startDate: string; hasFile: boolean }
+type Release = Pick & { uid: string; mediaType: string; startDate: string; hasFile: boolean }
 type Wanted = {
   mediaType: string
   externalId: string
@@ -36,12 +37,23 @@ export function Preview({ item, request }: { item: Pick; request: Context['reque
     />
   ) : null
 }
-function Card({ item, request, note }: { item: Pick; request: Context['request']; note: string }) {
+function Card({
+  item,
+  request,
+  note,
+  episode,
+}: {
+  item: Pick
+  request: Context['request']
+  note: string
+  episode?: ReturnType<typeof episodeName>
+}) {
   return (
     <li>
       <a href={'#/' + item.section + '/' + item.id} className={item.section} title={item.title}>
         <CatalogCover src={item.art} section={item.section} />
-        <strong>{item.title}</strong>
+        <strong>{episode?.show ?? item.title}</strong>
+        {episode && <small>{episode.episode}</small>}
         <small>{note}</small>
       </a>
       <Preview request={request} item={item} />
@@ -156,6 +168,7 @@ function Upcoming({ context: { request, enabled } }: { context: Context }) {
           key={item.uid}
           item={item}
           request={request}
+          episode={episodeName(item)}
           note={countdown(item.startDate) ?? formatDate(item.startDate)}
         />
       ))}

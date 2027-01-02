@@ -50,3 +50,13 @@ export function releaseStatus(
   if (item.startDate >= today) return 'upcoming'
   return item.requested ? 'missing' : 'unrequested'
 }
+
+/**
+ * The calendar feed names an episode "Show - S01E02 - Title" in one string. Split it so a
+ * narrow screen can shorten the show without losing which episode it is.
+ */
+export function episodeName(item: { mediaType: string; title: string }) {
+  const parts = item.mediaType === 'episode' && /^(.+) - (S\d+E\d+)(?: - (.*))?$/.exec(item.title)
+  if (!parts) return
+  return { show: parts[1], episode: [parts[2], parts[3]].filter(Boolean).join(' · ') }
+}

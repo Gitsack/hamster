@@ -3,6 +3,7 @@ import {
   key,
   monthGrid,
   calendarMatches,
+  episodeName,
   releaseStatus,
   type Availability,
   type Status,
@@ -103,6 +104,16 @@ function ReleaseArt({ item }: { item: Release }) {
       ) : (
         <Icon />
       )}
+    </span>
+  )
+}
+
+function ReleaseName({ item }: { item: Release }) {
+  const name = episodeName(item)
+  if (!name) return <span>{item.title}</span>
+  return (
+    <span className="release-name">
+      <span>{name.show}</span> <span>{name.episode}</span>
     </span>
   )
 }
@@ -393,7 +404,7 @@ export default function Calendar({ request, open, user }: Props & { user: User }
                       >
                         {index === 0 && item.art && <ReleaseArt item={item} />}
                         <Icon />
-                        <span>{item.title}</span>
+                        <ReleaseName item={item} />
                       </span>
                     )
                   })}

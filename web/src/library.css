@@ -176,6 +176,25 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+/* Network and year shorten first, so the number of seasons is always readable. */
+.library-subtitle:has(> span) {
+  display: flex;
+}
+.library-subtitle > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.library-subtitle > span:last-child {
+  flex: none;
+  white-space: pre;
+}
+.library-collection .grid .library-noun {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+}
 .library-collection .grid .genres,
 .library-collection .grid .library-follow {
   display: none;
