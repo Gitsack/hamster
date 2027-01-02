@@ -341,6 +341,7 @@ Settings has its own shell: from 768px up a sticky 13rem rail (Overview, then Li
 - **Collapsed:** icons only at 3rem, labels move into tooltips.
 - **Mobile:** below 768px the rail becomes an 18rem overlay sheet opened from the header trigger.
 - **Phone:** below 640px a floating 56px tab bar (20px radius, 12px from the sides, 8px from the bottom, overlay shadow) replaces the header trigger and search button: Home, Library (returns to the last library shown), Search (opens the finder), Activity and More (the full rail as a sheet from the right). Icon over a 12px label, the current tab in Signal Violet on a 12% tint. The page stays visible on every side, so it never reads as the end of the page. Dialogs cover it; the player is a matching card 8px above it.
+- **Phone held sideways:** up to 1000px wide and 440px tall, the player and the bulk actions are one 52px row each. Sound, sleep timer, speed, quality and the queue swap into the same row with the player's ⋯ button. Below 640px the header scrolls away with the page. At 568 × 320 two list rows stay readable with everything open.
 
 ### Settings pages
 

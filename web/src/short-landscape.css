@@ -1,0 +1,213 @@
+/*
+ * Phones held sideways. With playback and a selection open, the pinned bars would take the whole
+ * height, so each becomes a single row and what is used less waits in the page or behind a button.
+ * The smallest width leaves out a portrait phone whose keyboard is open.
+ */
+.player-more {
+  display: none;
+}
+@media (orientation: landscape) and (max-height: 440px) and (min-width: 480px) and (max-width: 1000px) {
+  :root .player:not(.expanded) {
+    .deck {
+      grid-template-columns: max-content minmax(0, 1fr) max-content;
+      grid-template-areas: 'transport track options' 'transport seek options';
+      gap: 0 10px;
+      padding: 3px 6px;
+    }
+    .icon {
+      width: 44px;
+      height: 44px;
+    }
+    .transport {
+      display: flex;
+    }
+    .transport .primary {
+      width: 44px;
+      height: 44px;
+    }
+    .player-options {
+      display: flex;
+      align-items: center;
+    }
+    .player-more {
+      display: inline-flex;
+    }
+    .player-more[aria-expanded='true'] {
+      background: var(--tray);
+      color: var(--accent);
+    }
+    .now-playing {
+      display: flex;
+      gap: 8px;
+      align-items: baseline;
+      line-height: 18px;
+    }
+    .now-playing > * {
+      min-width: 0;
+    }
+    .now-playing > strong {
+      flex: 0 1 auto;
+      font-size: 13px;
+    }
+    .now-playing > span {
+      flex: 0 1000 auto;
+    }
+    .seek {
+      min-height: 24px;
+    }
+  }
+  /* Keep a control in place while it has the focus, such as after turning the phone. */
+  :root .player:not(.expanded, [data-more='true']) {
+    .play-mode:not(:focus-within),
+    .chapters:not(:focus-within),
+    .auto-mode,
+    .player-options > :not(.player-keep, .player-more, :focus, :focus-within) {
+      display: none;
+    }
+    .play-mode:focus-within {
+      grid-area: auto;
+      grid-column: 1 / -1;
+    }
+  }
+  /* The button swaps what the row holds, so the player never grows over the page. */
+  :root .player:not(.expanded)[data-more='true'] {
+    .deck {
+      display: flex;
+      flex-wrap: wrap;
+    }
+    .transport {
+      order: -1;
+    }
+    .transport > :not(.primary),
+    .seek,
+    .timeline:not(:has(.chapters)),
+    .deck:has(.chapters) .now-playing {
+      display: none;
+    }
+    .now-playing,
+    .timeline {
+      flex: 1 1 60px;
+    }
+    .play-mode {
+      flex-wrap: nowrap;
+    }
+    .player-options {
+      margin-left: auto;
+    }
+    :is(.chapters > .icon, .chapters label, .player-select, .queue-select) {
+      height: 44px;
+      min-width: 44px;
+      justify-content: center;
+    }
+  }
+  :root .player.resume {
+    display: flex;
+    padding: 3px 6px 3px 14px;
+  }
+  :root .player.resume > strong {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  :root .player.resume > button {
+    flex: none;
+    height: 44px;
+  }
+
+  /* Count, select all and every action side by side, icons over their labels. */
+  :root .bulk-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 4px;
+    bottom: calc(var(--dock) + 8px);
+    margin-top: 0;
+    padding: 3px 50px 3px 10px;
+  }
+  :root .bulk-bar > p {
+    flex-basis: 100%;
+    padding: 0;
+  }
+  :root .bulk-count {
+    flex: none;
+    flex-wrap: nowrap;
+    gap: 4px;
+    min-height: 44px;
+    padding: 0;
+  }
+  :root .bulk-count strong {
+    width: min-content;
+    font-size: 12px;
+    line-height: 14px;
+  }
+  :root .bulk-bar :is(.bulk-count, .bulk-actions) > button {
+    height: 44px;
+    border-color: transparent;
+    background: none;
+    font-size: 12px;
+    line-height: 12px;
+    white-space: normal;
+  }
+  :root .bulk-count > button {
+    width: 68px;
+    padding: 0;
+    color: var(--accent);
+  }
+  :root .bulk-actions {
+    display: grid;
+    flex: 1;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(44px, 1fr);
+    gap: 0;
+  }
+  :root .bulk-actions > button {
+    flex-direction: column;
+    gap: 0;
+    padding: 0;
+  }
+  :root .bulk-actions small {
+    display: none;
+  }
+  :root .bulk-done {
+    top: 3px;
+    right: 3px;
+    width: 44px;
+    height: 44px;
+  }
+  /* The bar leaves no room above it for a menu. The script's own position is inline. */
+  :root .bulk-menu {
+    top: auto !important;
+    bottom: 8px !important;
+    max-height: calc(100dvh - 16px) !important;
+  }
+
+  /* Two titles fit above the bars. */
+  :root .library-collection .list .movie {
+    padding-block: 4px;
+  }
+  :root .library-collection .list .poster {
+    width: 38px;
+  }
+  :root .library-collection .list .library-check {
+    left: 13px;
+  }
+  /* A title that gets the focus scrolls clear of the bulk actions as well. */
+  :root:has(.bulk-bar) {
+    scroll-padding-bottom: calc(var(--dock) + 72px);
+  }
+}
+/* With the tabs in reach, the header can scroll away with the page. */
+@media (orientation: landscape) and (max-height: 440px) and (min-width: 480px) and (max-width: 639px) {
+  .content-pane > header {
+    position: static;
+  }
+  :root .content-pane > header .wrap {
+    height: 48px;
+    padding-block: 2px;
+  }
+  /* The button is already as narrow as its icon here. */
+  :root .library-select span {
+    display: none;
+  }
+}
