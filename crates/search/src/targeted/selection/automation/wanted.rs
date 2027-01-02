@@ -99,6 +99,7 @@ async fn search(
     let _turn = turn().await?;
     let reason = sqlx::query_scalar::<_, String>(include_str!("ineligible.sql"))
         .bind(item.item_id)
+        .bind(STORAGE)
         .fetch_optional(&pool)
         .await
         .map_err(db)?;

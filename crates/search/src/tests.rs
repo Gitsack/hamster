@@ -48,7 +48,7 @@ async fn offline_search_download_and_upload() {
     );
     let bytes = src.download(url.clone(), false).await.unwrap();
     let client = json!({"host":"127.0.0.1","port":url.port(),"apiKey":"client-key"});
-    let id = handoff::send("sabnzbd", client, bytes, &hit.title)
+    let id = handoff::send("sabnzbd", client, bytes, &hit.title, false)
         .await
         .unwrap();
     assert_eq!(id, "SAB-1");
@@ -226,7 +226,7 @@ async fn client_receipts_from_local_servers() {
         ("transmission", "transmission-id"),
         ("qbittorrent", "qbit-id"),
     ] {
-        let receipt = handoff::send(kind, config.clone(), b"<nzb/>".to_vec(), "Title")
+        let receipt = handoff::send(kind, config.clone(), b"<nzb/>".to_vec(), "Title", false)
             .await
             .unwrap();
         assert_eq!(receipt, expected);
@@ -238,7 +238,7 @@ async fn client_receipts_from_local_servers() {
     ] {
         let mut config = config.clone();
         config["category"] = json!(answer);
-        let receipt = handoff::send("qbittorrent", config, b"d1:ae".to_vec(), "Title").await;
+        let receipt = handoff::send("qbittorrent", config, b"d1:ae".to_vec(), "Title", false).await;
         assert_eq!(receipt.is_ok(), accepted, "{answer}");
     }
     task.abort();

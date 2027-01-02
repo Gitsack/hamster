@@ -135,7 +135,8 @@ async fn refresh_clients(pool: &PgPool) -> Result<(), Error> {
     Ok(())
 }
 
-/// A tracked job as last stored: ID, client ID, version, progress, bytes left and idle time.
+/// A tracked job as last stored: ID, client ID, version, progress, bytes left, idle time and
+/// whether it was paused.
 type Tracked = (
     Uuid,
     String,
@@ -143,6 +144,7 @@ type Tracked = (
     Option<f64>,
     Option<i64>,
     Option<Value>,
+    bool,
 );
 
 async fn poll(
@@ -153,24 +155,34 @@ async fn poll(
     limit: Option<i64>,
 ) -> Result<(), Error> {
     // Poll only jobs we already own and never adopt unrelated remote downloads.
-    let tracked:Vec<Tracked>=sqlx::query_as("SELECT id,external_id,updated_at::text,progress::float8,remaining_bytes,nzb_info->'idle' FROM downloads WHERE download_client_id=$1 AND external_id IS NOT NULL AND status IN ('queued','paused','downloading')")
+    let tracked:Vec<Tracked>=sqlx::query_as("SELECT id,external_id,updated_at::text,progress::float8,remaining_bytes,nzb_info->'idle',status='paused' FROM downloads WHERE download_client_id=$1 AND external_id IS NOT NULL AND status IN ('queued','paused','downloading')")
         .bind(id).fetch_all(pool).await.map_err(database)?;
     let mut remote = Remote::new(kind, settings).map_err(|_| inaccessible())?;
     remote.login().await.map_err(|_| inaccessible())?;
-    let updates = remote.updates().await.map_err(|_| inaccessible())?;
+    let mut updates = remote.updates().await.map_err(|_| inaccessible())?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    for (job, external, version, progress, remaining, idle) in tracked {
+    for (job, external, version, progress, remaining, idle, paused) in tracked {
         if let Some(update) = updates
-            .iter()
+            .iter_mut()
             .find(|u| u.id == external && !external.is_empty() && u.status != PROCESSING)
         {
+            let failed = update.status == "failed";
+            if failed && remote.torrents() {
+                // A failure does not undo a pause. As a failed download it would be retried.
+                let stopped = remote.stopped(&external).await.ok().flatten();
+                if stopped.unwrap_or(paused) {
+                    update.status = "paused";
+                } else if let Some(text) = remote.file_error(&external, now).await {
+                    update.reason = Some(text);
+                }
+            }
             let still = progress.is_some_and(|p| (p - update.progress).abs() < 0.006)
                 && remaining == update.remaining;
             let state = idle_state(update, still, idle.as_ref(), now, limit);
-            persist(pool, job, id, version, update, state).await?;
+            persist(pool, job, id, version, update, failed, state).await?;
         } else {
             // Neither queued nor finished: the client is still post-processing it.
             sqlx::query("UPDATE downloads SET nzb_info=nzb_info-'idle'-'stalled'-'hint' WHERE id=$1 AND jsonb_typeof(nzb_info)='object' AND nzb_info ? 'idle'")
@@ -216,6 +228,7 @@ async fn persist(
     client: Uuid,
     version: Option<String>,
     update: &Update,
+    failed: bool,
     state: Value,
 ) -> Result<(), Error> {
     let mut tx = pool.begin().await.map_err(database)?;
@@ -225,14 +238,14 @@ async fn persist(
             eta_seconds=$4,updated_at=now(),
             completed_at=CASE WHEN $1 IN ('importing','failed') THEN now() ELSE completed_at END,
             output_path=CASE WHEN $1='importing' THEN coalesce($5,output_path) ELSE output_path END,
-            error_message=CASE WHEN $1='failed' THEN $10 END,
+            error_message=CASE WHEN $12 THEN $10 END,
             nzb_info=(CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info ELSE '{}'::jsonb END)-'idle'-'stalled'-'hint'
               -(CASE WHEN $11::jsonb ? 'stalled' THEN 'idle' ELSE 'recovery' END)||$11
           WHERE id=$6 AND download_client_id=$7 AND external_id=$8 AND updated_at::text IS NOT DISTINCT FROM $9
             AND status IN ('queued','paused','downloading') RETURNING title,media_type")
         .bind(update.status).bind(update.progress).bind(update.remaining).bind(update.eta)
         .bind(&update.output).bind(job).bind(client).bind(&update.id).bind(version)
-        .bind(&update.reason).bind(state)
+        .bind(&update.reason).bind(state).bind(failed)
         .fetch_optional(&mut *tx).await.map_err(database)?;
     if changed.is_some() && matches!(update.status, "importing" | "failed") {
         sqlx::query("INSERT INTO history(event_type,source_title,download_id,movie_id,tv_show_id,episode_id,album_id,book_id,data,created_at)

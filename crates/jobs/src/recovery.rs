@@ -57,6 +57,11 @@ impl Recovery {
     }
 }
 
+/// Client messages about its own storage. They say nothing about the release, so it stays
+/// usable. Only wording that names storage belongs here: anything vaguer could make
+/// Hamster repeat a bad release.
+pub const STORAGE: &str = "^(?!stalled).*(disk (is )?full|disk space|disk quota|no space left|out of space|write error|permission denied|read-only file ?system|input/output error|i/o error|stale (nfs )?file handle|transport endpoint is not connected|no such device|could not move the files|unable to locate download folder|drives are connected|files are missing from the client)";
+
 /// A failed or stalled download held by one replacement attempt.
 #[derive(Deserialize)]
 pub struct Claim {
@@ -159,7 +164,7 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
                 "Another download is using the same job, so nothing was changed.",
             )),
             Some(false) => Ok(Removal::Nothing),
-            None => discard(claim, automatic).await,
+            None => discard(claim, automatic, Next::Block).await,
         };
     }
     // The monitor may have seen it move while this waited.
@@ -176,7 +181,7 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
             "This download is moving again, so nothing was changed.",
         ));
     }
-    let removal = discard(claim, automatic).await?;
+    let removal = discard(claim, automatic, Next::Block).await?;
     let mut text = format!(
         "Stalled: no progress for {}.",
         reason::duration(claim.idle.unwrap_or_default())
@@ -202,8 +207,48 @@ pub async fn withdraw(pool: &PgPool, claim: &mut Claim, automatic: bool) -> Resu
     Ok(removal)
 }
 
+/// What happens after a failed job was looked up in its client.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    /// The release is blocked and must not finish.
+    Block,
+    /// The same release is sent again.
+    Repeat,
+    /// Another release of the same title is sent. This job stays as it is.
+    Other,
+}
+
+/// Before a title that failed is sent to the same client again: makes way if it is the
+/// `same` release. An error means that nothing may be sent, because the client is working
+/// on the old job, someone paused it or nobody can tell.
+pub async fn make_way(pool: &PgPool, id: Uuid, same: bool) -> Result<(), Error> {
+    let _guard = tokio::time::timeout(Duration::from_secs(30), BUSY.lock())
+        .await
+        .map_err(|_| occupied())?;
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(job) FROM (SELECT d.id,d.title,false AS stalled,d.external_id,
+           c.name AS client,c.type AS kind,c.enabled,c.settings
+         FROM downloads d JOIN download_clients c ON c.id=d.download_client_id WHERE d.id=$1 AND d.status='failed') job",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(database)?;
+    let job: Claim = row
+        .and_then(|row| serde_json::from_value(row).ok())
+        .ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "The failed download changed, so nothing was sent.",
+            )
+        })?;
+    let next = if same { Next::Repeat } else { Next::Other };
+    discard(&job, true, next).await.map(|_| ())
+}
+
 /// Looks before and after, because clients accept commands that do nothing.
-async fn discard(claim: &Claim, automatic: bool) -> Result<Removal, Error> {
+async fn discard(claim: &Claim, automatic: bool, next: Next) -> Result<Removal, Error> {
+    let again = next != Next::Block;
     let Some(external) = &claim.external_id else {
         return Ok(Removal::Nothing);
     };
@@ -233,26 +278,50 @@ async fn discard(claim: &Claim, automatic: bool) -> Result<Removal, Error> {
     };
     let mut remote = Remote::new(kind, settings).map_err(silent)?;
     remote.login().await.map_err(silent)?;
-    let place = remote.place(external, &claim.title).await.map_err(silent)?;
+    let place = remote
+        .place(external, &claim.title, again)
+        .await
+        .map_err(silent)?;
+    let moving = || {
+        conflict(format!(
+            "{client} is working on this release again or finished it, so nothing was changed."
+        ))
+    };
+    let paused = || {
+        conflict(format!(
+            "{client} shows this release as paused, so nothing was changed. Resume it there to continue."
+        ))
+    };
+    if again
+        && (place == Place::Held
+            || place == Place::Failed
+                && remote.stopped(external).await.map_err(silent)? == Some(true))
+    {
+        return Err(paused());
+    }
     match (place, claim.stalled) {
-        (Place::Running, false) => {
-            return Err(conflict(format!(
-                "{client} is working on this release again or finished it, so nothing was changed."
-            )));
-        }
-        (Place::Missing | Place::Ended, true) => {
+        (Place::Running, false) => return Err(moving()),
+        (Place::Finished, false) if again => return Err(moving()),
+        (Place::Missing | Place::Finished | Place::Failed, true) => {
             return Err(conflict(format!(
                 "This download just ended or left {client}, so nothing was changed. Check the refreshed list."
             )));
         }
         (Place::Missing, false) => return Ok(Removal::Missing),
-        (Place::Ended, false) if remote.keeps_jobs() => return Ok(Removal::Kept),
+        (Place::Finished | Place::Failed, false) if remote.keeps_jobs() => {
+            return Ok(Removal::Kept);
+        }
+        // Usenet clients take the same release twice. Torrent clients refuse a second copy,
+        // but find the data again after the old job is gone.
+        (Place::Failed, false) if next == Next::Other || again && kind == "sabnzbd" => {
+            return Ok(Removal::Kept);
+        }
         (Place::Held, _) if remote.keeps_jobs() => return Ok(Removal::Paused),
         _ => {}
     }
     // A failed command may still have worked, and a successful one may have done nothing.
     if remote
-        .discard(external, place == Place::Ended)
+        .discard(external, matches!(place, Place::Finished | Place::Failed))
         .await
         .is_err()
     {
@@ -260,7 +329,7 @@ async fn discard(claim: &Claim, automatic: bool) -> Result<Removal, Error> {
     }
     for wait in [0, 500, 1500] {
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        match remote.place(external, &claim.title).await {
+        match remote.place(external, &claim.title, again).await {
             Ok(Place::Missing) if !remote.keeps_jobs() => return Ok(Removal::Removed),
             Ok(Place::Held) if remote.keeps_jobs() => return Ok(Removal::Paused),
             _ => {}
@@ -309,7 +378,8 @@ WHERE NOT d.archived AND NOT coalesce(d.nzb_info ? 'replacing',false)
   AND (d.stalled OR (d.status='failed' AND d.severity<>'info'
     AND d.completed_at>=to_timestamp($1) AND d.completed_at<now()-make_interval(mins=>$2)
     AND d.error_message ~* '^stalled|crc|par2|repair|unpack|extract|damaged|corrupt|password|encrypt|not-complete|cannot be completed|incomplete|missing articles|not on your server|out of retention|no valid duration|no (video|audio|book) files'
-    AND d.error_message !~* 'disk|space|write error|permission|denied|read-only|script|filesystem|could not move|timed out|timeout|connection|fetch'))
+    AND d.error_message !~* 'disk|space|write error|permission|denied|read-only|script|filesystem|could not move|timed out|timeout|connection|fetch'
+    AND d.error_message !~* $4))
   -- Upgrades have their own schedule, and a present file needs no rescue.
   AND NOT EXISTS (SELECT 1 FROM movie_files WHERE movie_id=d.movie_id)
   AND NOT EXISTS (SELECT 1 FROM episode_files WHERE episode_id=d.episode_id)
@@ -335,6 +405,7 @@ pub async fn due(pool: &PgPool, config: &Recovery) -> Result<Option<Uuid>, sqlx:
         .bind(since)
         .bind(config.delay_minutes as i32)
         .bind(i64::from(config.max_attempts))
+        .bind(STORAGE)
         .fetch_optional(pool)
         .await
 }
@@ -404,7 +475,7 @@ mod tests {
             "settings":{"host":"127.0.0.1","port":port,"apiKey":"k","username":"u","password":"p"}
         }))
         .unwrap();
-        let result = discard(&claim, false).await;
+        let result = discard(&claim, false, Next::Block).await;
         server.abort();
         let label = format!(
             "{} stalled={} {} -> {:?} {}",
@@ -632,6 +703,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_retry_only_clears_failed_torrents() {
+        let torrent = |state: &str, progress: f64| json!({"queue":[{"hash":"7","state":state,"progress":progress}]});
+        for (state, progress) in [
+            ("uploading", 1.),
+            ("stoppedUP", 1.),
+            ("stoppedDL", 0.4),
+            ("pausedDL", 0.4),
+            ("downloading", 0.4),
+            ("checkingDL", 0.4),
+            ("checkingResumeData", 0.),
+            ("moving", 1.),
+            ("unknown", 0.4),
+        ] {
+            let list = torrent(state, progress)["queue"].clone();
+            let mock = Router::new().fallback(any(move |uri: Uri| {
+                let list = list.clone();
+                async move {
+                    let path = uri.path().to_owned();
+                    assert!(path.ends_with("login") || path.ends_with("info"), "{path}");
+                    ([("set-cookie", "SID=1")], Json(list))
+                }
+            }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+            let claim: Claim = serde_json::from_value(json!({
+                "id":Uuid::nil(),"title":"River","stalled":false,"external_id":"7","client":"Attic",
+                "kind":"qbittorrent","enabled":true,"settings":{"host":"127.0.0.1","port":port}
+            }))
+            .unwrap();
+            let result = discard(&claim, true, Next::Repeat)
+                .await
+                .map_err(|(code, _)| code);
+            assert_eq!(result, Err(StatusCode::CONFLICT), "{state}");
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn a_client_nobody_can_ask_is_never_assumed_to_have_stopped() {
         let ask = async |stalled, automatic, extra: Value| {
             let mut claim =
@@ -641,7 +751,9 @@ mod tests {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             let claim = serde_json::from_value(claim).unwrap();
-            discard(&claim, automatic).await.map_err(|(code, _)| code)
+            discard(&claim, automatic, Next::Block)
+                .await
+                .map_err(|(code, _)| code)
         };
         let off = json!({"kind":"sabnzbd","enabled":false,"settings":{}});
         let down =
