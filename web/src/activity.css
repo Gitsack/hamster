@@ -43,6 +43,11 @@
 .activity-panel > .activity-switch {
   margin-bottom: -14px;
 }
+/* The empty live region takes no room between its neighbors. */
+.activity-result:not(:has(button)),
+.activity-result p:empty {
+  position: absolute;
+}
 .activity-controls select {
   width: auto;
   max-width: 100%;

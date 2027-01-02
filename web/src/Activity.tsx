@@ -33,6 +33,7 @@ import {
 import { ReleaseDialog } from './ReleaseDialog'
 import { useSetup } from './SetupChecklist'
 import { OpenReports, reportsPath, useOpenReports } from './ReportProblem'
+import { useOutcomeFocus } from './useOutcomeFocus'
 import type { User, Target } from './types'
 import './activity.css'
 
@@ -314,11 +315,12 @@ export default function Activity({ request, writable, user }: Props) {
   useEffect(() => setPendingSearch(false), [term, tab])
   const [replacing, setReplacing] = useState('')
   const [copying, setCopying] = useState('')
-  const outcome = useRef<HTMLDivElement>(null)
+  const { outcome, follow } = useOutcomeFocus(route + '?' + selected)
   const [undo, setUndo] = useState<{ ids: string[]; restore: boolean } | { batch: string }>()
   const [result, setResult] = useState('')
   const [progress, setProgress] = useState('')
   const stop = useRef(false)
+  const leadImport = useRef<() => void>(undefined)
   const [search, setSearch] = useState<{ target?: Target; title: string }>()
   useEffect(() => {
     setNotice('')
@@ -418,6 +420,7 @@ export default function Activity({ request, writable, user }: Props) {
     )
       return
     setReplacing(row.id)
+    const lead = follow()
     void run(async () => {
       const { message } = await request<{ message: string }>(
         'queue/' + row.id + '/replace',
@@ -429,7 +432,7 @@ export default function Activity({ request, writable, user }: Props) {
     }).finally(() => {
       setReplacing('')
       // The row may be gone, so take the reader and the keyboard to what happened.
-      requestAnimationFrame(() => outcome.current?.focus())
+      lead()
     })
   }
   const nameOf = (row: Entry) => mediaTarget(row.media)?.title || row.title || 'the download'
@@ -440,6 +443,8 @@ export default function Activity({ request, writable, user }: Props) {
     setResult('')
     setUndo(undefined)
     stop.current = false
+    // Copying can take minutes.
+    leadImport.current = follow()
     let done = 0
     let problem = ''
     for (const [index, row] of jobs.entries()) {
@@ -469,7 +474,7 @@ export default function Activity({ request, writable, user }: Props) {
           '.' +
           (problem ? ' The others say what they need.' : '')
       )
-    requestAnimationFrame(() => outcome.current?.focus())
+    leadImport.current()
   }
   function dismiss(row: Entry) {
     if (!manage) return
@@ -737,13 +742,17 @@ export default function Activity({ request, writable, user }: Props) {
           </button>
         </p>
       )}
-      {(notice || progress || result) && (
-        <div className="activity-heading" ref={outcome} tabIndex={-1}>
-          <p role={notice ? 'alert' : 'status'}>{notice || progress || result}</p>
-          {progress ? (
+      <div className="activity-heading activity-result" ref={outcome} tabIndex={-1}>
+        {/* Always there, so a result is announced even when focus stays elsewhere. */}
+        <p role="status">{!notice && (progress || result)}</p>
+        {notice && <p role="alert">{notice}</p>}
+        {(notice || progress || result) &&
+          (progress ? (
             <button
               onClick={() => {
                 stop.current = true
+                // This button goes away with the last copy, so lead on from here.
+                if (copying) leadImport.current = follow()
               }}
             >
               Stop after this one
@@ -771,9 +780,8 @@ export default function Activity({ request, writable, user }: Props) {
                 <X />
               </button>
             </div>
-          )}
-        </div>
-      )}
+          ))}
+      </div>
       {fullQueue && issues > 0 && (
         <section className="activity-group">
           <div className="activity-heading">
