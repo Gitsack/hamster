@@ -219,7 +219,7 @@ dialog.workspace[open] {
   }
 }
 dialog.workspace.release-dialog {
-  width: min(780px, 96vw);
+  width: min(920px, 96vw);
   height: fit-content;
   max-height: 90dvh;
 }
@@ -240,6 +240,10 @@ dialog.workspace.release-dialog {
 }
 .release-dialog .ws-head .icon {
   flex: none;
+  margin-right: -10px;
+}
+.release-dialog .release-view {
+  width: 100%;
 }
 .release-dialog .ws-body {
   flex: 0 1 auto;
@@ -252,6 +256,14 @@ dialog.workspace.release-dialog {
     max-height: 94dvh;
     border-radius: 18px 18px 0 0;
     padding-bottom: env(safe-area-inset-bottom);
+  }
+  /* The only place that keeps the title in view, and long ones often differ at the end. */
+  .release-dialog .ws-head p {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 dialog.workspace .ws-head {

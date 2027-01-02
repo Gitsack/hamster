@@ -114,6 +114,8 @@ pub(super) struct Context {
     identity: Option<Identity>,
     pub(super) categories: Categories,
     episode: Option<regex::Regex>,
+    /// Season and episode number, for the check on releases that hold more than this one.
+    number: Option<(i32, i32)>,
 }
 impl Context {
     async fn load(
@@ -142,6 +144,7 @@ impl Context {
                 .await
                 .map_err(db)?
                 .ok_or_else(missing)?;
+        let mut number = None;
         let episode = if let Some(id) = scope.episode {
             let (season, num) = sqlx::query_as::<_, (i32, i32)>(
                 "SELECT season_number,episode_number FROM episodes WHERE id=$1 AND tv_show_id=$2",
@@ -153,6 +156,7 @@ impl Context {
             .map_err(db)?
             .ok_or_else(missing)?;
             query.push_str(&format!(" S{season:02}E{num:02}"));
+            number = Some((season, num));
             Some(
                 regex::Regex::new(&format!(
                     r"(?i)(?:^|[^a-z0-9])(?:s0*{season}[ ._-]*e|0*{season}x)0*{num}(?:[^0-9]|$)"
@@ -260,6 +264,7 @@ impl Context {
             identity,
             categories,
             episode,
+            number,
         })
     }
     fn queries(&self) -> Vec<String> {
@@ -284,7 +289,16 @@ impl Context {
             .as_ref()
             .is_some_and(|item| item.matches(&hit.title));
         let books = self.scope.item.section == Section::Books;
-        let reason = if matches!(self.identity, Some(Identity::Issue { .. })) {
+        let titled = title.is_empty() || title_tokens.contains(&format!(" {title} "));
+        // The right show and episode, but with others in the same download. Someone may want
+        // that, so it stays in the list for review and is never chosen for them.
+        let several = (named || titled)
+            && self.number.is_some_and(|(season, episode)| {
+                hamster_titles::has_more_episodes(&hit.title, season, episode)
+            });
+        let reason = if several {
+            Some("Contains several episodes")
+        } else if matches!(self.identity, Some(Identity::Issue { .. })) {
             (!named).then_some("Different series, issue or a pack")
         } else if named {
             None
@@ -303,7 +317,7 @@ impl Context {
             .is_some_and(|pattern| !pattern.is_match(&hit.title))
         {
             Some("Expected episode number missing")
-        } else if !title.is_empty() && !title_tokens.contains(&format!(" {title} ")) {
+        } else if !titled {
             Some("Check the title against the library item")
         } else if self.scope.item.section == Section::Movies
             && movie_conflict(&self.query, title, &name)
@@ -325,6 +339,7 @@ impl Context {
         };
         if let Some(reason) = reason {
             row["accepted"] = json!(false);
+            row["mismatch"] = json!(!several);
             if let Some(errors) = row["rejections"].as_array_mut() {
                 errors.insert(0, json!(reason))
             }
@@ -420,10 +435,18 @@ pub(super) async fn releases(
     Path(ids): Path<Ids>,
     Query(options): Query<Options>,
 ) -> Result<Json<Value>, Error> {
-    let ctx = Context::load(&pool, Scope::new(section, ids), None).await?;
+    let scope = Scope::new(section, ids);
+    let ctx = Context::load(&pool, scope, None).await?;
     let queries = options.q.map_or_else(|| ctx.queries(), |q| vec![q]);
-    let Json(mut result) = run_search(user, pool, queries, Some(ctx)).await?;
+    let Json(mut result) = run_search(user, pool.clone(), queries, Some(ctx)).await?;
     Ok(Json(if options.include_clients {
+        // A whole show has no single file. Otherwise Best match needs to know whether to
+        // look for a missing item or a new copy.
+        result["hasFile"] = if section == Section::Tvshows && scope.episode.is_none() {
+            Value::Null
+        } else {
+            json!(selection::has_file(&mut *pool.acquire().await.map_err(db)?, scope).await?)
+        };
         result
     } else {
         result["results"].take()

@@ -140,6 +140,7 @@ async fn find_and_send(pool: &PgPool, user: &User, subject: Subject) -> Result<N
             download_client_id: None,
             quality_profile_id: None,
             confirm_token,
+            q: None,
         };
         let section = scope.item.section;
         run(pool.clone(), user.clone(), section, route, req, review).await

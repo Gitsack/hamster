@@ -210,6 +210,9 @@ fn finish_search(
             row["token"] = json!(token);
             row["size"] = json!(hit.size);
             row["indexer"] = json!(hit.provider);
+            row["grabs"] = json!(hit.stats.grabs);
+            row["seeders"] = json!(hit.stats.seeders);
+            row["published"] = json!(hit.stats.published);
             row["protocol"] = json!(if hit.torrent { "torrent" } else { "usenet" });
             results.push(row);
         }

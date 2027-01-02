@@ -105,7 +105,7 @@ export type RowProps = {
   archived?: boolean
   change?: (endpoint: string, method?: string) => Promise<void>
   archive?: (ids: string[]) => void
-  search?: (item: { target?: Target; title: string }) => void
+  search?: (item: ReleaseSearch) => void
   replace?: (row: Entry) => void
   replacing?: boolean
   imports?: ImportActions
@@ -132,6 +132,12 @@ function reason(row: Entry, admin: boolean, failed: boolean) {
 }
 
 /** One line per download or event: what it is, what happened and the one next step. */
+/** Which title, or which of its episodes, to choose a release for. */
+export type ReleaseSearch = {
+  target?: Target
+  title: string
+  episode?: { id: string; code: string }
+}
 export function EntryRow({
   row,
   admin,
@@ -170,7 +176,11 @@ export function EntryRow({
   const [label, Icon, tone] = states[key] ?? [status.replaceAll('_', ' '), Clock3, 'dim']
   const fixable = !!replace && !!manage && !archived && canReplace(row)
   const looking = replacing || row.replacing
-  const find = search && (() => search({ title: media?.query || title, target: media?.target }))
+  // The failed episode, not the first missing one of its show.
+  const episodeId = row.episodeId || row.media?.episodeId
+  const episode = episodeId && media?.code ? { id: episodeId, code: media.code } : undefined
+  const find =
+    search && (() => search({ title: media?.query || title, target: media?.target, episode }))
   const message = reason(row, admin, failed)
   const date = active
     ? row.startedAt || row.createdAt
@@ -409,7 +419,7 @@ export function EntryRow({
             {canFind && (
               <button
                 disabled={busy || looking}
-                aria-label={'Search again for ' + title}
+                aria-label={'Choose a release · ' + title}
                 onClick={find}
               >
                 <Search /> Choose a release

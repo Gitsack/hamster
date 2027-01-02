@@ -71,6 +71,7 @@ export function mediaTarget(media: Entry['media']) {
       title: [media.tvShowTitle, code, media.episodeTitle].filter(Boolean).join(' · '),
       target: { section: 'tvshows', id: media.tvShowId } as Target,
       query: media.tvShowTitle,
+      code,
     }
   }
   if (media?.movieId)

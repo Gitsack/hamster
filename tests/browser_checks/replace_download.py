@@ -116,7 +116,7 @@ def check_replace_download(page):
         line.locator('.activity-outcome').get_by_text(why, exact=True).wait_for()
         assert line.locator('.activity-swap').inner_text() == 'Look again'
         line.get_by_role('button', name='Details').click()
-        line.get_by_role('button', name='Search again for').wait_for()
+        line.get_by_role('button', name='Choose a release · Silver Coast').wait_for()
         fits()
 
         # An uncertain handoff may have worked, so a second copy needs a yes.

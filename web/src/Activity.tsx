@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react'
 import type { Api } from './api'
-import { EntryRow, dayLabel, historyPath } from './ActivityRow'
+import { EntryRow, dayLabel, historyPath, type ReleaseSearch } from './ActivityRow'
 import { Maintenance } from './ActivityChecks'
 import { useActivityCounts, type Counts } from './DownloadSummary'
 import {
@@ -33,7 +33,7 @@ import {
 import { ReleaseDialog } from './ReleaseDialog'
 import { useSetup } from './SetupChecklist'
 import { OpenReports, reportsPath, useOpenReports } from './ReportProblem'
-import type { User, Target } from './types'
+import type { User } from './types'
 import './activity.css'
 
 type Props = { user: User; request: Api; writable: boolean }
@@ -319,7 +319,7 @@ export default function Activity({ request, writable, user }: Props) {
   const [result, setResult] = useState('')
   const [progress, setProgress] = useState('')
   const stop = useRef(false)
-  const [search, setSearch] = useState<{ target?: Target; title: string }>()
+  const [search, setSearch] = useState<ReleaseSearch>()
   useEffect(() => {
     setNotice('')
     setUndo(undefined)
@@ -966,6 +966,7 @@ export default function Activity({ request, writable, user }: Props) {
       {search && (
         <ReleaseDialog
           initialQuery={search.title}
+          initialEpisode={search.episode}
           target={search.target}
           request={request}
           writable={writable}

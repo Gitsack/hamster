@@ -48,7 +48,12 @@ export function ReleaseDialog({ close, image, ...props }: Props) {
       </div>
       <div className="ws-body">
         <Suspense fallback={<p role="status">Loading…</p>}>
-          <Search {...props} autoSearch />
+          {/* Another title starts over, so no result or choice carries across. */}
+          <Search
+            key={[props.target?.section, props.target?.id, props.initialQuery].join('/')}
+            {...props}
+            autoSearch
+          />
         </Suspense>
       </div>
     </dialog>,

@@ -14,6 +14,29 @@ pub struct Hit {
     pub provider: String,
     pub torrent: bool,
     pub url: Option<Url>,
+    pub stats: Stats,
+}
+
+/// What an indexer reports about a release. `None` means that it said nothing, which is
+/// not the same as zero.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Stats {
+    pub grabs: Option<i64>,
+    pub seeders: Option<i64>,
+    /// The date as the indexer wrote it, RFC 2822 or ISO 8601.
+    pub published: Option<String>,
+}
+impl Stats {
+    fn new(grabs: Option<i64>, seeders: Option<i64>, published: Option<&str>) -> Self {
+        Self {
+            grabs: grabs.filter(|n| *n >= 0),
+            seeders: seeders.filter(|n| *n >= 0),
+            published: published
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 40)
+                .map(str::to_owned),
+        }
+    }
 }
 
 pub async fn sources(pool: &PgPool) -> Result<Vec<Source>, Error> {
@@ -167,6 +190,8 @@ impl Source {
                 ("q", query),
                 ("t", "search"),
                 ("limit", "100"),
+                // Many indexers leave out grabs and other attributes otherwise.
+                ("extended", "1"),
                 ("apikey", key),
             ]);
             if !cats.is_empty() {
@@ -202,6 +227,11 @@ impl Source {
                     provider: row["indexer"].as_str().unwrap_or(&self.name).into(),
                     torrent: row["protocol"] == "torrent",
                     url: row["downloadUrl"].as_str().and_then(|v| self.link(v)),
+                    stats: Stats::new(
+                        row["grabs"].as_i64(),
+                        row["seeders"].as_i64(),
+                        row["publishDate"].as_str(),
+                    ),
                 })
             })
             .collect())
@@ -226,15 +256,27 @@ impl Source {
             .take(100)
             .filter_map(|item| {
                 let text = |tag: &str| item.children().find(|c| c.has_tag_name(tag))?.text();
+                // Newznab and Torznab attributes: <newznab:attr name="grabs" value="12"/>.
+                let attr = |name: &str| {
+                    item.children()
+                        .find(|c| {
+                            c.attribute("name")
+                                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                        })?
+                        .attribute("value")
+                };
+                let number = |name: &str| {
+                    attr(name)
+                        .or_else(|| text(name))?
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                };
                 let enclosure = item.children().find(|c| c.has_tag_name("enclosure"));
                 let size = enclosure
                     .and_then(|e| e.attribute("length"))
                     .or_else(|| text("size"))
-                    .or_else(|| {
-                        item.children()
-                            .find(|c| c.attribute("name") == Some("size"))?
-                            .attribute("value")
-                    });
+                    .or_else(|| attr("size"));
                 let torrent = enclosure
                     .and_then(|e| e.attribute("type"))
                     .is_some_and(|s| s.contains("torrent"));
@@ -248,6 +290,11 @@ impl Source {
                     provider: self.name.clone(),
                     torrent,
                     url,
+                    stats: Stats::new(
+                        number("grabs"),
+                        number("seeders"),
+                        attr("usenetdate").or_else(|| text("pubDate")),
+                    ),
                 })
             })
             .collect())
@@ -326,6 +373,47 @@ mod tests {
             "https://index.invalid/sub/release?id=1"
         );
         assert!(rows[0].torrent);
+        assert_eq!(rows[0].stats, Stats::default());
         assert!(src.xml("<error code='100'/>").is_err());
+    }
+
+    #[test]
+    fn keeps_what_indexers_report_and_never_turns_silence_into_zero() {
+        let src = Source {
+            id: Uuid::new_v4(),
+            name: "Index".into(),
+            prowlarr: false,
+            cfg: json!({"baseUrl":"https://index.invalid"}),
+        };
+        let hits = src
+            .xml(
+                r#"<rss xmlns:newznab="n" xmlns:torznab="t"><channel>
+ <item><title>Known</title><pubDate>Tue, 29 Dec 2026 10:00:00 +0000</pubDate>
+  <newznab:attr name="grabs" value="1204"/></item>
+ <item><title>Zero</title><newznab:attr name="Grabs" value="0"/></item>
+ <item><title>Silent</title></item>
+ <item><title>Broken</title><newznab:attr name="grabs" value="many"/><torznab:attr name="seeders" value="-1"/></item>
+ <item><title>Torrent</title><grabs>7</grabs><torznab:attr name="seeders" value="41"/></item>
+</channel></rss>"#,
+            )
+            .unwrap();
+        let stats = |n: usize| (hits[n].stats.grabs, hits[n].stats.seeders);
+        assert_eq!(stats(0), (Some(1204), None));
+        assert_eq!(
+            hits[0].stats.published.as_deref(),
+            Some("Tue, 29 Dec 2026 10:00:00 +0000")
+        );
+        assert_eq!(stats(1), (Some(0), None));
+        assert_eq!(stats(2), (None, None));
+        assert_eq!(stats(3), (None, None));
+        assert_eq!(stats(4), (Some(7), Some(41)));
+
+        let hits = src
+            .json(br#"[{"title":"A","grabs":12,"seeders":null,"publishDate":"2026-12-29T10:00:00Z"},{"title":"B"}]"#)
+            .unwrap();
+        assert_eq!(hits[0].stats.grabs, Some(12));
+        assert_eq!(hits[0].stats.seeders, None);
+        assert!(hits[0].stats.published.is_some());
+        assert_eq!(hits[1].stats, Stats::default());
     }
 }
