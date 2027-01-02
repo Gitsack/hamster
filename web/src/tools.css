@@ -32,8 +32,7 @@ dialog.workspace[open] {
 .ws-head .icon {
   margin-left: auto;
 }
-.item-actions > button,
-.item-tools > button {
+.item-actions > button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -94,7 +93,7 @@ dialog.workspace[open] {
   flex: none;
 }
 .detail-controls .media-buttons :is(.primary, button:not(.icon)),
-.detail-controls .find-releases {
+.detail-controls .item-actions > .find-releases {
   font-size: 13px;
   gap: 6px;
   padding-inline: 10px;
@@ -160,49 +159,17 @@ dialog.workspace[open] {
 .detail-controls .catalog-actions:has(> .status-action) {
   flex-wrap: wrap;
 }
-.item-actions button[aria-pressed='true'] {
+.item-actions > button[aria-pressed='true'] {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .item-actions .more-actions {
   margin-left: auto;
 }
-.item-tools {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-  width: min(252px, calc(100vw - 32px));
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--bg);
-  color: var(--ink);
-  padding: 5px;
-  box-shadow:
-    0 12px 40px #0003,
-    0 2px 6px #0001;
-  overscroll-behavior: contain;
-}
 .item-actions:has(:popover-open) .more-actions {
   color: var(--accent);
   background: var(--tray);
 }
-.item-tools > p {
-  padding: 8px;
-}
-.item-tools > button {
-  width: 100%;
-  justify-content: flex-start;
-  border-color: transparent;
-  padding-inline: 8px;
-  color: var(--ink);
-  background: transparent;
-}
-.item-tools > button:hover,
-.item-tools > button:focus-visible {
-  color: var(--ink);
-  background: var(--tray);
-}
-.item-tools > p,
 .item-actions > p {
   flex-basis: 100%;
   font-size: 13px;
@@ -211,8 +178,7 @@ dialog.workspace[open] {
   .item-actions {
     gap: 6px;
   }
-  .item-actions > button,
-  .item-tools > button {
+  .item-actions > button {
     gap: 6px;
     padding-inline: 7px;
     font-size: 12px;
@@ -319,17 +285,6 @@ dialog.workspace .ws-head {
 }
 .file-content .movie-versions > select {
   max-width: 100%;
-}
-
-.item-tools > button.remove-entry {
-  border-radius: 0 0 7px 7px;
-  border-top: 1px solid var(--line);
-  margin-top: 4px;
-  height: 40px;
-  color: var(--red);
-}
-.item-tools > button.remove-entry:hover {
-  background: color-mix(in srgb, var(--red) 8%, transparent);
 }
 .file-rename {
   padding: 8px 0;

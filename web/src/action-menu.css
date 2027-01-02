@@ -1,0 +1,107 @@
+/* Popover menus of actions: More actions, file actions and the bulk edit menus. */
+.action-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(252px, calc(100vw - 32px));
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  --menu: light-dark(var(--bg), var(--panel));
+  --more: color-mix(in srgb, var(--ink) 20%, var(--menu));
+  /* Shade and an arrow mark an end that hides rows. The first two layers move with
+     the rows and cover the marks once that end is reached. */
+  background:
+    linear-gradient(var(--menu) 70%, transparent) top / 100% 40px no-repeat local,
+    linear-gradient(transparent, var(--menu) 30%) bottom / 100% 40px no-repeat local,
+    var(--arrow-up) right 14px top 5px / 16px 16px no-repeat scroll,
+    var(--arrow-down) right 14px bottom 5px / 16px 16px no-repeat scroll,
+    linear-gradient(var(--more), transparent) top / 100% 28px no-repeat scroll,
+    linear-gradient(transparent, var(--more)) bottom / 100% 28px no-repeat scroll,
+    var(--menu);
+  --arrow-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23858591' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 15 6-6 6 6'/%3E%3C/svg%3E");
+  --arrow-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23858591' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  color: var(--ink);
+  box-shadow:
+    0 12px 40px #0003,
+    0 2px 6px #0001;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.action-menu > :is(a, button) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: 500 13px/1.4 var(--sans);
+  text-align: start;
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.action-menu > :is(a, button) > svg {
+  color: var(--dim);
+}
+.action-menu > :is(a, button):hover {
+  background: var(--tray);
+}
+.action-menu > :is(a, button):is(:hover, :focus-visible) > svg {
+  color: inherit;
+}
+.action-menu > :is(a, button):active {
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+}
+.action-menu > button:disabled {
+  background: transparent;
+}
+/* Inside the row, where the edge of a scrolling menu cannot cut it off. */
+.action-menu :is(a, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.action-menu > p {
+  padding: 8px 10px;
+  color: var(--dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.action-menu > p[role='alert'] {
+  color: var(--red);
+}
+.action-menu > button:is(.remove-entry, .remove-file),
+.action-menu > button:is(.remove-entry, .remove-file) > svg {
+  color: var(--red);
+}
+.action-menu > button:is(.remove-entry, .remove-file):hover {
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+.action-menu > button:is(.remove-entry, .remove-file):active {
+  background: color-mix(in srgb, var(--red) 20%, transparent);
+}
+.action-menu > button:is(.remove-entry, .remove-file):disabled {
+  background: transparent;
+}
+.action-menu > button:is(.remove-entry, .remove-file):not(:first-child) {
+  position: relative;
+  margin-top: 13px;
+}
+.action-menu > button:is(.remove-entry, .remove-file):not(:first-child)::before {
+  content: '';
+  position: absolute;
+  inset: -7px 0 auto;
+  border-top: 1px solid var(--line);
+}
+@media (pointer: coarse) {
+  .action-menu :is(a, button) {
+    min-height: 44px;
+  }
+}

@@ -39,8 +39,7 @@
 .rename-plan li span {
   color: var(--dim);
 }
-.naming [role='alert'],
-.item-tools [role='alert'] {
+.naming [role='alert'] {
   color: var(--red);
   overflow-wrap: anywhere;
 }

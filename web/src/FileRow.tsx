@@ -1,5 +1,6 @@
 import { useId, useRef, type ReactNode } from 'react'
 import { Download, Ellipsis, File, Trash2 } from 'lucide-react'
+import './action-menu.css'
 import './media-files.css'
 
 export function fileSize(bytes?: string | number) {
@@ -59,7 +60,7 @@ export function FileRow({
             <Ellipsis />
           </button>
           <div
-            className="file-actions"
+            className="action-menu file-actions"
             id={menu}
             popover="auto"
             role="group"
