@@ -61,6 +61,12 @@ const replies = {
     ...{ subtitle: '2024', at: now, start: 600, duration: 6000, transcode: false },
   })),
   movies,
+  albums: movies.slice(0, 12).map((m) => ({ ...m, artistId: id(700), artistName: 'Daybreak', trackCount: 9 })),
+  artists: [{ id: id(700), name: 'Daybreak', requested: true, monitored: true, albumCount: 12 }],
+  tvshows: [],
+  'user/watched': { movies: [], shows: [] },
+  books: [],
+  authors: [],
   qualityprofiles: ['HD', 'UHD', 'Any'].map((name, n) => ({ id: 'p' + n, name, mediaType: 'movies' })),
   tags: ['Family', 'Favorites', 'Kids', 'Holiday', 'Classics', 'To rewatch'].map((name, n) => ({ id: 't' + n, name, mediaCount: 0 })),
   'tracks/files': Array.from({ length: 30 }, (_, n) => ({
