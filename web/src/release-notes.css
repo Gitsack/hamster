@@ -1,0 +1,25 @@
+.release-notes {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.release-notes li {
+  display: flex;
+  gap: 6px;
+}
+.release-notes svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--amber);
+}
+.release-notes span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

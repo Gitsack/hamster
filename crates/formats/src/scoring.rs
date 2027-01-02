@@ -407,6 +407,8 @@ fn quality(raw: &str, media: &str) -> (usize, Value) {
         id,
         json!({
         "name":name,"resolution":res,"source":source,"codec":codec,"audioCodec":audio,"audioChannels":channels(t,audio),"audioTier":(!t.is_empty()).then_some(TIERS[rank]),"hdr":hdr,"bitDepth":depth,
+        // Streaming services stand for Web.
+        "isSourceStated":source.is_some() || source_matches(t, "web"),
         "isRemux":remux,"isProper":re!(r"\bproper\b").is_match(t),"isRepack":re!(r"\b(repack|rerip)\b").is_match(t),
         "isUpscaled":re!(r"\bupscal(e|ed|ing)\b|\bai[ .-]?upscal").is_match(t),
         "hasHardcodedSubs":re!(r"\b(hc|hard[ .-]?(sub|subbed|subs|coded))\b").is_match(t),
@@ -514,6 +516,9 @@ fn video_score(q: &Value, r: &Value, errors: &mut Vec<String>) -> i64 {
     }
     score
 }
+/// More than all attributes together can add, and less than one step of the profile. A release
+/// without a source keeps its place in the order of the profile, but ends up last within it.
+const UNSTATED_SOURCE: i64 = 400;
 /// Size is in bytes. Zero means the size is unknown.
 pub fn evaluate_release(
     title: &str,
@@ -536,6 +541,8 @@ impl ReleaseScorer {
         let (id, q) = quality(title, media);
         let requirements = &profile["requirements"];
         let mut errors = vec![];
+        // Shown to people. Unlike an error, a note never rejects a release.
+        let mut notes = vec![];
         let allowed: Vec<_> = array(&profile["items"])
             .iter()
             .filter(|item| item["allowed"] == true)
@@ -547,6 +554,15 @@ impl ReleaseScorer {
             }
         } else if let Some(pos) = allowed.iter().position(|v| v["id"] == id) {
             score = (allowed.len() - pos) as i64 * 1000;
+            if matches!(media, "movies" | "tv")
+                && q["isSourceStated"] == false
+                && let Some(assumed) = q["name"].as_str().and_then(|n| n.split(' ').next())
+            {
+                score -= UNSTATED_SOURCE;
+                notes.push(format!(
+                    "Source not stated. Ranked below releases that name {assumed} as their source."
+                ))
+            }
         } else {
             errors.push(format!(
                 "{} is disabled in this profile",
@@ -576,6 +592,6 @@ impl ReleaseScorer {
         if total < min {
             errors.push(format!("Custom format score {total} is below {min}"))
         }
-        json!({"title":title,"quality":q,"accepted":errors.is_empty(),"rejections":errors,"customFormats":matches,"score":score+total,"customFormatScore":total})
+        json!({"title":title,"quality":q,"accepted":errors.is_empty(),"rejections":errors,"notes":notes,"customFormats":matches,"score":score+total,"customFormatScore":total})
     }
 }
