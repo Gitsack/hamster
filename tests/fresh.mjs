@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { checkWorkflows } from './workflows.mjs'
 import { checkFormats } from './formats.mjs'
+import { checkLongPaths } from './long-paths.mjs'
 import { checkRegroup } from './regroup.mjs'
 import { checkRequests, startProviders } from './requests.mjs'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
@@ -156,12 +157,61 @@ try {
     run('--migrate', 0)
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.equal(await fileIndexes(), 3)
+    // Paths have no length limit. Upgrades widen the old columns and keep every stored path.
+    const pathTables = ['movie_files', 'episode_files', 'book_files', 'media_versions']
+    const pathSchema = async () => Promise.all(pathTables.map(tableDefinition))
+    const expectedPaths = await pathSchema()
+    for (const rows of expectedPaths)
+      assert.equal(rows.find((row) => row.name === 'relative_path').def, 'text')
+    const narrowPaths = () =>
+      fresh.query(
+        pathTables
+          .map((table) => `ALTER TABLE ${table} ALTER COLUMN relative_path TYPE varchar(255);`)
+          .join('')
+      )
+    // Existing links: the longest path that fitted, in composed and decomposed Unicode.
+    const kept = ['Größe/', 'Größe/'.normalize('NFD')].map((name) => name.padEnd(251, '架') + '.mkv')
+    const film = (
+      await fresh.query("INSERT INTO movies(title,has_file,created_at) VALUES('Kept',true,now()) RETURNING id")
+    ).rows[0].id
+    await fresh.query(
+      `INSERT INTO movie_files(movie_id,relative_path,size_bytes,created_at)
+       SELECT $1,p,1,now() FROM unnest($2::text[]) p`,
+      [film, kept]
+    )
+    await fresh.query(
+      `INSERT INTO media_versions(movie_id,label,status,relative_path,created_at)
+       VALUES($1,'Ready','ready',$2,now()),($1,'Waiting','queued',NULL,now())`,
+      [film, kept[0]]
+    )
+    const links = async () =>
+      (
+        // Upgrades may add empty columns. What was stored must not change.
+        await fresh.query(`SELECT jsonb_strip_nulls(to_jsonb(f)) AS row FROM movie_files f
+          UNION ALL SELECT jsonb_strip_nulls(to_jsonb(v)) FROM media_versions v ORDER BY 1`)
+      ).rows
+    const before = await links()
+    assert.equal(before.length, 4)
+    // Storage stays in place: the upgrade must not rewrite large tables.
+    const storage = async () =>
+      (await fresh.query("SELECT pg_relation_filenode('movie_files') AS node")).rows[0].node
+    await narrowPaths()
+    const node = await storage()
+    run('--check', 0)
+    assert.notDeepEqual(await pathSchema(), expectedPaths)
+    run('--migrate', 0)
+    assert.deepEqual(await pathSchema(), expectedPaths)
+    assert.deepEqual(await links(), before)
+    assert.equal(await storage(), node)
     assert.deepEqual(await addedSchema(), expectedSchema)
     await fresh.query('DROP TABLE hamster_sessions')
     await dropAdded()
     await fresh.query('UPDATE hamster_schema SET version=67')
     run('--migrate', 1, /Unsupported/)
     await fresh.query('UPDATE hamster_schema SET version=66')
+    await fresh.query('DELETE FROM media_versions')
+    const films = await links()
+    await narrowPaths()
     // Simulate the migration history of an existing installation.
     const history = await readFile(new URL('../crates/server/src/previous-migrations.txt', import.meta.url), 'utf8')
     await fresh.query('CREATE TABLE adonis_schema (id serial PRIMARY KEY, name text NOT NULL, batch integer NOT NULL, migration_time timestamptz)')
@@ -194,6 +244,13 @@ try {
     assert.equal(await count(), 66)
     assert.equal(await sessionTable(), 'hamster_sessions')
     assert.deepEqual(await addedSchema(), expectedSchema)
+    for (const [i, rows] of (await pathSchema()).entries())
+      assert.deepEqual(
+        rows.find((row) => row.name === 'relative_path'),
+        expectedPaths[i].find((row) => row.name === 'relative_path')
+      )
+    assert.deepEqual(await links(), films)
+    await fresh.query('DELETE FROM movies WHERE id=$1', [film])
     await fresh.query("INSERT INTO adonis_schema(name,batch) VALUES ('future',3)")
     run('--migrate', 1, /Unsupported/)
     await fresh.query("DELETE FROM adonis_schema WHERE name='future'")
@@ -477,6 +534,7 @@ try {
     const viewer = await api('login', { email: memberEmail, password })
     await checkWorkflows(api, fixtures, env, viewer, root.id, original)
     await checkFormats(api, base, fixtures, env, viewer)
+    await checkLongPaths(api, base, fixtures, env, viewer, { email, password }, original)
     await checkRegroup(api, base, fixtures, env, viewer)
     await checkRequests(api, base, fixtures, viewer, password)
   } finally {
