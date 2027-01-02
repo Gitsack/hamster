@@ -1734,8 +1734,14 @@ export default function App({
                 {context && page !== 'Settings' && (
                   <SettingsFinder context={context} variant="header" />
                 )}
-                {context && page !== 'Activity' && (
-                  <DownloadIndicator key={page ?? section} context={context} />
+                {context && page !== 'Activity' && page !== 'Imports' && page !== 'Review' && (
+                  <DownloadIndicator
+                    key={page ?? section}
+                    context={context}
+                    // Needs you opens the dashboard with the same problems, for administrators
+                    // only. A member's are in a panel that can be far below the rows.
+                    alerts={page !== 'Overview' || !user.isAdmin}
+                  />
                 )}
                 {!page && section === 'movies' && user.isAdmin && (
                   <button

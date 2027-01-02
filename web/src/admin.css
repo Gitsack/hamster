@@ -192,6 +192,9 @@
 .setting-row [data-enabled='true'] {
   color: var(--green);
 }
+.setting-row [data-offline='true'] {
+  color: var(--red);
+}
 .setting-record a:hover {
   background: var(--tray);
 }

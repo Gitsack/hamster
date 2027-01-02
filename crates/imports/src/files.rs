@@ -245,12 +245,18 @@ impl Staged {
 
 impl Pair {
     pub(super) fn settled(&self) -> bool {
+        self.idle() && self.source.metadata().is_ok_and(|s| s.nlink() == 1)
+    }
+    /// Nobody writes to it any more, but it has a second name. Waiting does not change that.
+    pub(super) fn linked(&self) -> bool {
+        self.idle() && self.source.metadata().is_ok_and(|s| s.nlink() > 1)
+    }
+    fn idle(&self) -> bool {
         self.source.metadata().is_ok_and(|s| {
-            s.nlink() == 1
-                && s.modified()
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|age| age.as_secs() >= 60)
+            s.modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age.as_secs() >= 60)
         })
     }
     pub fn stage(self) -> io::Result<Staged> {

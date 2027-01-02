@@ -3,7 +3,9 @@ use super::*;
 use hamster_titles::Identity;
 use sqlx::Connection;
 
+// The queue looks both up in pg_locks. See jobs/src/classified.sql and server/src/dashboard.sql.
 const LOCK: i64 = 0x48616d496d707274;
+pub(super) const MANUAL: i64 = LOCK + 1;
 
 pub async fn run(pool: PgPool) {
     for key in ["HAMSTER_JOBS", "HAMSTER_WRITABLE", "HAMSTER_AUTO_IMPORT"] {
@@ -373,7 +375,7 @@ async fn locked(
         };
         let pair = open(&source, &target).map_err(file_error)?;
         if !pair.settled() {
-            return Ok(None);
+            return Ok(Err(pair.linked()));
         }
         let plan = Plan {
             user: Uuid::nil(),
@@ -388,12 +390,23 @@ async fn locked(
         let staged = pair.stage().map_err(file_error)?;
         // A client may have replaced the directory entry during the copy.
         let current = open(&plan.source, &plan.target).map_err(file_error)?;
-        Ok::<_, Error>((current.stamp == plan.stamp).then_some((staged, plan)))
+        Ok::<_, Error>(if current.stamp == plan.stamp {
+            Ok((staged, plan))
+        } else {
+            Err(false)
+        })
     })
     .await
     .map_err(internal)??;
-    let Some((copy, plan)) = staged else {
-        return settling();
+    let (copy, plan) = match staged {
+        Ok(staged) => staged,
+        Err(false) => return settling(),
+        Err(true) => {
+            return wait(
+                "linked",
+                "This file has another hard link, so Hamster does not import it by itself. Remove the other link and try again, or enter the path of the file under Import.",
+            );
+        }
     };
     if ready(&mut tx, id).await? != Some(row) {
         return wait(
@@ -461,9 +474,10 @@ mod tests {
     }
 }
 
-/// Only one import runs at a time, so these tests take turns.
+/// Only one import runs at a time, and a running or recent one changes what the queue reports.
+/// So these tests take turns.
 #[cfg(test)]
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 #[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
@@ -733,6 +747,11 @@ async fn client_folders() {
         .unwrap();
     assert!(info.get("import").is_none(), "{info}");
 
+    // A second hard link stays until someone removes it. Waiting a minute would not help.
+    let other = base.join("seeding.mkv");
+    fs::hard_link(&foreign, &other).unwrap();
+    assert_eq!(code(&run(jobs[2], Some(foreign.clone())).await), "linked");
+    fs::remove_file(&other).unwrap();
     assert_eq!(code(&run(jobs[2], None).await), "choose");
     sqlx::query(
         "UPDATE episodes SET has_file=true WHERE id=(SELECT episode_id FROM downloads WHERE id=$1)",
@@ -764,4 +783,183 @@ async fn client_folders() {
         .await
         .unwrap();
     fs::remove_dir_all(&base).unwrap();
+}
+
+/// "Just finished" must not hide a download that nobody gets into the library.
+#[tokio::test]
+#[ignore = "Requires TEST_DATABASE_URL pointing to an isolated local migrated hamster_smoke database"]
+async fn a_settling_download_is_reported_once_it_waits_too_long() {
+    use std::fs;
+    let _turn = TURN.lock().await;
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(database, "hamster_smoke");
+    let id = Uuid::new_v4();
+    let base = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(id.to_string());
+    let (src, dst) = (base.join("incoming"), base.join("library"));
+    fs::create_dir_all(&src).unwrap();
+    fs::create_dir(&dst).unwrap();
+    fs::write(src.join("River.2022.mkv"), "original").unwrap();
+    let release = format!("River.2022.{id}");
+    for sql in [
+        "INSERT INTO users(id,email,password,created_at) VALUES ($1,$1::text||'@example.invalid','',now())",
+        "INSERT INTO movies(id,title,year,created_at) VALUES ($1,'River',2022,now())",
+        "INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,created_at) VALUES ($1,'movie',$1::text,'requested',now())",
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO root_folders(id,name,path,created_at) VALUES ($1,'Test',$2,now())")
+        .bind(id)
+        .bind(dst.to_str())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE movies SET root_folder_id=$1 WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // What the queue and the counts say to an administrator and to the member who asked,
+    // and whether Needs you has it. `running` is how long an import may take.
+    const LIMIT: &str = "interval '3 hours'";
+    let stuck = async |movie: Uuid, running: &'static str| {
+        let classified = include_str!("../../jobs/src/classified.sql");
+        let dashboard = include_str!("../../server/src/dashboard.sql");
+        for sql in [classified, dashboard] {
+            assert_eq!(sql.matches(LIMIT).count(), 1);
+        }
+        let classified = format!("{classified} SELECT stuck FROM classified WHERE movie_id=$1");
+        let mut found = [false; 3];
+        for (found, is_admin) in found.iter_mut().zip([true, false]) {
+            let user = User {
+                id,
+                full_name: None,
+                email: String::new(),
+                is_admin,
+            };
+            let sql = hamster_jobs::scoped(&classified, &user, 2).replace(LIMIT, running);
+            let mut query = sqlx::query_scalar(&sql).bind(movie);
+            if !is_admin {
+                query = query.bind(id);
+            }
+            *found = query.fetch_one(&pool).await.unwrap();
+        }
+        // The dashboard has titles only, so name just this one.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE downloads SET title='Named here' WHERE movie_id=$1")
+            .bind(movie)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let data: Value = sqlx::query_scalar(&dashboard.replace(LIMIT, running))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+        found[2] = data["stuck"].to_string().contains("Named here");
+        found
+    };
+    let reported = async || stuck(id, LIMIT).await;
+    let mut late = vec![];
+    for offline in [false, true] {
+        sqlx::query("INSERT INTO downloads(id,movie_id,media_type,title,status,progress,remaining_bytes,output_path,created_at,updated_at,completed_at) VALUES ($1,$1,'movies',$2,'importing',100,0,$3,now(),now(),now())")
+            .bind(id)
+            .bind(&release)
+            .bind(src.join("River.2022.mkv").to_str())
+            .execute(&pool)
+            .await
+            .unwrap();
+        // Asked right away, by the worker or by an administrator.
+        let Outcome::Waiting(why) = attempt(&pool, &src, &dst, id, None).await.unwrap() else {
+            panic!("imported too early")
+        };
+        assert_eq!(why.code, "settling");
+        explain(&pool, id, &why).await;
+        assert_eq!(reported().await, [false; 3], "offline {offline}");
+        sqlx::query("UPDATE downloads SET completed_at=now()-interval '11 minutes',updated_at=now()-interval '11 minutes' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        if offline {
+            // The worker keeps trying, but an outage is no reason it would save.
+            fs::remove_dir(&dst).unwrap();
+            let error = attempt(&pool, &src, &dst, id, None).await.unwrap_err();
+            assert_eq!(error.0, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        late.push(reported().await);
+        sqlx::query("DELETE FROM downloads WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Nobody came back to it, and the library folder went offline.
+    assert_eq!(late, [[true; 3]; 2]);
+
+    // A healthy copy takes longer than ten minutes. Neither it nor what waits behind it is stuck.
+    let next = Uuid::new_v4();
+    sqlx::query("INSERT INTO movies(id,title,year,created_at) VALUES ($1,'Lake',2022,now())")
+        .bind(next)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO recommendation_feedback(user_id,media_type,external_id,action,created_at) VALUES ($1,'movie',$2::text,'requested',now())")
+        .bind(id).bind(next).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO downloads(id,movie_id,media_type,title,status,nzb_info,created_at,updated_at,completed_at) SELECT m,m,'movies',$3,'importing',info,now(),t,t FROM (VALUES ($1,'{\"import\":{\"code\":\"settling\"}}'::jsonb),($2,NULL)) v(m,info), (SELECT now()-interval '11 minutes' t) w")
+        .bind(id).bind(next).bind(&release).execute(&pool).await.unwrap();
+    let said = async |running: &'static str| (stuck(id, running).await, stuck(next, running).await);
+    let healthy = ([false; 3], [false; 3]);
+    let waiting = ([true; 3], [true; 3]);
+    assert_eq!(said(LIMIT).await, waiting);
+    let mut import = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(LOCK)
+        .execute(&mut *import)
+        .await
+        .unwrap();
+    assert_eq!(said(LIMIT).await, healthy, "automatic import");
+    // A copy beyond the limit hangs. Here the limit is shorter instead of the copy longer.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(said("interval '1 second'").await, waiting, "hanging import");
+    import.rollback().await.unwrap();
+    assert_eq!(said(LIMIT).await, waiting);
+    let import = announce(&pool).await.unwrap();
+    assert_eq!(said(LIMIT).await, healthy, "manual import");
+    import.rollback().await.unwrap();
+    // The worker pauses before it takes the next one.
+    let done = Uuid::new_v4();
+    sqlx::query("INSERT INTO downloads(id,title,status,created_at,updated_at) VALUES ($1,'Done','completed',now(),now()-interval '1 minute')")
+        .bind(done).execute(&pool).await.unwrap();
+    assert_eq!(said(LIMIT).await, healthy, "between two imports");
+    // Whatever else is imported, a day is too long.
+    sqlx::query("UPDATE downloads SET completed_at=now()-interval '25 hours',updated_at=now()-interval '25 hours' WHERE id=$1")
+        .bind(id).execute(&pool).await.unwrap();
+    assert_eq!(said(LIMIT).await, ([true; 3], [false; 3]), "a day");
+    sqlx::query("DELETE FROM downloads WHERE id=ANY($1)")
+        .bind([id, next, done])
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM movies WHERE id=$1")
+        .bind(next)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for table in ["movies", "root_folders", "users"] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE id=$1"))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    fs::remove_dir_all(base).unwrap();
 }

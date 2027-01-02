@@ -20,6 +20,7 @@ import type { Api } from './api'
 import { formatDate } from './formatDate'
 import { clientNames } from './labels'
 import type { User } from './types'
+import { downloadProblems, tally } from './activityCounts'
 import { useActivityCounts } from './DownloadSummary'
 import './system.css'
 
@@ -455,18 +456,18 @@ export default function System({ request, user, writable }: Props) {
           )}
           {counts && (
             <div className="sys-actions">
-              {!!counts.failed && (
-                <a className="sys-failure" href="#/tools/activity/failed?severity=attention">
-                  {counts.failed} failed <ArrowRight />
-                </a>
-              )}
-              {!!counts.stuckImporting && (
-                <a className="sys-failure" href="#/tools/activity">
-                  {counts.stuckImporting} stuck importing <ArrowRight />
-                </a>
+              {downloadProblems(counts).map(
+                ({ id, count, one, many, href }) =>
+                  // Unreachable clients are listed by name above.
+                  id !== 'unreachable' &&
+                  count > 0 && (
+                    <a key={id} className="sys-failure" href={href}>
+                      {count} {count === 1 ? one : many} <ArrowRight />
+                    </a>
+                  )
               )}
               <small>
-                {counts.active} active · {counts.importing} importing
+                {tally(counts).transfers} active · {tally(counts).imports} importing
               </small>
             </div>
           )}

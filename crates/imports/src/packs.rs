@@ -576,6 +576,7 @@ async fn confirm(
         .ok_or_else(stale)?;
     tokio::spawn(async move {
         let _permit = permit;
+        let _running = announce(&pool).await;
         commit(&pool, batch, input).await
     })
     .await
@@ -777,6 +778,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires isolated hamster_smoke database"]
     async fn preview_conflicts_and_publish_reviewed_files() {
+        let _turn = crate::automatic::TURN.lock().await;
         let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
             .await
             .unwrap();

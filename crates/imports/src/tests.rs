@@ -8,6 +8,7 @@ async fn import_all_media() {
     run(true).await;
 }
 async fn run(link: bool) {
+    let _turn = automatic::TURN.lock().await;
     let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL").unwrap())
         .await
         .unwrap();

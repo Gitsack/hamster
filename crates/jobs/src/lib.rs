@@ -101,7 +101,7 @@ const COUNTS: &str = concat!(
     include_str!("classified.sql"),
     "
 SELECT json_build_object(
- 'unreachable',(SELECT coalesce(json_agg(json_build_object('name',name,'type',type) ORDER BY priority,name),'[]'::json)
+ 'unreachable',(SELECT coalesce(json_agg(json_build_object('id',id,'name',name,'type',type) ORDER BY priority,name),'[]'::json)
     FROM download_clients WHERE enabled AND id=ANY($1::uuid[])),
  'active',count(*) FILTER(WHERE status IN ('queued','downloading','paused')),
  'failed',count(*) FILTER(WHERE severity='error' AND NOT archived),
@@ -132,11 +132,17 @@ pub fn scoped(sql: &str, user: &User, position: u8) -> String {
         .replace("d.error_message", "NULL::text")
 }
 /// The scoped query knows no clients. Drop the "Unknown" placeholder it falls back to and
-/// what the client or a recovery attempt said.
+/// what the client, the importer or a recovery attempt said.
 fn for_member(mut rows: Value) -> Value {
     for row in rows.as_array_mut().into_iter().flatten() {
         if let Some(row) = row.as_object_mut() {
-            for key in ["downloadClient", "stallHint", "recovery", "replacing"] {
+            for key in [
+                "downloadClient",
+                "stallHint",
+                "recovery",
+                "replacing",
+                "import",
+            ] {
                 row.remove(key);
             }
         }

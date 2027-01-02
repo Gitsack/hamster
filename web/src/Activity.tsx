@@ -20,7 +20,8 @@ import {
 import type { Api } from './api'
 import { EntryRow, dayLabel, historyPath } from './ActivityRow'
 import { Maintenance } from './ActivityChecks'
-import { useActivityCounts, type Counts } from './DownloadSummary'
+import { tally, type Counts } from './activityCounts'
+import { useActivityCounts } from './DownloadSummary'
 import {
   type Entry,
   batchTargets,
@@ -68,16 +69,27 @@ export function ActivityNavigation({
   counts?: Counts
 }) {
   const reports = useOpenReports(request, user)
-  const stuck =
-    (counts?.stalled ?? 0) + (counts?.stuckImporting ?? 0) + (counts?.unreachable?.length ?? 0)
-  const queue = counts && counts.active + counts.importing
+  // The Failed tab counts its own, so the Queue tab shows only what else needs someone.
+  const { moving, problems } = tally(counts)
+  const stuck = problems - (counts?.failed ?? 0)
   const current = (name: typeof tab) => (tab === name ? 'page' : undefined)
   return (
     <nav className="section-tabs activity-nav" aria-label="Activity">
       <a href={activityPath} aria-current={current('Queue')}>
         <ListVideo />
         Queue
-        {(!!queue || !!stuck) && <span data-alert={!!stuck}>{queue || stuck}</span>}
+        {moving > 0 && (
+          <span>
+            {moving}
+            <span className="sr"> in progress</span>
+          </span>
+        )}
+        {stuck > 0 && (
+          <span data-alert="true">
+            {stuck}
+            <span className="sr">{stuck === 1 ? ' needs' : ' need'} attention</span>
+          </span>
+        )}
       </a>
       <a href={failedPath} aria-current={current('Failed')}>
         <CircleAlert />
@@ -789,7 +801,7 @@ export default function Activity({ request, writable, user }: Props) {
           </div>
           <div className="activity-list">
             {stats?.unreachable?.map((c) => (
-              <div key={c.name} className="activity-note" data-tone="red">
+              <div key={c.id} className="activity-note" data-tone="red">
                 <WifiOff />
                 <div>
                   <strong>{c.name} unreachable</strong>

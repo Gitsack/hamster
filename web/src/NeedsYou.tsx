@@ -1,13 +1,21 @@
 import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { CircleAlert, Clock3, Flag, FolderInput, FolderX, UserCheck } from 'lucide-react'
+import { CircleAlert, Clock3, Flag, FolderInput, FolderX, Unplug, UserCheck } from 'lucide-react'
 import type { Api } from './api'
 import type { Context } from './Tools'
+import { downloadProblems } from './activityCounts'
 import { useActivityCounts } from './DownloadSummary'
 import { reportsPath, useOpenReports } from './ReportProblem'
 import './needs-you.css'
 
 type Health = { level: string; rootFolders: { name: string; status: string }[] }
+
+const problemIcons = {
+  failed: <CircleAlert />,
+  stalled: <Clock3 />,
+  stuck: <FolderInput />,
+  unreachable: <Unplug />,
+}
 
 export function useFolderHealth(request: Api, enabled: boolean) {
   return useQuery({
@@ -44,6 +52,8 @@ export function NeedsYou({ context, stuck = [] }: { context: Context; stuck?: st
     href: string
     icon: ReactNode
     detail?: string
+    /** Show the whole detail instead of cutting it off. */
+    wrap?: boolean
   }[] = [
     {
       count: pending,
@@ -52,28 +62,12 @@ export function NeedsYou({ context, stuck = [] }: { context: Context; stuck?: st
       href: '#/tools/watchlist/pending',
       icon: <UserCheck />,
     },
-    {
-      count: activity?.failed ?? 0,
-      one: 'failed download',
-      many: 'failed downloads',
-      href: '#/tools/activity/failed?severity=attention',
-      icon: <CircleAlert />,
-    },
-    {
-      count: activity?.stalled ?? 0,
-      one: 'stalled download',
-      many: 'stalled downloads',
-      href: '#/tools/activity',
-      icon: <Clock3 />,
-    },
-    {
-      count: activity?.stuckImporting ?? 0,
-      one: 'stuck import',
-      many: 'stuck imports',
-      href: '#/tools/activity',
-      icon: <FolderInput />,
-      detail: stuck.join(', '),
-    },
+    ...downloadProblems(activity).map((problem) => ({
+      ...problem,
+      icon: problemIcons[problem.id],
+      wrap: problem.id === 'unreachable',
+      detail: problem.id === 'stuck' ? stuck.join(', ') : problem.detail,
+    })),
     {
       count: unreachable.length,
       one: 'unreachable folder',
@@ -99,13 +93,17 @@ export function NeedsYou({ context, stuck = [] }: { context: Context; stuck?: st
         Needs you <span>{total.toLocaleString()}</span>
       </h2>
       <ul>
-        {items.map(({ count, one, many, href, icon, detail }) => (
+        {items.map(({ count, one, many, href, icon, detail, wrap }) => (
           <li key={one}>
             <a href={href}>
               {icon}
               <span>
                 <strong>{count.toLocaleString()}</strong> {count === 1 ? one : many}
-                {detail && <small title={detail}>{detail}</small>}
+                {detail && (
+                  <small title={detail} data-wrap={wrap}>
+                    {detail}
+                  </small>
+                )}
               </span>
             </a>
           </li>

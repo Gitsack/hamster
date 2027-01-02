@@ -20,6 +20,10 @@ A finished download that is not in the library yet shows **Import** in **Activit
 
 Inside a folder Hamster ignores samples, trailers, extras and files smaller than a twentieth of the largest one. If one file is left and neither its name nor the release name contradicts the linked title, that file is copied under the catalog title, such as `Skyline S02E03.mkv`. Otherwise nothing is copied and the row states the reason and the next step: **Choose file** for several candidates, **Match files** for packs and albums, or **Remove from queue** when the library already has a file. Removing keeps the downloaded files.
 
+A file with a second hard link, for example for seeding, is not imported from the queue, and the row says so. Remove the other link and try again, or enter the path of the file under **Import**.
+
+A finished download without a reason counts as stuck after ten minutes. While an import is running, and for two minutes after it, that limit is a day, because files are copied one at a time. An import that runs for more than three hours no longer extends it.
+
 - `GET /queue/{id}/files` lists the media files of a finished download and marks the likely ones.
 - `POST /queue/{id}/import` imports it. An optional `path`, relative to the download root and inside this download, picks the file. A refusal returns 409 with `error` and a `code`.
 - `POST /queue/{id}/dismiss` removes the download from the queue and records it in the history.

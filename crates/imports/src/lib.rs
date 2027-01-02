@@ -442,6 +442,7 @@ async fn confirm(
             return record(pool, None, plan, media).await;
         }
         let downloads = root("HAMSTER_DOWNLOAD_ROOT")?;
+        let _running = announce(&pool).await;
         let base = media.clone();
         let staged = tokio::task::spawn_blocking(move || {
             let pair = files::open(
@@ -464,6 +465,18 @@ async fn confirm(
     })
     .await
     .map_err(internal)?
+}
+
+/// Shows the queue that a manual import is running. The lock is shared and nobody waits for it,
+/// so it never holds up an import. Without a free connection the import goes on all the same.
+async fn announce(pool: &PgPool) -> Option<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await.ok()?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(automatic::MANUAL)
+        .execute(&mut *tx)
+        .await
+        .ok()?;
+    Some(tx)
 }
 
 async fn record(pool: PgPool, staged: Option<files::Staged>, plan: Plan, media: PathBuf) -> Reply {
@@ -568,8 +581,9 @@ async fn save(
     }
     query.execute(&mut *tx).await.map_err(db)?;
     if !plan.link_in_place && plan.kind != Kind::Track {
+        // now() is when the copy started. The queue asks when the last import ended.
         let sql = format!(
-            "UPDATE downloads SET status='completed',completed_at=COALESCE(completed_at,now()),updated_at=now(),output_path=$1,nzb_info=CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info-'import' ELSE nzb_info END WHERE status='importing' AND progress>=100 AND (output_path=$1 OR starts_with($1,rtrim(output_path,'/')||'/')) AND {}_id=$2 AND ($3::uuid IS NULL OR id=$3)",
+            "UPDATE downloads SET status='completed',completed_at=COALESCE(completed_at,now()),updated_at=clock_timestamp(),output_path=$1,nzb_info=CASE WHEN jsonb_typeof(nzb_info)='object' THEN nzb_info-'import' ELSE nzb_info END WHERE status='importing' AND progress>=100 AND (output_path=$1 OR starts_with($1,rtrim(output_path,'/')||'/')) AND {}_id=$2 AND ($3::uuid IS NULL OR id=$3)",
             s.file
         );
         let updated = sqlx::query(&sql)
