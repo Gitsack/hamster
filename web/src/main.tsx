@@ -1,4 +1,5 @@
 import { applyDisplayMode, preference } from './preferences'
+import './menuTaps'
 import { legacyRoute } from './routes'
 import { Tools } from './Tools'
 import { toolRoute } from './navigation'
