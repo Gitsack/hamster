@@ -37,7 +37,7 @@ export function Heading({ section }: { section: View }) {
       {choices.map((key) => {
         const label = key === 'tracks' ? 'Tracks' : sections[key].label
         return key === section ? (
-          <h1 key={key} aria-current="page">
+          <h1 key={key} aria-current="page" tabIndex={-1}>
             {label}
           </h1>
         ) : (
